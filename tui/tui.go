@@ -758,9 +758,12 @@ const (
 // Rules that bracket the input box. Box-drawing ─ draws at mid-cell-height,
 // which reads as a line floating between the transcript and the input;
 // highRule and lowRule sit at the top and bottom of their cells instead, so
-// each hugs the edge it belongs to.
+// each hugs the edge it belongs to. Both are block elements: terminals with
+// built-in box drawing (Ghostty, kitty) draw them exactly, and fonts draw them
+// edge to edge, where an overline ‾ comes out short and dashed in terminals
+// that take it from the font (COSMIC Terminal).
 const (
-	highRule = "‾" // overline, at the top of the cell
+	highRule = "▔" // upper one-eighth block, at the top of the cell
 	lowRule  = "▁" // lower one-eighth block, at the bottom of the cell
 )
 
