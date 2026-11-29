@@ -29,11 +29,12 @@ func newStyles(isDark bool) styles {
 		toolErr:   lipgloss.NewStyle().Foreground(ld(lipgloss.Color("160"), lipgloss.Color("203"))),
 		toolRun:   lipgloss.NewStyle().Foreground(ld(lipgloss.Color("130"), lipgloss.Color("221"))),
 		errorText: lipgloss.NewStyle().Foreground(ld(lipgloss.Color("160"), lipgloss.Color("203"))),
-		// The status bar is a full-width tinted row, so it reads as its own
-		// surface without needing a blank line above it.
+		// The status bar is untinted: it sits on the last row, and terminals
+		// leave the pixels a window has beyond a whole number of rows below
+		// that row in the default background, so a tinted bar shows a strip
+		// of plain background under it. The rule below the input separates it.
 		status: lipgloss.NewStyle().
-			Foreground(ld(lipgloss.Color("240"), lipgloss.Color("250"))).
-			Background(ld(lipgloss.Color("252"), lipgloss.Color("236"))),
+			Foreground(ld(lipgloss.Color("243"), lipgloss.Color("246"))),
 		accent: lipgloss.NewStyle().Foreground(ld(lipgloss.Color("97"), lipgloss.Color("141"))),
 		jump: lipgloss.NewStyle().Bold(true).
 			Foreground(ld(lipgloss.Color("97"), lipgloss.Color("141"))).

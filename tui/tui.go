@@ -776,8 +776,8 @@ func (m *model) View() tea.View {
 		return v
 	}
 	top := m.r.st.dim.Render(strings.Repeat(highRule, max(1, m.width)))
-	// The underline hugs the bottom of the input's row; the bar's own
-	// background separates it from the status text.
+	// The underline hugs the bottom of the input's row, separating it from
+	// the status bar below.
 	lower := m.r.st.dim.Render(strings.Repeat(lowRule, max(1, m.width)))
 	input := m.input.View()
 	if m.picker != nil {

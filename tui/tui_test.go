@@ -444,15 +444,16 @@ func malachiTestSession(t *testing.T) *coding.Session {
 	return s
 }
 
-// The status bar separates itself with a tinted full-width row rather than a
-// blank line above it, so the input sits closer to the transcript.
-func TestStatusBarIsTinted(t *testing.T) {
+// The status bar has no background: it sits on the last row, and the
+// leftover pixels terminals leave below that row would show as a strip of
+// plain background under a tinted bar.
+func TestStatusBarUntinted(t *testing.T) {
 	m := newTestModel(t)
-	if m.r.st.status.GetBackground() == nil {
-		t.Fatal("status bar needs a background so it reads as its own row")
+	if m.r.st.status.GetBackground() != (lipgloss.NoColor{}) {
+		t.Fatal("status bar must not be tinted")
 	}
 	if w := ansi.StringWidth(ansi.Strip(m.statusLine())); w != m.width {
-		t.Fatalf("status bar must span the full width to tint it: %d != %d", w, m.width)
+		t.Fatalf("status bar must span the full width to right-align its hint: %d != %d", w, m.width)
 	}
 }
 
