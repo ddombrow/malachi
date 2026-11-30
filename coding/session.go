@@ -52,6 +52,18 @@ type Options struct {
 	// CodeModeOn or CodeModeExplore. Empty uses settings.
 	CodeMode string
 
+	// Tools names the built-in tools to offer: read, grep, glob, bash,
+	// fetch, edit, write, jobs and git. Nil offers them all. The script tool
+	// and MCP servers' tools are not built-ins: the code mode and mcp.json
+	// decide those, and a script can call only the tools offered. An
+	// embedder that is not a coding agent uses it, with Role, to leave out
+	// the tools that touch files or run commands.
+	Tools []string
+	// Role replaces the paragraph that opens the system prompt, which
+	// describes a coding assistant. The tools, MCP servers and guidelines
+	// still follow it.
+	Role string
+
 	// ExtraMCPServers are servers added to mcp.json's for this session, such
 	// as the ones an ACP client passes. They get mcp.json's rules; on a name
 	// clash mcp.json wins. A manager handed over by Reopen keeps its own.
@@ -118,6 +130,10 @@ type Session struct {
 	// coreTools are the built-in tools before code mode is applied, and
 	// toolOpts their options, so the code mode can change while it runs.
 	coreTools []*agent.Tool
+	// toolNames and role are Options.Tools and Options.Role, kept so a
+	// session that replaces this one (Reopen) offers the same.
+	toolNames []string
+	role      string
 	toolOpts  ToolOptions
 	// persisted maps messages to the session entries they were written as, so
 	// a compaction can record where its retained tail begins.
@@ -359,7 +375,11 @@ func Open(opts Options) (*Session, error) {
 	}
 	toolOpts.jobs = s.jobs
 	s.jobs.bind(nil) // until the session can report events
-	tools := CodingTools(cwd, toolOpts)
+	tools, err := offeredTools(CodingTools(cwd, toolOpts), opts.Tools)
+	if err != nil {
+		return nil, err
+	}
+	s.toolNames, s.role = slices.Clone(opts.Tools), opts.Role
 	// MCP servers carry over from the session this one replaces, so a /new
 	// or resume does not restart them; otherwise they start once the
 	// session is ready, in the background.
@@ -475,6 +495,7 @@ func (s *Session) buildPrompt(tools []*agent.Tool) string {
 		Cwd:          s.cwd,
 		Tools:        tools,
 		ContextFiles: LoadContextFiles(s.home, s.cwd, s.trust.Trusted()),
+		Role:         s.role,
 		Append:       s.settings.AppendSystemPrompt,
 		MCPServers:   s.mcp.promptServers(),
 	})
@@ -926,6 +947,7 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	}
 	opts := Options{Cwd: s.cwd, Home: s.home, Settings: s.settings, Resume: resume}
 	opts.Trust = s.TrustOverride
+	opts.Tools, opts.Role = s.toolNames, s.role
 	opts.Sandbox = s.sandboxSet
 	s.sbMu.Lock()
 	opts.Network = s.networkSet

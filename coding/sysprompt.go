@@ -95,6 +95,7 @@ type PromptOptions struct {
 	Cwd          string
 	Tools        []*agent.Tool
 	ContextFiles []ContextFile
+	Role         string // replaces the opening paragraph (a coding assistant)
 	Append       string // appended verbatim after the default prompt
 	Override     string // replaces the default prompt entirely
 	Date         time.Time
@@ -112,11 +113,17 @@ func BuildSystemPrompt(o PromptOptions) string {
 	if o.Override != "" {
 		b.WriteString(o.Override)
 	} else {
-		b.WriteString("You are an expert coding assistant operating inside malachi, a coding agent harness. " +
-			"You help users by reading files, executing commands, editing code, and writing new files.")
+		if o.Role != "" {
+			b.WriteString(o.Role)
+		} else {
+			b.WriteString("You are an expert coding assistant operating inside malachi, a coding agent harness. " +
+				"You help users by reading files, executing commands, editing code, and writing new files.")
+		}
 		b.WriteString("\n\nAvailable tools:\n")
 		b.WriteString(formatTools(o.Tools))
-		b.WriteString("\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.")
+		if o.Role == "" {
+			b.WriteString("\n\nIn addition to the tools above, you may have access to other custom tools depending on the project.")
+		}
 		if len(o.MCPServers) > 0 {
 			b.WriteString("\n\n")
 			b.WriteString(formatMCPServers(o.MCPServers))

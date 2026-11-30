@@ -82,7 +82,11 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 	if mode == CodeModeOff {
 		return s.coreTools
 	}
-	return withScripts(s.coreTools, gitToolFor(s.Cwd(), s.toolOpts), s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode == CodeModeExplore)
+	var scriptOnly []*agent.Tool
+	if s.toolNames == nil || slices.Contains(s.toolNames, "git") {
+		scriptOnly = gitToolFor(s.Cwd(), s.toolOpts)
+	}
+	return withScripts(s.coreTools, scriptOnly, s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode == CodeModeExplore)
 }
 
 // SetCodeMode changes the code mode for the rest of this session: the tools

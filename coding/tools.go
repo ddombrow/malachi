@@ -3,7 +3,13 @@
 // sessions. It is the Go counterpart of tau_coding.
 package coding
 
-import "github.com/ddombrow/malachi/agent"
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/ddombrow/malachi/agent"
+)
 
 // CodingTools returns the built-in read, grep, glob, bash, fetch, edit, and
 // write tools rooted at cwd. grep and glob come before bash so the system prompt
@@ -22,4 +28,21 @@ func CodingTools(cwd string, opts ToolOptions) []*agent.Tool {
 		tools = append(tools, NewJobsTool(opts.jobs))
 	}
 	return tools
+}
+
+// BuiltinToolNames are the built-in tools Options.Tools may name. git is
+// offered only through scripts, in a repository.
+var BuiltinToolNames = []string{"read", "grep", "glob", "bash", "fetch", "edit", "write", "jobs", "git"}
+
+// offeredTools keeps the tools names lists; nil keeps them all.
+func offeredTools(tools []*agent.Tool, names []string) ([]*agent.Tool, error) {
+	if names == nil {
+		return tools, nil
+	}
+	for _, n := range names {
+		if !slices.Contains(BuiltinToolNames, n) {
+			return nil, fmt.Errorf("unknown built-in tool %q (known: %s)", n, strings.Join(BuiltinToolNames, ", "))
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(tools), func(t *agent.Tool) bool { return !slices.Contains(names, t.Name) }), nil
 }
