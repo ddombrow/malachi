@@ -71,7 +71,7 @@ func modelOf(pc coding.ProviderConfig, model string) modelWire {
 		BaseURL:       pc.BaseURL,
 		Reasoning:     len(pc.ThinkingLevels) > 1,
 		Input:         input,
-		ContextWindow: pc.ContextWindowTokens(),
+		ContextWindow: pc.ContextWindowFor(model),
 		MaxTokens:     maxTokens,
 	}
 }

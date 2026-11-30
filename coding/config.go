@@ -1,7 +1,6 @@
 package coding
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,6 +47,10 @@ type ProviderConfig struct {
 	// so /ctx shows the resulting budget: a wrong value here shows up as a
 	// budget that does not match the model.
 	ContextWindow int `json:"contextWindow,omitempty"`
+	// ContextWindows gives individual models' windows, for providers that
+	// serve models of different sizes. An entry wins over what the
+	// endpoint's model list reports and over ContextWindow.
+	ContextWindows map[string]int `json:"contextWindows,omitempty"`
 }
 
 // Settings is ~/.malachi/settings.json.
@@ -416,6 +419,14 @@ func mergeProvider(dst *ProviderConfig, o ProviderConfig) {
 	if o.ContextWindow != 0 {
 		dst.ContextWindow = o.ContextWindow
 	}
+	if o.ContextWindows != nil {
+		windows := maps.Clone(dst.ContextWindows)
+		if windows == nil {
+			windows = map[string]int{}
+		}
+		maps.Copy(windows, o.ContextWindows)
+		dst.ContextWindows = windows
+	}
 }
 
 // ResolveModel turns a user reference into (provider, model). Accepted forms:
@@ -502,25 +513,6 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 		}), nil
 	}
 	return nil, fmt.Errorf("provider %s: unsupported api %q", pc.Name, pc.API)
-}
-
-// FetchModels lists the models the endpoint currently serves.
-func (pc ProviderConfig) FetchModels(ctx context.Context) ([]string, error) {
-	key, err := pc.ResolveAPIKey()
-	if err != nil {
-		return nil, err
-	}
-	switch pc.API {
-	case "", openai.API:
-		return openai.New(openai.Config{
-			Name:      pc.Name,
-			BaseURL:   pc.BaseURL,
-			APIKey:    key,
-			Headers:   pc.Headers,
-			UserAgent: UserAgent,
-		}).ListModels(ctx)
-	}
-	return nil, fmt.Errorf("provider %s: listing models is not supported for api %q", pc.Name, pc.API)
 }
 
 // ValidThinking normalizes a requested level against what the provider

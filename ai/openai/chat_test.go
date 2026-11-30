@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -294,6 +295,32 @@ func TestListModels(t *testing.T) {
 	ids, err := New(Config{BaseURL: srv.URL + "/v1", APIKey: "k"}).ListModels(context.Background())
 	if err != nil || strings.Join(ids, ",") != "alpha,zeta" {
 		t.Fatalf("ids=%v err=%v", ids, err)
+	}
+}
+
+// Gateways describe models in their own shapes: OpenCode (and models.dev)
+// with limit.context and modalities.input, OpenRouter with context_length
+// and architecture.input_modalities, and plain OpenAI-compatible endpoints
+// (Bedrock Mantle among them) with ids only.
+func TestListModelInfo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"object":"list","data":[
+			{"id":"opencode","limit":{"context":1000000,"output":128000},"modalities":{"input":["text","image"],"output":["text"]}},
+			{"id":"openrouter","context_length":262144,"architecture":{"input_modalities":["text"]}},
+			{"id":"plain","object":"model","owned_by":"aws"}]}`)
+	}))
+	defer srv.Close()
+	infos, err := New(Config{BaseURL: srv.URL}).ListModelInfo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ModelInfo{
+		{ID: "opencode", ContextWindow: 1000000, Input: []string{"text", "image"}},
+		{ID: "openrouter", ContextWindow: 262144, Input: []string{"text"}},
+		{ID: "plain"},
+	}
+	if !reflect.DeepEqual(infos, want) {
+		t.Fatalf("infos = %+v\nwant   %+v", infos, want)
 	}
 }
 
