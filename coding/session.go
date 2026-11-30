@@ -109,7 +109,6 @@ type Session struct {
 	persistErr error
 	diag       *Diagnostics
 	unsub      func()
-	liveModels map[string][]string // provider name -> fetched model ids
 	trims      *trimLog
 	preparer   *codingContextPreparer
 	ctxSampler *ctxSampler
@@ -470,6 +469,11 @@ func Open(opts Options) (*Session, error) {
 		}
 	})
 	s.life, s.lifeCancel = context.WithCancel(context.Background())
+	// A provider handed in (tests, embedders) is not the configured endpoint,
+	// so its model list says nothing about it.
+	if opts.Provider == nil {
+		s.prefetchModels()
+	}
 	s.mcp.bind(s.sandboxPolicy, s.mcpChanged, codeMode)
 	s.jobs.bind(func() { s.emit(JobsChangedEvent{State: s.Jobs()}) })
 	if freshMCP {
@@ -778,7 +782,12 @@ func (s *Session) estimateContext() {
 
 // ContextWindow is the provider's context window in tokens, defaulting
 // conservatively when the configuration does not say.
-func (s *Session) ContextWindow() int { return s.provider.ContextWindowTokens() }
+func (s *Session) ContextWindow() int {
+	s.mu.Lock()
+	pc, model := s.provider, s.model
+	s.mu.Unlock()
+	return pc.ContextWindowFor(model)
+}
 
 // toolOutputBudget derives the tool-output ceiling from the latest
 // measurement and the provider's window.
@@ -828,6 +837,7 @@ func (s *Session) SetModel(ref string) error {
 	// Later log records describe the model the failure happened with.
 	s.diag.Bind(s.Path(), pc.Name, model)
 	s.recordSetting(session.NewModelChange(pc.Name, model))
+	s.prefetchModels() // the new provider's windows
 	if changedLevel {
 		s.recordSetting(session.NewThinkingLevelChange(level))
 		s.emit(ThinkingLevelChangedEvent{Level: level})
@@ -853,26 +863,17 @@ func (s *Session) SetThinkingLevel(level string) error {
 }
 
 // Models returns the current provider's model ids, fetched live from the
-// endpoint once per session and cached. If the fetch fails, the preset list
-// is returned along with the error so callers can mention it.
+// endpoint and cached for the process (see FetchModelInfo). If the fetch
+// fails, the preset list is returned along with the error so callers can
+// mention it.
 func (s *Session) Models(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	pc := s.provider
-	cached, ok := s.liveModels[pc.Name]
 	s.mu.Unlock()
-	if ok {
-		return cached, nil
-	}
 	ids, err := pc.FetchModels(ctx)
 	if err != nil || len(ids) == 0 {
 		return pc.Models, err
 	}
-	s.mu.Lock()
-	if s.liveModels == nil {
-		s.liveModels = map[string][]string{}
-	}
-	s.liveModels[pc.Name] = ids
-	s.mu.Unlock()
 	return ids, nil
 }
 

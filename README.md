@@ -284,10 +284,23 @@ Variables loaded from `~/.malachi/.env` and provider API-key variables are
 always withheld from commands, even if listed there. Do not allowlist a secret
 unless you intend the model-run commands to be able to read it.
 
-`contextWindow` is a provider's context window in tokens, defaulting to
-128000. Set it to a real published figure when you have one: `/ctx` and the
-status gauge measure against it, and a window that is too large will not warn
-you before the provider rejects a request.
+A model's context window is what `/ctx` and the status gauge measure
+against, and what auto-compaction and the tool-output ceiling are sized
+from. malachi takes the first of:
+
+1. the provider's `contextWindows` entry for the model, as in
+   `"contextWindows": {"claude-haiku-5-5": 1000000}`;
+2. the window the provider's model list (`GET /models`) reports for it,
+   which OpenCode (`limit.context`) and OpenRouter (`context_length`) do; a
+   session fetches the list in the background when it opens, and keeps it
+   for an hour;
+3. the provider's `contextWindow`;
+4. 128000.
+
+Plain OpenAI-compatible endpoints, such as AWS Bedrock Mantle, list only
+model ids, so give those models' windows in `contextWindows`. Use real
+published figures: a window that is too large will not warn you before the
+provider rejects a request.
 
 Some models are served only over the OpenAI Responses API (`/responses`)
 rather than `/chat/completions`; on OpenCode Go that is the GPT, Grok and Muse

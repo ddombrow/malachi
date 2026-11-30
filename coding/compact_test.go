@@ -605,6 +605,12 @@ func TestSummarizerInputIsValidJSON(t *testing.T) {
 func summaryServer(t *testing.T, models *[]string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Sessions fetch GET /models in the background; only completions
+		// are summaries.
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
 		var req struct{ Model string }
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		*models = append(*models, req.Model)

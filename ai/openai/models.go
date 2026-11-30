@@ -10,8 +10,36 @@ import (
 	"strings"
 )
 
+// ModelInfo is what an endpoint's model list says about one model. The
+// OpenAI API itself gives only ids; gateways often add more, and fields they
+// leave out are zero.
+type ModelInfo struct {
+	ID string
+	// ContextWindow is the model's context window in tokens: OpenCode's and
+	// models.dev's limit.context, or OpenRouter's context_length.
+	ContextWindow int
+	// Input lists the kinds of input the model accepts ("text", "image",
+	// ...), from modalities.input or OpenRouter's
+	// architecture.input_modalities; nil when not said.
+	Input []string
+}
+
 // ListModels fetches the model ids served by the endpoint (GET /models).
 func (p *Provider) ListModels(ctx context.Context) ([]string, error) {
+	infos, err := p.ListModelInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(infos))
+	for i, m := range infos {
+		ids[i] = m.ID
+	}
+	return ids, nil
+}
+
+// ListModelInfo fetches the models the endpoint serves (GET /models), sorted
+// by id, with whatever limits and input kinds the endpoint reports.
+func (p *Provider) ListModelInfo(ctx context.Context) ([]ModelInfo, error) {
 	url := strings.TrimRight(p.cfg.BaseURL, "/") + "/models"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -39,18 +67,36 @@ func (p *Provider) ListModels(ctx context.Context) ([]string, error) {
 	}
 	var parsed struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID    string `json:"id"`
+			Limit struct {
+				Context int `json:"context"`
+			} `json:"limit"`
+			ContextLength int `json:"context_length"`
+			Modalities    struct {
+				Input []string `json:"input"`
+			} `json:"modalities"`
+			Architecture struct {
+				InputModalities []string `json:"input_modalities"`
+			} `json:"architecture"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("decode model list: %w", err)
 	}
-	ids := make([]string, 0, len(parsed.Data))
+	out := make([]ModelInfo, 0, len(parsed.Data))
 	for _, m := range parsed.Data {
-		if m.ID != "" {
-			ids = append(ids, m.ID)
+		if m.ID == "" {
+			continue
 		}
+		info := ModelInfo{ID: m.ID, ContextWindow: m.Limit.Context, Input: m.Modalities.Input}
+		if info.ContextWindow <= 0 {
+			info.ContextWindow = max(m.ContextLength, 0)
+		}
+		if info.Input == nil {
+			info.Input = m.Architecture.InputModalities
+		}
+		out = append(out, info)
 	}
-	sort.Strings(ids)
-	return ids, nil
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
