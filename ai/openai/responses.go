@@ -231,6 +231,7 @@ type responsesBody struct {
 	Status string    `json:"status"`
 	Error  *apiError `json:"error"`
 	Usage  *struct {
+		ai.GatewayUsage
 		InputTokens        int64 `json:"input_tokens"`
 		OutputTokens       int64 `json:"output_tokens"`
 		TotalTokens        int64 `json:"total_tokens"`
@@ -266,6 +267,9 @@ func (r *responsesBody) usage() (agent.Usage, bool) {
 	if d := u.OutputTokensDetails; d != nil {
 		r := d.ReasoningTokens
 		out.Reasoning = &r
+	}
+	if c, ok := u.Total(); ok {
+		out.Cost.Total = c
 	}
 	return out, true
 }

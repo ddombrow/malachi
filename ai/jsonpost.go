@@ -198,27 +198,48 @@ func detailText(raw json.RawMessage) string {
 	return string(raw)
 }
 
-// GatewayCost reads what a request cost from a usage object, as OpenCode's
-// gateway reports it beside the tokens: usage.opencode.list_cost, the
-// request's price at list rates, else usage.cost, what was charged. The list
-// price comes first because a plan's allowance charges nothing until it runs
-// out, and a budget wants the request's worth either way. ok is false when
-// the usage says neither.
-func GatewayCost(usage json.RawMessage) (cost float64, ok bool) {
-	var u struct {
-		Cost     *float64 `json:"cost"`
-		OpenCode *struct {
-			ListCost *float64 `json:"list_cost"`
-		} `json:"opencode"`
+// GatewayUsage is what a gateway reports a request cost, beside the token
+// counts in its usage object. Embed it in a usage struct to decode both.
+//
+//   - OpenCode: usage.cost is what was charged and usage.opencode.list_cost
+//     the request's price at list rates. The list price wins: a plan's
+//     allowance charges nothing until it runs out, and a budget wants the
+//     request's worth either way.
+//   - OpenRouter: usage.cost is what was charged. With the user's own
+//     provider key (is_byok) that is only OpenRouter's fee, and the
+//     provider's charge is cost_details.upstream_inference_cost.
+type GatewayUsage struct {
+	Cost     *float64 `json:"cost"`
+	OpenCode *struct {
+		ListCost *float64 `json:"list_cost"`
+	} `json:"opencode"`
+	IsBYOK      bool `json:"is_byok"`
+	CostDetails *struct {
+		Upstream *float64 `json:"upstream_inference_cost"`
+	} `json:"cost_details"`
+}
+
+// Total is the request's cost in USD; ok is false when the gateway said
+// nothing about it.
+func (g GatewayUsage) Total() (cost float64, ok bool) {
+	if g.OpenCode != nil && g.OpenCode.ListCost != nil {
+		return *g.OpenCode.ListCost, true
 	}
-	if len(usage) == 0 || json.Unmarshal(usage, &u) != nil {
+	if g.Cost == nil {
 		return 0, false
 	}
-	if u.OpenCode != nil && u.OpenCode.ListCost != nil {
-		return *u.OpenCode.ListCost, true
+	cost = *g.Cost
+	if g.IsBYOK && g.CostDetails != nil && g.CostDetails.Upstream != nil {
+		cost += *g.CostDetails.Upstream
 	}
-	if u.Cost != nil {
-		return *u.Cost, true
+	return cost, true
+}
+
+// GatewayCost reads GatewayUsage from a raw usage object.
+func GatewayCost(usage json.RawMessage) (cost float64, ok bool) {
+	var g GatewayUsage
+	if len(usage) == 0 || json.Unmarshal(usage, &g) != nil {
+		return 0, false
 	}
-	return 0, false
+	return g.Total()
 }

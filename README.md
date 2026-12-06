@@ -336,8 +336,12 @@ and `decisionsBaseUrl`. The OpenCode Go preset sets all four, for
 `gemini-decision-1`, `gpt-6-luna-decision` and `jev-1.14`; enable the ones
 you use in the OpenCode console. A model the endpoint's list types as
 `embedding` or `decision` is refused for chat and left out of the model picker
-too. Their usage reports OpenCode's list price as its cost, which on a Go plan
-is what the request is worth rather than what it was charged.
+too.
+
+Each reply's usage records what it cost, in USD, when the gateway reports it:
+OpenCode's list price (which on a Go plan is what the request is worth, not
+what it was charged), and OpenRouter's charge (with your own provider key, its
+fee plus the provider's charge). Other endpoints leave it at zero.
 
 Requests carry `User-Agent: malachi/<version>`. A provider's `sessionHeader`
 sends the session id (stable across `-c`/resume) on every request; OpenCode Go

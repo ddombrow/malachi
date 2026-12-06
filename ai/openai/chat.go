@@ -555,6 +555,7 @@ type toolCallDelta struct {
 }
 
 type chunkUsage struct {
+	ai.GatewayUsage
 	PromptTokens        int64  `json:"prompt_tokens"`
 	CompletionTokens    int64  `json:"completion_tokens"`
 	PromptCacheHitToken *int64 `json:"prompt_cache_hit_tokens"`
@@ -592,6 +593,9 @@ func (u *chunkUsage) toUsage() agent.Usage {
 	if d := u.CompletionTokensDetails; d != nil {
 		r := d.ReasoningTokens
 		out.Reasoning = &r
+	}
+	if c, ok := u.Total(); ok {
+		out.Cost.Total = c
 	}
 	return out
 }
