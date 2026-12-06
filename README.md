@@ -354,10 +354,19 @@ uses the sandbox a session in the same directory would have: built from your
 settings, with the same on/off overrides, extra readable directories, the
 filtered environment (API keys never pass) and a timeout.
 
+`coding.LookupModel(ctx, settings, ref)` tells a program about a model before
+it runs one: the provider it resolves to, its type (chat, embedding or
+decision), context window, whether it takes images, whether replies report
+their cost, and whether the configuration or the endpoint's model list names
+it at all (a misspelled id does not). `ProviderConfig.ListModels` describes
+every model a provider knows.
+
 Each reply's usage records what it cost, in USD, when the gateway reports it:
 OpenCode's list price (which on a Go plan is what the request is worth, not
 what it was charged), and OpenRouter's charge (with your own provider key, its
-fee plus the provider's charge). Other endpoints leave it at zero.
+fee plus the provider's charge). Other endpoints leave it at zero. A
+provider's `reportsCost` says which do; it is set for OpenCode Go and
+OpenRouter.
 
 Requests carry `User-Agent: malachi/<version>`. A provider's `sessionHeader`
 sends the session id (stable across `-c`/resume) on every request; OpenCode Go

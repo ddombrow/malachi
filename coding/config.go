@@ -32,6 +32,11 @@ type ProviderConfig struct {
 	APIKeyEnv     string            `json:"apiKeyEnv,omitempty"`
 	Headers       map[string]string `json:"headers,omitempty"`
 	SessionHeader string            `json:"sessionHeader,omitempty"` // header carrying the session id
+	// ReportsCost says the endpoint puts each reply's cost in its usage,
+	// as OpenCode (its list price) and OpenRouter (its charge) do, so
+	// Usage.Cost is filled in. A gateway malachi reads the same way can
+	// set it.
+	ReportsCost *bool `json:"reportsCost,omitempty"`
 	// ResponsesModels are served over the OpenAI Responses API (/responses)
 	// instead of /chat/completions. A model the gateway refuses on chat with
 	// "does not support this protocol" is moved there automatically too.
@@ -148,6 +153,7 @@ func (pc ProviderConfig) ContextWindowTokens() int {
 
 // BuiltinProviders are presets that work with only an API key.
 func BuiltinProviders() map[string]ProviderConfig {
+	yes := true // fresh for each call, so no caller can change another's
 	return map[string]ProviderConfig{
 		"opencode-go": {
 			DisplayName: "OpenCode Go",
@@ -157,6 +163,7 @@ func BuiltinProviders() map[string]ProviderConfig {
 			// Required by OpenCode Go for routing and prompt caching:
 			// https://opencode.ai/docs/go/#where-can-i-use-it
 			SessionHeader: "x-opencode-session",
+			ReportsCost:   &yes,
 			// Served only over /responses, per https://opencode.ai/docs/go/.
 			ResponsesModels: []string{
 				"gpt-6-luna", "gpt-5.6-luna", "grok-4.7", "grok-4.6",
@@ -201,6 +208,7 @@ func BuiltinProviders() map[string]ProviderConfig {
 			API:             openai.API,
 			BaseURL:         "https://openrouter.ai/api/v1",
 			APIKeyEnv:       "OPENROUTER_API_KEY",
+			ReportsCost:     &yes,
 			ThinkingFormat:  openai.ThinkingOpenRouter,
 			ThinkingLevels:  standardThinking,
 			DefaultThinking: "medium",
@@ -423,6 +431,9 @@ func mergeProvider(dst *ProviderConfig, o ProviderConfig) {
 	set(&dst.APIKey, o.APIKey)
 	set(&dst.APIKeyEnv, o.APIKeyEnv)
 	set(&dst.SessionHeader, o.SessionHeader)
+	if o.ReportsCost != nil {
+		dst.ReportsCost = o.ReportsCost
+	}
 	set(&dst.DefaultModel, o.DefaultModel)
 	set(&dst.ThinkingFormat, o.ThinkingFormat)
 	set(&dst.DefaultThinking, o.DefaultThinking)
