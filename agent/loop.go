@@ -161,8 +161,10 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 			}
 
 			calls := assistant.ToolCalls()
-			hasMoreTools = len(calls) > 0
-			results := executeToolCalls(ctx, cfg, calls, toolsByName, emit)
+			results, terminate := executeToolCalls(ctx, cfg, calls, toolsByName, emit)
+			// A turn whose every result asks to terminate is the run's last
+			// call to the model; queued messages still go out.
+			hasMoreTools = len(calls) > 0 && !terminate
 			for _, r := range results {
 				messages = append(messages, r)
 				newMessages = append(newMessages, r)
@@ -308,18 +310,22 @@ type toolOutcome struct {
 
 // executeToolCalls runs the turn's tool calls, grouping consecutive Parallel
 // calls to run concurrently while treating non-parallel calls as barriers.
-func executeToolCalls(ctx context.Context, cfg LoopConfig, calls []*ToolCall, tools map[string]*Tool, emit func(Event)) []*ToolResultMessage {
+// executeToolCalls runs a turn's calls. terminate reports that every
+// result, as AfterToolCall left it, set Terminate.
+func executeToolCalls(ctx context.Context, cfg LoopConfig, calls []*ToolCall, tools map[string]*Tool, emit func(Event)) (results []*ToolResultMessage, terminate bool) {
 	if len(calls) == 0 {
-		return nil
+		return nil, false
 	}
+	terminate = true
 	isParallel := func(c *ToolCall) bool {
 		t := tools[c.Name]
 		return t != nil && t.Parallel
 	}
-	results := make([]*ToolResultMessage, 0, len(calls))
+	results = make([]*ToolResultMessage, 0, len(calls))
 	for i := 0; i < len(calls); {
 		if !isParallel(calls[i]) {
-			results = append(results, executeToolGroup(ctx, cfg, calls[i:i+1], tools, emit)...)
+			r, t := executeToolGroup(ctx, cfg, calls[i:i+1], tools, emit)
+			results, terminate = append(results, r...), terminate && t
 			i++
 			continue
 		}
@@ -327,13 +333,14 @@ func executeToolCalls(ctx context.Context, cfg LoopConfig, calls []*ToolCall, to
 		for j < len(calls) && isParallel(calls[j]) {
 			j++
 		}
-		results = append(results, executeToolGroup(ctx, cfg, calls[i:j], tools, emit)...)
+		r, t := executeToolGroup(ctx, cfg, calls[i:j], tools, emit)
+		results, terminate = append(results, r...), terminate && t
 		i = j
 	}
-	return results
+	return results, terminate
 }
 
-func executeToolGroup(ctx context.Context, cfg LoopConfig, group []*ToolCall, tools map[string]*Tool, emit func(Event)) []*ToolResultMessage {
+func executeToolGroup(ctx context.Context, cfg LoopConfig, group []*ToolCall, tools map[string]*Tool, emit func(Event)) ([]*ToolResultMessage, bool) {
 	prep := make([]preparedTool, len(group))
 	for i, c := range group {
 		prep[i] = beginTool(ctx, cfg, c, tools, emit)
@@ -370,10 +377,13 @@ func executeToolGroup(ctx context.Context, cfg LoopConfig, group []*ToolCall, to
 	}
 
 	results := make([]*ToolResultMessage, len(group))
+	terminate := true
 	for i, c := range group {
-		results[i] = finishTool(ctx, cfg, c, out[i], emit)
+		var t bool
+		results[i], t = finishTool(ctx, cfg, c, out[i], emit)
+		terminate = terminate && t
 	}
-	return results
+	return results, terminate
 }
 
 func beginTool(ctx context.Context, cfg LoopConfig, call *ToolCall, tools map[string]*Tool, emit func(Event)) preparedTool {
@@ -407,7 +417,7 @@ func runPrepared(ctx context.Context, prep preparedTool, call *ToolCall, emit fu
 	}
 }
 
-func finishTool(ctx context.Context, cfg LoopConfig, call *ToolCall, out toolOutcome, emit func(Event)) *ToolResultMessage {
+func finishTool(ctx context.Context, cfg LoopConfig, call *ToolCall, out toolOutcome, emit func(Event)) (*ToolResultMessage, bool) {
 	result, isError := out.result, out.isError
 	if cfg.AfterToolCall != nil {
 		result, isError = cfg.AfterToolCall(ctx, call, result, isError)
@@ -425,7 +435,7 @@ func finishTool(ctx context.Context, cfg LoopConfig, call *ToolCall, out toolOut
 	}
 	emit(&MessageStartEvent{Message: msg})
 	emit(&MessageEndEvent{Message: msg})
-	return msg
+	return msg, result.Terminate != nil && *result.Terminate
 }
 
 // ExecuteTool runs one call of tool, converting errors and panics into error

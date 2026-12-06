@@ -549,3 +549,60 @@ func TestLoopToolChoiceAutoWithoutAnswerOnLastTurn(t *testing.T) {
 		t.Fatalf("tool choice %q", p.Requests[0].ToolChoice)
 	}
 }
+
+// terminatingTool sets Terminate on its result when args["stop"] is true.
+func terminatingTool(name string) *agent.Tool {
+	return &agent.Tool{Name: name, Parallel: true, Execute: func(_ context.Context, _ string, args map[string]any, _ func(agent.ToolResult)) (agent.ToolResult, error) {
+		r := agent.TextResult("ok")
+		if stop, _ := args["stop"].(bool); stop {
+			r.Terminate = new(bool)
+			*r.Terminate = true
+		}
+		return r, nil
+	}}
+}
+
+// A turn whose every result terminates ends the run without another call
+// to the model; one result that does not keeps it going (tau's rule).
+func TestLoopTerminate(t *testing.T) {
+	tools := []*agent.Tool{terminatingTool("a"), terminatingTool("b")}
+	stop, goOn := map[string]any{"stop": true}, map[string]any{}
+
+	p := fake.New(fake.ToolCalls("", fake.Call{ID: "1", Name: "a", Args: stop}, fake.Call{ID: "2", Name: "b", Args: stop}), fake.Text("never"))
+	_, out := run(t, p, agent.LoopConfig{Tools: tools}, "go")
+	if p.Calls() != 1 {
+		t.Fatalf("all terminating: %d calls", p.Calls())
+	}
+	if last, ok := out[len(out)-1].(*agent.ToolResultMessage); !ok || last.ToolCallID != "2" {
+		t.Fatalf("the run should end on the last result: %#v", out[len(out)-1])
+	}
+
+	p = fake.New(fake.ToolCalls("", fake.Call{ID: "1", Name: "a", Args: stop}, fake.Call{ID: "2", Name: "b", Args: goOn}), fake.Text("done"))
+	if run(t, p, agent.LoopConfig{Tools: tools}, "go"); p.Calls() != 2 {
+		t.Fatalf("mixed: %d calls", p.Calls())
+	}
+
+	// An AfterToolCall hook has the last word on the result.
+	p = fake.New(fake.ToolCalls("", fake.Call{ID: "1", Name: "a", Args: stop}), fake.Text("done"))
+	keep := func(_ context.Context, _ *agent.ToolCall, r agent.ToolResult, isError bool) (agent.ToolResult, bool) {
+		r.Terminate = nil
+		return r, isError
+	}
+	if run(t, p, agent.LoopConfig{Tools: tools, AfterToolCall: keep}, "go"); p.Calls() != 2 {
+		t.Fatalf("hook cleared terminate: %d calls", p.Calls())
+	}
+
+	// A follow-up queued for when the agent stops still goes out.
+	p = fake.New(fake.ToolCalls("", fake.Call{ID: "1", Name: "a", Args: stop}), fake.Text("after"))
+	sent := false
+	follow := func() []agent.Message {
+		if sent {
+			return nil
+		}
+		sent = true
+		return []agent.Message{agent.NewUserText("one more")}
+	}
+	if run(t, p, agent.LoopConfig{Tools: tools, GetFollowUpMessages: follow}, "go"); p.Calls() != 2 {
+		t.Fatalf("follow-up after terminate: %d calls", p.Calls())
+	}
+}
