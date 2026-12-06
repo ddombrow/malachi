@@ -3,6 +3,7 @@ package coding
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -198,6 +199,47 @@ func TestLiveOpenCodeGo(t *testing.T) {
 		t.Errorf("answers = %+v", dr.Answers)
 	}
 	t.Logf("decision: %s, %+v, %d tokens, $%g", dr.Model, dr.Answers, dr.Usage.TotalTokens, dr.Usage.Cost.Total)
+
+	// Chat over Google's Gemini API: a tool call, then its answer.
+	settings, err := LoadSettings(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, model, err := settings.ResolveModel("opencode-go/gemini-4-argon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := pc.NewProvider(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := &agent.Tool{Name: "get_weather", Description: "Weather for a city", Parameters: map[string]any{
+		"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}}, "required": []any{"city"}}}
+	msgs := []agent.Message{agent.NewUserText("Is it raining in Paris? Use the tool, then answer in one sentence.")}
+	stream := func() *agent.AssistantMessage {
+		var last *agent.AssistantMessage
+		for e := range p.Stream(ctx, agent.Request{Model: model, Messages: msgs, Tools: []*agent.Tool{tool}, ThinkingLevel: "low", SessionID: "malachi-live"}) {
+			switch e := e.(type) {
+			case *agent.AssistantDone:
+				last = e.Message
+			case *agent.AssistantError:
+				t.Fatalf("gemini: %s", e.Error.ErrorMessage)
+			}
+		}
+		return last
+	}
+	first := stream()
+	calls := first.ToolCalls()
+	if len(calls) != 1 || calls[0].Name != "get_weather" {
+		t.Fatalf("gemini first turn: %+v", first.Content)
+	}
+	msgs = append(msgs, first, &agent.ToolResultMessage{ToolCallID: calls[0].ID, ToolName: "get_weather",
+		Content: []agent.Content{&agent.TextContent{Text: "Heavy rain all day."}}})
+	second := stream()
+	if second.StopReason != agent.StopStop || !strings.Contains(strings.ToLower(second.Text()), "rain") {
+		t.Errorf("gemini answer: %q (%s)", second.Text(), second.StopReason)
+	}
+	t.Logf("gemini: %s; %d+%d tokens, $%g", second.Text(), first.Usage.TotalTokens, second.Usage.TotalTokens, first.Usage.Cost.Total+second.Usage.Cost.Total)
 }
 
 func cosine(a, b []float32) float64 {
@@ -208,4 +250,34 @@ func cosine(a, b []float32) float64 {
 		nb += float64(b[i]) * float64(b[i])
 	}
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+// A model in googleModels is served by the Gemini client at googleBaseUrl;
+// a provider whose api is Google's serves every model that way.
+func TestGoogleModelsRouting(t *testing.T) {
+	pc := (&Settings{}).ProviderConfigs()["opencode-go"]
+	pc.APIKey = "k"
+	for model, want := range map[string]string{"gemini-4-argon": "*google.Provider", "grok-4.7": "*openai.Provider"} {
+		p, err := pc.NewProvider(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%T", p); got != want {
+			t.Errorf("%s: %s, want %s", model, got, want)
+		}
+	}
+	if pc.ModelType("gemini-4-argon") != "chat" {
+		t.Error("gemini-4-argon is not typed chat")
+	}
+
+	g := (&Settings{Providers: map[string]ProviderConfig{"g": {API: "google-generative-ai", BaseURL: "https://example.invalid/v1beta"}}}).ProviderConfigs()["g"]
+	if p, err := g.NewProvider("gemini-x"); err != nil || fmt.Sprintf("%T", p) != "*google.Provider" {
+		t.Errorf("api google: %T, %v", p, err)
+	}
+
+	broken := pc
+	broken.GoogleBaseURL = ""
+	if _, err := broken.NewProvider("gemini-4-argon"); err == nil {
+		t.Error("googleModels without googleBaseUrl was accepted")
+	}
 }

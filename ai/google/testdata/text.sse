@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"It is 14°C in Paris with an 8"}]},"index":0}],"modelVersion":"gemini-4-argon"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"0% chance of rain after 3pm. You should bring an umbrella if you plan to be outside this afternoon."}]},"index":0}],"modelVersion":"gemini-4-argon"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":161,"candidatesTokenCount":41,"totalTokenCount":202,"cost":0,"opencode":{"billing_source":"go","list_cost":0.001464,"allowance":0.005856,"tokens":{"input":161,"output":41,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}},"modelVersion":"gemini-4-argon"}
+

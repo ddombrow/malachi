@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai/google"
 	"github.com/ddombrow/malachi/ai/openai"
 	"github.com/ddombrow/malachi/sandbox"
 )
@@ -24,7 +25,7 @@ import (
 type ProviderConfig struct {
 	Name          string            `json:"-"`
 	DisplayName   string            `json:"displayName,omitempty"`
-	API           string            `json:"api,omitempty"`     // only "openai-completions" today
+	API           string            `json:"api,omitempty"`     // "openai-completions" (default) or "google-generative-ai"
 	WireAPI       string            `json:"wireApi,omitempty"` // "responses" or "chat-completions"; empty selects automatically
 	BaseURL       string            `json:"baseUrl,omitempty"`
 	APIKey        string            `json:"apiKey,omitempty"`
@@ -35,6 +36,10 @@ type ProviderConfig struct {
 	// instead of /chat/completions. A model the gateway refuses on chat with
 	// "does not support this protocol" is moved there automatically too.
 	ResponsesModels []string `json:"responsesModels,omitempty"`
+	// GoogleModels are served over Google's Gemini API at GoogleBaseURL,
+	// rather than over the provider's own API at BaseURL.
+	GoogleModels    []string `json:"googleModels,omitempty"`
+	GoogleBaseURL   string   `json:"googleBaseUrl,omitempty"`
 	Models          []string `json:"models,omitempty"`
 	DefaultModel    string   `json:"defaultModel,omitempty"`
 	VisionModels    []string `json:"visionModels,omitempty"`
@@ -160,11 +165,15 @@ func BuiltinProviders() map[string]ProviderConfig {
 			Models: []string{
 				"deepseek-v4-flash", "deepseek-v4-pro", "glm-5.1", "glm-5.2", "kimi-k2.6", "kimi-k2.7-code",
 				"mimo-v2.5", "mimo-v2.5-pro", "minimax-m2.7", "minimax-m3", "qwen3.6-plus", "qwen3.7-max", "qwen3.7-plus",
-				// Served natively over Google's and Anthropic's APIs, but
-				// the gateway also takes them on /chat/completions.
+				// Native to Google's and Anthropic's APIs. Argon goes over
+				// Google's (GoogleModels); the gateway takes haiku on
+				// /chat/completions.
 				"gemini-4-argon", "claude-haiku-5-5",
 			},
 			DefaultModel: "grok-4.7",
+			// OpenCode serves Gemini natively over Google's API too.
+			GoogleModels:  []string{"gemini-4-argon"},
+			GoogleBaseURL: "https://opencode.ai/inference/go/google/v1beta",
 			// Per https://opencode.ai/docs/go/, which serves these from
 			// inference/go rather than zen/go.
 			EmbeddingModels:   []string{"gemini-embedding-2", "qwen3-embedding-8b", "text-embedding-3-small"},
@@ -417,6 +426,10 @@ func mergeProvider(dst *ProviderConfig, o ProviderConfig) {
 	set(&dst.DefaultModel, o.DefaultModel)
 	set(&dst.ThinkingFormat, o.ThinkingFormat)
 	set(&dst.DefaultThinking, o.DefaultThinking)
+	set(&dst.GoogleBaseURL, o.GoogleBaseURL)
+	if o.GoogleModels != nil {
+		dst.GoogleModels = o.GoogleModels
+	}
 	set(&dst.EmbeddingsBaseURL, o.EmbeddingsBaseURL)
 	set(&dst.DecisionsBaseURL, o.DecisionsBaseURL)
 	if o.EmbeddingModels != nil {
@@ -527,7 +540,15 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	if slices.Contains(pc.GoogleModels, model) {
+		if pc.GoogleBaseURL == "" {
+			return nil, fmt.Errorf("provider %s lists %s in googleModels but sets no googleBaseUrl", pc.Name, model)
+		}
+		return pc.googleProvider(pc.GoogleBaseURL, key, model), nil
+	}
 	switch pc.API {
+	case google.API:
+		return pc.googleProvider(pc.BaseURL, key, model), nil
 	case "", openai.API:
 		if pc.WireAPI != "" && pc.WireAPI != openai.WireAPIResponses && pc.WireAPI != openai.WireAPIChatCompletions {
 			return nil, fmt.Errorf("provider %s: unsupported wireApi %q (want %q or %q)", pc.Name, pc.WireAPI, openai.WireAPIResponses, openai.WireAPIChatCompletions)
@@ -547,6 +568,19 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 		}), nil
 	}
 	return nil, fmt.Errorf("provider %s: unsupported api %q", pc.Name, pc.API)
+}
+
+func (pc ProviderConfig) googleProvider(baseURL, key, model string) agent.Provider {
+	return google.New(google.Config{
+		Name:           pc.Name,
+		BaseURL:        baseURL,
+		APIKey:         key,
+		Headers:        pc.Headers,
+		SessionHeader:  pc.SessionHeader,
+		UserAgent:      UserAgent,
+		MaxTokens:      pc.MaxTokens,
+		SupportsImages: slices.Contains(pc.VisionModels, model),
+	})
 }
 
 // ValidThinking normalizes a requested level against what the provider

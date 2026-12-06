@@ -19,7 +19,7 @@ func (pc ProviderConfig) ModelType(model string) string {
 		return openai.ModelEmbedding
 	case slices.Contains(pc.DecisionModels, model):
 		return openai.ModelDecision
-	case slices.Contains(pc.Models, model), slices.Contains(pc.ResponsesModels, model):
+	case slices.Contains(pc.Models, model), slices.Contains(pc.ResponsesModels, model), slices.Contains(pc.GoogleModels, model):
 		return openai.ModelChat
 	}
 	if infos, ok := cachedModelInfo(pc); ok {

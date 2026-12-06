@@ -52,7 +52,7 @@ tasks:
       - go test -race -p 1 ./...
 
   live:
-    desc: Call OpenCode Go's embedding and decision models for real (needs OPENCODE_API_KEY, read from malachi's .env)
+    desc: Call OpenCode Go's embedding, decision and Gemini models for real (needs OPENCODE_API_KEY, read from malachi's .env)
     cmds:
       - |
         envfile="${MALACHI_HOME:-$HOME/.malachi}/.env"

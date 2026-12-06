@@ -37,9 +37,29 @@ func (e *HTTPError) Error() string {
 
 // Post sends in to path and decodes the reply into out.
 func (c JSONClient) Post(ctx context.Context, path string, in, out any) error {
-	body, err := json.Marshal(in)
+	resp, err := c.Open(ctx, path, in, nil)
 	if err != nil {
 		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("decode reply: %w", err)
+	}
+	return nil
+}
+
+// Open sends in to path with header added and returns the response once its
+// status is a success, its body unread, for a caller that streams it.
+// Transient failures are retried before any of the body is consumed; an
+// error status is an *HTTPError.
+func (c JSONClient) Open(ctx context.Context, path string, in any, header http.Header) (*http.Response, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
 	}
 	retries, maxDelay, client := c.MaxRetries, c.MaxRetryDelay, c.HTTPClient
 	if retries == 0 {
@@ -59,7 +79,7 @@ func (c JSONClient) Post(ctx context.Context, path string, in, out any) error {
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
@@ -70,35 +90,31 @@ func (c JSONClient) Post(ctx context.Context, path string, in, out any) error {
 		for k, v := range c.Headers {
 			req.Header.Set(k, v)
 		}
+		for k, vs := range header {
+			req.Header[k] = vs
+		}
 		resp, err := client.Do(req)
 		var retryAfter time.Duration
 		if err == nil {
-			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+			if resp.StatusCode < 400 {
+				return resp, nil
+			}
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
-			switch {
-			case rerr != nil:
-				err = rerr
-			case resp.StatusCode < 400:
-				if err := json.Unmarshal(raw, out); err != nil {
-					return fmt.Errorf("decode reply: %w", err)
-				}
-				return nil
-			default:
-				herr := &HTTPError{Status: resp.StatusCode, Body: string(raw)}
-				if !transient(resp.StatusCode) || attempt >= retries {
-					return herr
-				}
-				err = herr
-				if s, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil {
-					retryAfter = time.Duration(s) * time.Second
-				}
+			herr := &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+			if !transient(resp.StatusCode) || attempt >= retries {
+				return nil, herr
+			}
+			err = herr
+			if s, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil {
+				retryAfter = time.Duration(s) * time.Second
 			}
 		}
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 		if attempt >= retries {
-			return err
+			return nil, err
 		}
 		delay := min(maxDelay, time.Second<<attempt)
 		if retryAfter > 0 {
@@ -106,7 +122,7 @@ func (c JSONClient) Post(ctx context.Context, path string, in, out any) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-time.After(delay):
 		}
 	}

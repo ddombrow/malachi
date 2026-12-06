@@ -165,6 +165,7 @@ func classifyText(text string) ErrorKind {
 var contextLimitPhrases = []string{
 	"context length", "context_length", "context window", "maximum context", "too many tokens",
 	"too long", "prompt is too long", "reduce the length",
+	"exceeds the maximum number of tokens", // Gemini: "The input token count (…) exceeds …"
 }
 
 var quotaPhrases = []string{"quota", "billing", "insufficient_balance", "insufficient balance", "credit"}

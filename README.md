@@ -314,6 +314,16 @@ provider (for example, for AWS Bedrock Mantle). `"chat-completions"` forces
 `/chat/completions`; leaving it unset keeps the model-list and automatic-fallback
 behavior.
 
+Google's Gemini API (`generateContent`, streamed) is the other API malachi
+speaks. A provider with `"api": "google-generative-ai"` serves every model
+over it from its `baseUrl`, as Google AI Studio does at
+`https://generativelanguage.googleapis.com/v1beta` with its key in
+`apiKeyEnv`; a provider's `googleModels` sends just those models there, to its
+`googleBaseUrl`. The OpenCode Go preset serves `gemini-4-argon` that way, the
+API OpenCode recommends for it. Thinking levels map to Gemini's low, medium
+and high (Gemini cannot turn thinking off, so `off` asks for low), and Gemini's
+thought signatures go back with the turns they came from.
+
 Embedding and decision models are not for chat, and a session refuses them.
 A program that embeds malachi calls them through `coding.NewEmbedder(home,
 ref)` and `coding.NewDecider(home, ref)`: an embedder turns texts into vectors
@@ -878,8 +888,8 @@ Tasks live in `Taskfile.yml` and run through the pinned tool, so no global
 install is needed: `go tool task` lists them; `go tool task build`, `lint`,
 and `test` are the usual loop. `go tool task wasm` rebuilds
 `codemode/quickjs.wasm` from the pinned QuickJS-ng source (it needs zig).
-`go tool task live` calls OpenCode Go's embedding and decision models for
-real, with `OPENCODE_API_KEY` from the environment or malachi's `.env`;
+`go tool task live` calls OpenCode Go's embedding, decision and Gemini models
+for real, with `OPENCODE_API_KEY` from the environment or malachi's `.env`;
 `MALACHI_LIVE_EMBEDDING` and `MALACHI_LIVE_DECISION` pick the models.
 `go tool task install` puts the binary in `~/.local/bin` (per-user XDG;
 override with `PREFIX`, e.g. `PREFIX=/opt/homebrew` for a Homebrew prefix), and
