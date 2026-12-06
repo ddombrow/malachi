@@ -160,18 +160,22 @@ func BuiltinProviders() map[string]ProviderConfig {
 			Models: []string{
 				"deepseek-v4-flash", "deepseek-v4-pro", "glm-5.1", "glm-5.2", "kimi-k2.6", "kimi-k2.7-code",
 				"mimo-v2.5", "mimo-v2.5-pro", "minimax-m2.7", "minimax-m3", "qwen3.6-plus", "qwen3.7-max", "qwen3.7-plus",
+				// Served natively over Google's and Anthropic's APIs, but
+				// the gateway also takes them on /chat/completions.
+				"gemini-4-argon", "claude-haiku-5-5",
 			},
-			DefaultModel: "kimi-k2.7-code",
+			DefaultModel: "grok-4.7",
 			// Per https://opencode.ai/docs/go/, which serves these from
 			// inference/go rather than zen/go.
 			EmbeddingModels:   []string{"gemini-embedding-2", "qwen3-embedding-8b", "text-embedding-3-small"},
 			EmbeddingsBaseURL: "https://opencode.ai/inference/go/openai/v1",
 			DecisionModels:    []string{"gemini-decision-1", "gpt-6-luna-decision", "jev-1.14"},
 			DecisionsBaseURL:  "https://opencode.ai/inference/go/systemone/v1",
-			VisionModels:      []string{"kimi-k2.6", "kimi-k2.7-code", "mimo-v2.5", "minimax-m3", "qwen3.6-plus", "qwen3.7-plus"},
-			ThinkingFormat:    openai.ThinkingOpenAI,
-			ThinkingLevels:    standardThinking,
-			DefaultThinking:   "medium",
+			VisionModels: []string{"kimi-k2.6", "kimi-k2.7-code", "mimo-v2.5", "minimax-m3", "qwen3.6-plus", "qwen3.7-plus",
+				"grok-4.7", "gpt-6-luna", "gemini-4-argon", "claude-haiku-5-5"},
+			ThinkingFormat:  openai.ThinkingOpenAI,
+			ThinkingLevels:  standardThinking,
+			DefaultThinking: "medium",
 		},
 		"openai": {
 			DisplayName:     "OpenAI",

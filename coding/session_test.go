@@ -65,7 +65,7 @@ func TestSessionPersistsAndResumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Path() != s.Path() || len(r.Harness.Messages()) != 4 || r.Model() != "kimi-k2.7-code" {
+	if r.Path() != s.Path() || len(r.Harness.Messages()) != 4 || r.Model() != "grok-4.7" {
 		t.Fatalf("resume: path=%s msgs=%d model=%s", r.Path(), len(r.Harness.Messages()), r.Model())
 	}
 	_ = r.Prompt(context.Background(), "and now?")
@@ -113,7 +113,7 @@ func TestNoSessionWritesNothing(t *testing.T) {
 func TestResolveModel(t *testing.T) {
 	s := &Settings{}
 	cases := map[string][2]string{
-		"":                   {"opencode-go", "kimi-k2.7-code"},
+		"":                   {"opencode-go", "grok-4.7"},
 		"glm-5.2":            {"opencode-go", "glm-5.2"},
 		"openai/gpt-5.1":     {"openai", "gpt-5.1"},
 		"openrouter/":        {"openrouter", ""},

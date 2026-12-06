@@ -17,7 +17,7 @@ import (
 )
 
 const helpText = `Commands:
-  /model [ref]        pick a model, or switch (e.g. /model glm-5.2, /model openai/gpt-5.1)
+  /model [ref]        pick a model, or switch (e.g. /model gemini-4-argon, /model openai/gpt-5.1)
   /thinking [level]   pick or set the reasoning level
   /compact [note]    summarize the conversation with the agent
   /trim [bytes]      trim old tool output before the next request

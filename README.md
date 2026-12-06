@@ -67,7 +67,7 @@ echo 'OPENCODE_API_KEY=...' >> ~/.malachi/.env   # default provider: OpenCode Go
 bin/malachi                      # interactive
 bin/malachi -p "summarize main.go"
 bin/malachi -c                   # continue the latest session in this directory
-bin/malachi --model glm-5.2 --thinking high
+bin/malachi --model gemini-4-argon --thinking high
 bin/malachi -p "..." -mode json  # Pi event stream, one JSON object per line
 bin/malachi -list-models         # models the provider serves right now
 bin/malachi -mode rpc            # headless: JSON commands in, events out (see RPC mode)
@@ -259,7 +259,7 @@ providers. Built-in providers are `opencode-go`, `openai`, `openrouter`, and `ol
 ```json
 {
   "defaultProvider": "opencode-go",
-  "defaultModel": "kimi-k2.7-code",
+  "defaultModel": "grok-4.7",
   "thinkingLevel": "medium",
   "commandEnvAllowlist": ["GOCACHE", "GOMODCACHE"],
   "icons": "emoji",

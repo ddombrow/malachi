@@ -55,7 +55,7 @@ func recoverAndRun(fn func() int) (code int) {
 func run() int {
 	var (
 		printMode   = flag.Bool("p", false, "print mode: run the prompt non-interactively and exit")
-		model       = flag.String("model", "", `model as "provider/model" or "model" (default from settings, else opencode-go/kimi-k2.7-code)`)
+		model       = flag.String("model", "", `model as "provider/model" or "model" (default from settings, else opencode-go/grok-4.7)`)
 		thinking    = flag.String("thinking", "", "thinking level: off, minimal, low, medium, high, xhigh")
 		cont        = flag.Bool("c", false, "continue the most recent session in this directory")
 		resume      = flag.String("resume", "", "resume a session by file path or name prefix")
