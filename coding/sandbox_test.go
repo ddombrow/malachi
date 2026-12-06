@@ -1,6 +1,7 @@
 package coding
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -340,9 +341,16 @@ func TestAddReadableRoot(t *testing.T) {
 		{"a file", filepath.Join(private, "notes.txt")},
 		{"empty", " "},
 	} {
-		if _, err := s.AddReadableRoot(c.path); err == nil {
+		_, err := s.AddReadableRoot(c.path)
+		if err == nil {
 			t.Errorf("%s: allowed %s", c.name, c.path)
 		}
+		if already := errors.Is(err, ErrReadableAlready); already != (c.name == "already readable" || c.name == "outside home") {
+			t.Errorf("%s: errors.Is(%v, ErrReadableAlready) = %v", c.name, err, already)
+		}
+	}
+	if _, err := s.AddReadableRoot(project); err == nil || err.Error() != project+" is readable already" {
+		t.Errorf("message = %v", err)
 	}
 	userHome, _ := os.UserHomeDir()
 	if _, err := s.AddReadableRoot(filepath.Join(userHome, ".ssh")); err == nil {

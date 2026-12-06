@@ -1116,7 +1116,7 @@ func (s *Session) AddReadableRoot(path string) (string, error) {
 	defer s.sbMu.Unlock()
 	p := s.sandbox
 	if !p.Enabled {
-		return "", errors.New("the sandbox is off; everything is readable already")
+		return "", fmt.Errorf("the sandbox is off; everything is %w", ErrReadableAlready)
 	}
 	if h := p.HiddenAtCanonical(root); h != "" {
 		return "", fmt.Errorf("%s is hidden (%s), and hidden paths stay unreadable", root, h)
@@ -1126,12 +1126,18 @@ func (s *Session) AddReadableRoot(path string) (string, error) {
 	}
 	holdsPrivate := slices.ContainsFunc(p.Private, func(priv string) bool { return withinPath(priv, root) })
 	if p.PrivateAtCanonical(root) == "" && !holdsPrivate {
-		return "", fmt.Errorf("%s is readable already", root)
+		return "", fmt.Errorf("%s is %w", root, ErrReadableAlready)
 	}
 	s.sandbox.Readable = addRoot(s.sandbox.Readable, root)
 	s.emitSandboxLocked()
 	return root, nil
 }
+
+// ErrReadableAlready is AddReadableRoot's answer for a directory the
+// sandbox already lets commands read, or for any directory with the sandbox
+// off. A program that only needs the directory readable can treat it as
+// success.
+var ErrReadableAlready = errors.New("readable already")
 
 // emitSandboxLocked tells frontends the sandbox in force changed. The caller
 // holds sbMu; emit only queues the event.

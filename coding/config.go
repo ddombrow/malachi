@@ -527,8 +527,20 @@ func (pc ProviderConfig) ResolveAPIKey() (string, error) {
 	if k := os.Getenv(pc.APIKeyEnv); k != "" {
 		return k, nil
 	}
-	return "", fmt.Errorf("%s is not set (needed for provider %s); export it or add it to %s",
-		pc.APIKeyEnv, pc.Name, filepath.Join(Home(), ".env"))
+	return "", &MissingKeyError{Env: pc.APIKeyEnv, Provider: pc.Name}
+}
+
+// MissingKeyError is a provider's API key not being set. A program that
+// keeps its own secrets can tell it apart with errors.As and say where its
+// keys go.
+type MissingKeyError struct {
+	Env      string // the variable that holds the key, such as OPENCODE_API_KEY
+	Provider string
+}
+
+func (e *MissingKeyError) Error() string {
+	return fmt.Sprintf("%s is not set (needed for provider %s); export it or add it to %s",
+		e.Env, e.Provider, filepath.Join(Home(), ".env"))
 }
 
 // NewProvider builds the runtime provider for pc and model.

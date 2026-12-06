@@ -3,6 +3,7 @@ package coding
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -279,5 +280,23 @@ func TestGoogleModelsRouting(t *testing.T) {
 	broken.GoogleBaseURL = ""
 	if _, err := broken.NewProvider("gemini-4-argon"); err == nil {
 		t.Error("googleModels without googleBaseUrl was accepted")
+	}
+}
+
+// A missing key is a *MissingKeyError naming the variable, through
+// NewProvider and the typed constructors alike.
+func TestMissingKeyError(t *testing.T) {
+	t.Setenv("MALACHI_TEST_UNSET_KEY", "")
+	pc := ProviderConfig{Name: "p", API: "openai-completions", BaseURL: "http://x", APIKeyEnv: "MALACHI_TEST_UNSET_KEY", EmbeddingModels: []string{"e"}}
+	_, err1 := pc.NewProvider("m")
+	_, err2 := pc.NewEmbedder()
+	for _, err := range []error{err1, err2} {
+		var mk *MissingKeyError
+		if !errors.As(err, &mk) || mk.Env != "MALACHI_TEST_UNSET_KEY" || mk.Provider != "p" {
+			t.Errorf("err = %v", err)
+		}
+		if !strings.Contains(err.Error(), "MALACHI_TEST_UNSET_KEY is not set (needed for provider p)") {
+			t.Errorf("message = %v", err)
+		}
 	}
 }
