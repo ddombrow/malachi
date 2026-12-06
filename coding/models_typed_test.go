@@ -202,11 +202,18 @@ func TestLiveOpenCodeGo(t *testing.T) {
 	t.Logf("decision: %s, %+v, %d tokens, $%g", dr.Model, dr.Answers, dr.Usage.TotalTokens, dr.Usage.Cost.Total)
 
 	// Chat over Google's Gemini API: a tool call, then its answer.
+	liveToolTurn(t, home, "opencode-go/gemini-4-argon", "low")
+}
+
+// liveToolTurn has the model call a tool, then answer from its result.
+func liveToolTurn(t *testing.T, home, ref, thinking string) {
+	t.Helper()
+	ctx := context.Background()
 	settings, err := LoadSettings(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pc, model, err := settings.ResolveModel("opencode-go/gemini-4-argon")
+	pc, model, err := settings.ResolveModel(ref)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,12 +226,12 @@ func TestLiveOpenCodeGo(t *testing.T) {
 	msgs := []agent.Message{agent.NewUserText("Is it raining in Paris? Use the tool, then answer in one sentence.")}
 	stream := func() *agent.AssistantMessage {
 		var last *agent.AssistantMessage
-		for e := range p.Stream(ctx, agent.Request{Model: model, Messages: msgs, Tools: []*agent.Tool{tool}, ThinkingLevel: "low", SessionID: "malachi-live"}) {
+		for e := range p.Stream(ctx, agent.Request{Model: model, Messages: msgs, Tools: []*agent.Tool{tool}, ThinkingLevel: thinking, SessionID: "malachi-live"}) {
 			switch e := e.(type) {
 			case *agent.AssistantDone:
 				last = e.Message
 			case *agent.AssistantError:
-				t.Fatalf("gemini: %s", e.Error.ErrorMessage)
+				t.Fatalf("%s: %s", ref, e.Error.ErrorMessage)
 			}
 		}
 		return last
@@ -232,15 +239,15 @@ func TestLiveOpenCodeGo(t *testing.T) {
 	first := stream()
 	calls := first.ToolCalls()
 	if len(calls) != 1 || calls[0].Name != "get_weather" {
-		t.Fatalf("gemini first turn: %+v", first.Content)
+		t.Fatalf("%s first turn: %+v", ref, first.Content)
 	}
 	msgs = append(msgs, first, &agent.ToolResultMessage{ToolCallID: calls[0].ID, ToolName: "get_weather",
 		Content: []agent.Content{&agent.TextContent{Text: "Heavy rain all day."}}})
 	second := stream()
 	if second.StopReason != agent.StopStop || !strings.Contains(strings.ToLower(second.Text()), "rain") {
-		t.Errorf("gemini answer: %q (%s)", second.Text(), second.StopReason)
+		t.Errorf("%s answer: %q (%s)", ref, second.Text(), second.StopReason)
 	}
-	t.Logf("gemini: %s; %d+%d tokens, $%g", second.Text(), first.Usage.TotalTokens, second.Usage.TotalTokens, first.Usage.Cost.Total+second.Usage.Cost.Total)
+	t.Logf("%s: %s; %d+%d tokens, thinking %q", ref, second.Text(), first.Usage.TotalTokens, second.Usage.TotalTokens, first.ThinkingText())
 }
 
 func cosine(a, b []float32) float64 {

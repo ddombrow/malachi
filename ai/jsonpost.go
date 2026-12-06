@@ -138,18 +138,22 @@ func transient(status int) bool {
 }
 
 // ErrorText is the message in an error reply: OpenAI's {"error":
-// {"message"}}, or a {"detail"} that is a string, an object with a message,
+// {"message"}}, AWS's {"message"}, or a {"detail"} that is a string, an object with a message,
 // or a list of validation errors. Otherwise the body itself, shortened.
 func ErrorText(body string) string {
 	var e struct {
 		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
-		Detail json.RawMessage `json:"detail"`
+		Detail  json.RawMessage `json:"detail"`
+		Message string          `json:"message"` // AWS: {"message"} or {"Message"}
 	}
 	if json.Unmarshal([]byte(body), &e) == nil {
 		if e.Error != nil && e.Error.Message != "" {
 			return e.Error.Message
+		}
+		if e.Message != "" {
+			return e.Message
 		}
 		if t := detailText(e.Detail); t != "" {
 			return t

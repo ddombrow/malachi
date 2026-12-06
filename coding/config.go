@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai/bedrock"
 	"github.com/ddombrow/malachi/ai/google"
 	"github.com/ddombrow/malachi/ai/openai"
 	"github.com/ddombrow/malachi/sandbox"
@@ -23,11 +24,14 @@ import (
 // ProviderConfig describes one model endpoint. Built-in presets can be
 // overridden or extended field-by-field from settings.json.
 type ProviderConfig struct {
-	Name          string            `json:"-"`
-	DisplayName   string            `json:"displayName,omitempty"`
-	API           string            `json:"api,omitempty"`     // "openai-completions" (default) or "google-generative-ai"
-	WireAPI       string            `json:"wireApi,omitempty"` // "responses" or "chat-completions"; empty selects automatically
-	BaseURL       string            `json:"baseUrl,omitempty"`
+	Name        string `json:"-"`
+	DisplayName string `json:"displayName,omitempty"`
+	API         string `json:"api,omitempty"`     // "openai-completions" (default), "google-generative-ai" or "bedrock-converse-stream"
+	WireAPI     string `json:"wireApi,omitempty"` // "responses" or "chat-completions"; empty selects automatically
+	BaseURL     string `json:"baseUrl,omitempty"`
+	// Region is the AWS region of a Bedrock provider whose baseUrl is unset;
+	// empty uses AWS_REGION, then AWS_DEFAULT_REGION, then us-east-1.
+	Region        string            `json:"region,omitempty"`
 	APIKey        string            `json:"apiKey,omitempty"`
 	APIKeyEnv     string            `json:"apiKeyEnv,omitempty"`
 	Headers       map[string]string `json:"headers,omitempty"`
@@ -194,6 +198,14 @@ func BuiltinProviders() map[string]ProviderConfig {
 			VisionModels: []string{"kimi-k2.6", "kimi-k2.7-code", "mimo-v2.5", "minimax-m3", "qwen3.6-plus", "qwen3.7-plus",
 				"grok-4.7", "gpt-6-luna", "gemini-4-argon", "claude-haiku-5-5"},
 			ThinkingFormat:  openai.ThinkingOpenAI,
+			ThinkingLevels:  standardThinking,
+			DefaultThinking: "medium",
+		},
+		"amazon-bedrock": {
+			DisplayName: "Amazon Bedrock",
+			API:         bedrock.API,
+			// A Bedrock API key: https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html
+			APIKeyEnv:       "AWS_BEARER_TOKEN_BEDROCK",
 			ThinkingLevels:  standardThinking,
 			DefaultThinking: "medium",
 		},
@@ -441,6 +453,7 @@ func mergeProvider(dst *ProviderConfig, o ProviderConfig) {
 	set(&dst.DefaultModel, o.DefaultModel)
 	set(&dst.ThinkingFormat, o.ThinkingFormat)
 	set(&dst.DefaultThinking, o.DefaultThinking)
+	set(&dst.Region, o.Region)
 	set(&dst.GoogleBaseURL, o.GoogleBaseURL)
 	if o.GoogleModels != nil {
 		dst.GoogleModels = o.GoogleModels
@@ -576,6 +589,18 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 	switch pc.API {
 	case google.API:
 		return pc.googleProvider(pc.BaseURL, key, model), nil
+	case bedrock.API:
+		return bedrock.New(bedrock.Config{
+			Name:      pc.Name,
+			BaseURL:   pc.BedrockBaseURL(),
+			APIKey:    key,
+			Headers:   pc.Headers,
+			UserAgent: UserAgent,
+			MaxTokens: pc.MaxTokens,
+			// Claude and Nova take images; other models, when listed.
+			SupportsImages: slices.Contains(pc.VisionModels, model) ||
+				strings.Contains(model, "anthropic.claude") || strings.Contains(model, "amazon.nova"),
+		}), nil
 	case "", openai.API:
 		if pc.WireAPI != "" && pc.WireAPI != openai.WireAPIResponses && pc.WireAPI != openai.WireAPIChatCompletions {
 			return nil, fmt.Errorf("provider %s: unsupported wireApi %q (want %q or %q)", pc.Name, pc.WireAPI, openai.WireAPIResponses, openai.WireAPIChatCompletions)
@@ -595,6 +620,24 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 		}), nil
 	}
 	return nil, fmt.Errorf("provider %s: unsupported api %q", pc.Name, pc.API)
+}
+
+// BedrockBaseURL is a Bedrock provider's runtime endpoint: its baseUrl, else
+// the one for its region.
+func (pc ProviderConfig) BedrockBaseURL() string {
+	if pc.BaseURL != "" {
+		return pc.BaseURL
+	}
+	region := pc.Region
+	for _, env := range []string{"AWS_REGION", "AWS_DEFAULT_REGION"} {
+		if region == "" {
+			region = os.Getenv(env)
+		}
+	}
+	if region == "" {
+		region = "us-east-1"
+	}
+	return bedrock.BaseURL(region)
 }
 
 func (pc ProviderConfig) googleProvider(baseURL, key, model string) agent.Provider {

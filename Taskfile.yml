@@ -52,11 +52,11 @@ tasks:
       - go test -race -p 1 ./...
 
   live:
-    desc: Call real models (OpenCode Go's embedding, decision and Gemini models, structured answers on OpenCode Go and OpenRouter), with keys from the environment or malachi's .env
+    desc: Call real models (OpenCode Go's embedding, decision and Gemini models, structured answers on OpenCode Go and OpenRouter; Bedrock when set up), with keys from the environment or malachi's .env
     cmds:
       - |
         envfile="${MALACHI_HOME:-$HOME/.malachi}/.env"
-        for name in OPENCODE_API_KEY OPENROUTER_API_KEY; do
+        for name in OPENCODE_API_KEY OPENROUTER_API_KEY AWS_BEARER_TOKEN_BEDROCK AWS_REGION MALACHI_LIVE_BEDROCK_MODEL; do
           if [ -z "$(printenv $name)" ] && [ -f "$envfile" ]; then
             value=$(grep -m1 "^$name=" "$envfile" | cut -d= -f2- | tr -d "\"'")
             if [ -n "$value" ]; then export "$name=$value"; fi

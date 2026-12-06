@@ -262,7 +262,7 @@ file is read, never a `.env` in the project directory, so a repo's own secrets
 don't leak into the agent's shell commands.
 
 `~/.malachi/settings.json` (or `$MALACHI_HOME/settings.json`) overrides or adds
-providers. Built-in providers are `opencode-go`, `openai`, `openrouter`, and `ollama`.
+providers. Built-in providers are `opencode-go`, `amazon-bedrock`, `openai`, `openrouter`, and `ollama`.
 
 ```json
 {
@@ -321,6 +321,28 @@ Set `wireApi` to `"responses"` to use `/responses` first for every model on a
 provider (for example, for AWS Bedrock Mantle). `"chat-completions"` forces
 `/chat/completions`; leaving it unset keeps the model-list and automatic-fallback
 behavior.
+
+The `amazon-bedrock` provider speaks Bedrock's own Converse API (streamed),
+so it reaches every model Bedrock serves, Claude included. It signs in with a
+[Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)
+in `AWS_BEARER_TOKEN_BEDROCK` (put it in `~/.malachi/.env`); AWS access keys,
+profiles and SSO are not supported. Its region is the provider's `region`,
+else `AWS_REGION`, else `AWS_DEFAULT_REGION`, else `us-east-1`; a `baseUrl`
+(a VPC endpoint, say) wins over all of them. It has no default model, so name
+one, usually an inference profile id from the Bedrock console:
+
+```sh
+bin/malachi --model amazon-bedrock/<inference-profile-id>
+```
+
+```json
+{ "providers": { "amazon-bedrock": { "region": "us-east-2", "defaultModel": "<inference-profile-id>", "contextWindows": { "<inference-profile-id>": 200000 } } } }
+```
+
+Thinking levels become an extended-thinking budget for Claude models (1k
+tokens for `minimal` up to 32k for `xhigh`, with the reply's token limit
+raised to make room) and are not sent to other models. Bedrock does not list
+models' context windows, so give them in `contextWindows`.
 
 Google's Gemini API (`generateContent`, streamed) is the other API malachi
 speaks. A provider with `"api": "google-generative-ai"` serves every model
@@ -926,10 +948,12 @@ install is needed: `go tool task` lists them; `go tool task build`, `lint`,
 and `test` are the usual loop. `go tool task wasm` rebuilds
 `codemode/quickjs.wasm` from the pinned QuickJS-ng source (it needs zig).
 `go tool task live` calls real models: OpenCode Go's embedding, decision and
-Gemini models, and structured answers from OpenCode Go's and OpenRouter's chat
-models (`MALACHI_LIVE_ANSWER_MODELS`, comma separated, picks them). Keys come
-from the environment or malachi's `.env`; `MALACHI_LIVE_EMBEDDING` and
-`MALACHI_LIVE_DECISION` pick the OpenCode models.
+Gemini models; structured answers from OpenCode Go's and OpenRouter's chat
+models (`MALACHI_LIVE_ANSWER_MODELS`, comma separated, picks them); and
+Bedrock when `AWS_BEARER_TOKEN_BEDROCK`, `AWS_REGION` and
+`MALACHI_LIVE_BEDROCK_MODEL` are set. Keys come from the environment or
+malachi's `.env`; `MALACHI_LIVE_EMBEDDING` and `MALACHI_LIVE_DECISION` pick
+the OpenCode models.
 `go tool task install` puts the binary in `~/.local/bin` (per-user XDG;
 override with `PREFIX`, e.g. `PREFIX=/opt/homebrew` for a Homebrew prefix), and
 `uninstall` removes it, leaving the directory alone if anything else is in it.
