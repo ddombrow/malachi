@@ -51,6 +51,17 @@ tasks:
     cmds:
       - go test -race -p 1 ./...
 
+  live:
+    desc: Call OpenCode Go's embedding and decision models for real (needs OPENCODE_API_KEY, read from malachi's .env)
+    cmds:
+      - |
+        envfile="${MALACHI_HOME:-$HOME/.malachi}/.env"
+        if [ -z "$OPENCODE_API_KEY" ] && [ -f "$envfile" ]; then
+          OPENCODE_API_KEY=$(grep -m1 '^OPENCODE_API_KEY=' "$envfile" | cut -d= -f2- | tr -d "\"'")
+          export OPENCODE_API_KEY
+        fi
+        MALACHI_LIVE=1 go test -count=1 -v -run TestLiveOpenCodeGo ./coding/
+
   wasm:
     desc: Rebuild codemode/quickjs.wasm from pinned QuickJS-ng source (needs zig)
     cmds:

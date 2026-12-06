@@ -314,6 +314,21 @@ provider (for example, for AWS Bedrock Mantle). `"chat-completions"` forces
 `/chat/completions`; leaving it unset keeps the model-list and automatic-fallback
 behavior.
 
+Embedding and decision models are not for chat, and a session refuses them.
+A program that embeds malachi calls them through `coding.NewEmbedder(home,
+ref)` and `coding.NewDecider(home, ref)`: an embedder turns texts into vectors
+over the OpenAI `/embeddings` API, and a decider asks a decision model typed
+questions (yes/no, choice, score) over the System One API and gets back
+calibrated probabilities. A provider lists them in `embeddingModels` and
+`decisionModels`, and serves them from `embeddingsBaseUrl` (default `baseUrl`)
+and `decisionsBaseUrl`. The OpenCode Go preset sets all four, for
+`gemini-embedding-2`, `qwen3-embedding-8b`, `text-embedding-3-small`,
+`gemini-decision-1`, `gpt-6-luna-decision` and `jev-1.14`; enable the ones
+you use in the OpenCode console. A model the endpoint's list types as
+`embedding` or `decision` is refused for chat and left out of the model picker
+too. Their usage reports OpenCode's list price as its cost, which on a Go plan
+is what the request is worth rather than what it was charged.
+
 Requests carry `User-Agent: malachi/<version>`. A provider's `sessionHeader`
 sends the session id (stable across `-c`/resume) on every request; OpenCode Go
 requires `x-opencode-session`, which the built-in preset sets.
@@ -863,6 +878,9 @@ Tasks live in `Taskfile.yml` and run through the pinned tool, so no global
 install is needed: `go tool task` lists them; `go tool task build`, `lint`,
 and `test` are the usual loop. `go tool task wasm` rebuilds
 `codemode/quickjs.wasm` from the pinned QuickJS-ng source (it needs zig).
+`go tool task live` calls OpenCode Go's embedding and decision models for
+real, with `OPENCODE_API_KEY` from the environment or malachi's `.env`;
+`MALACHI_LIVE_EMBEDDING` and `MALACHI_LIVE_DECISION` pick the models.
 `go tool task install` puts the binary in `~/.local/bin` (per-user XDG;
 override with `PREFIX`, e.g. `PREFIX=/opt/homebrew` for a Homebrew prefix), and
 `uninstall` removes it, leaving the directory alone if anything else is in it.

@@ -1,0 +1,127 @@
+package coding
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai/openai"
+	"github.com/ddombrow/malachi/ai/systemone"
+)
+
+// ModelType is what model is for: openai.ModelEmbedding or
+// openai.ModelDecision when the provider's configuration lists it so, else
+// what the endpoint's model list said (once fetched), else "" (unknown,
+// taken to be chat).
+func (pc ProviderConfig) ModelType(model string) string {
+	switch {
+	case slices.Contains(pc.EmbeddingModels, model):
+		return openai.ModelEmbedding
+	case slices.Contains(pc.DecisionModels, model):
+		return openai.ModelDecision
+	case slices.Contains(pc.Models, model), slices.Contains(pc.ResponsesModels, model):
+		return openai.ModelChat
+	}
+	if infos, ok := cachedModelInfo(pc); ok {
+		if i := slices.IndexFunc(infos, func(m openai.ModelInfo) bool { return m.ID == model }); i >= 0 {
+			return infos[i].Type
+		}
+	}
+	return ""
+}
+
+// checkChat refuses a model that is not for conversation.
+func (pc ProviderConfig) checkChat(model string) error {
+	switch pc.ModelType(model) {
+	case openai.ModelEmbedding:
+		return fmt.Errorf("%s/%s is an embedding model, not a chat model: it turns text into vectors (coding.NewEmbedder)", pc.Name, model)
+	case openai.ModelDecision:
+		return fmt.Errorf("%s/%s is a decision model, not a chat model: it answers typed questions (coding.NewDecider)", pc.Name, model)
+	}
+	return nil
+}
+
+// NewEmbedder builds an embedder on pc's embeddings endpoint.
+func (pc ProviderConfig) NewEmbedder() (agent.Embedder, error) {
+	key, err := pc.ResolveAPIKey()
+	if err != nil {
+		return nil, err
+	}
+	switch pc.API {
+	case "", openai.API:
+		base := pc.EmbeddingsBaseURL
+		if base == "" {
+			base = pc.BaseURL
+		}
+		return openai.New(openai.Config{
+			Name:      pc.Name,
+			BaseURL:   base,
+			APIKey:    key,
+			Headers:   pc.Headers,
+			UserAgent: UserAgent,
+		}), nil
+	}
+	return nil, fmt.Errorf("provider %s: embeddings are not supported for api %q", pc.Name, pc.API)
+}
+
+// NewDecider builds a decider on pc's System One endpoint.
+func (pc ProviderConfig) NewDecider() (agent.Decider, error) {
+	if pc.DecisionsBaseURL == "" {
+		return nil, fmt.Errorf("provider %s serves no decision models (no decisionsBaseUrl)", pc.Name)
+	}
+	key, err := pc.ResolveAPIKey()
+	if err != nil {
+		return nil, err
+	}
+	return systemone.New(systemone.Config{
+		Name:      pc.Name,
+		BaseURL:   pc.DecisionsBaseURL,
+		APIKey:    key,
+		Headers:   pc.Headers,
+		UserAgent: UserAgent,
+	}), nil
+}
+
+// NewEmbedder resolves ref ("provider/model", or a model that a provider
+// lists) with the settings in home (Home() when empty) and returns an
+// embedder for it, with the model id to put in its requests. It refuses a
+// model known to be for something else.
+func NewEmbedder(home, ref string) (agent.Embedder, string, error) {
+	pc, model, err := resolveTyped(home, ref, openai.ModelEmbedding)
+	if err != nil {
+		return nil, "", err
+	}
+	e, err := pc.NewEmbedder()
+	return e, model, err
+}
+
+// NewDecider is NewEmbedder for decision models.
+func NewDecider(home, ref string) (agent.Decider, string, error) {
+	pc, model, err := resolveTyped(home, ref, openai.ModelDecision)
+	if err != nil {
+		return nil, "", err
+	}
+	d, err := pc.NewDecider()
+	return d, model, err
+}
+
+func resolveTyped(home, ref, want string) (ProviderConfig, string, error) {
+	if home == "" {
+		home = Home()
+	}
+	if ref == "" {
+		return ProviderConfig{}, "", fmt.Errorf("no %s model given", want)
+	}
+	settings, err := LoadSettings(home)
+	if err != nil {
+		return ProviderConfig{}, "", err
+	}
+	pc, model, err := settings.ResolveModel(ref)
+	if err != nil {
+		return pc, model, err
+	}
+	if got := pc.ModelType(model); got != "" && got != want {
+		return pc, model, fmt.Errorf("%s/%s is a %s model, but a %s model is wanted", pc.Name, model, got, want)
+	}
+	return pc, model, nil
+}

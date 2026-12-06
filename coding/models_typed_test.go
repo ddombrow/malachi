@@ -1,0 +1,211 @@
+package coding
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ddombrow/malachi/agent"
+)
+
+// A session will not open on an embedding or a decision model, whether the
+// provider's configuration lists it or only the endpoint's model list types
+// it; a chat model, and one nobody typed, still opens.
+func TestSessionRefusesTypedModels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[{"id":"chat","type":"chat"},{"id":"vec","type":"embedding"},{"id":"judge","type":"decision"},{"id":"plain"}]}`)
+	}))
+	defer srv.Close()
+	settings := &Settings{DefaultProvider: "p", Providers: map[string]ProviderConfig{
+		"p": {BaseURL: srv.URL, DefaultModel: "chat", EmbeddingModels: []string{"listed-vec"}, DecisionModels: []string{"listed-judge"}},
+	}}
+	pc := settings.ProviderConfigs()["p"]
+	if _, err := pc.FetchModelInfo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for model, want := range map[string]string{
+		"listed-vec": "embedding model", "listed-judge": "decision model",
+		"vec": "embedding model", "judge": "decision model",
+		"chat": "", "plain": "",
+	} {
+		s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Model: "p/" + model, NoSession: true})
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("%s: %v", model, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%s: err = %v, want %q", model, err, want)
+		}
+		if s != nil {
+			s.Close()
+		}
+	}
+
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetModel("p/judge"); err == nil {
+		t.Error("SetModel switched to a decision model")
+	}
+	models, err := s.Models(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(models, []string{"chat", "plain"}) {
+		t.Errorf("models = %v, want only the chat ones", models)
+	}
+}
+
+// NewEmbedder and NewDecider resolve a reference with the settings in home
+// and call the provider's own endpoints for each, not its chat BaseURL.
+func TestNewEmbedderAndDecider(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.Header.Get("Authorization") != "Bearer secret" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		switch r.URL.Path {
+		case "/emb/embeddings":
+			_, _ = io.WriteString(w, `{"model":"vec","data":[{"index":0,"embedding":[0.5,0.25]}],"usage":{"prompt_tokens":3,"total_tokens":3}}`)
+		case "/dec/systemone":
+			_, _ = io.WriteString(w, `{"model":"judge","answers":{"ok":{"type":"noul","noul":0.75}},"usage":{"input_tokens":5,"output_tokens":0}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	settings, _ := json.Marshal(map[string]any{"providers": map[string]any{
+		"p": map[string]any{
+			"baseUrl": srv.URL + "/chat", "apiKey": "secret",
+			"embeddingModels": []string{"vec"}, "embeddingsBaseUrl": srv.URL + "/emb",
+			"decisionModels": []string{"judge"}, "decisionsBaseUrl": srv.URL + "/dec",
+		},
+		"nodecide": map[string]any{"baseUrl": srv.URL + "/chat"},
+	}})
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), settings, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	e, model, err := NewEmbedder(home, "vec") // a bare id the provider lists
+	if err != nil {
+		t.Fatal(err)
+	}
+	er, err := e.Embed(context.Background(), agent.EmbedRequest{Model: model, Input: []string{"x"}})
+	if err != nil || len(er.Vectors) != 1 || er.Vectors[0][1] != 0.25 {
+		t.Fatalf("embed = %+v, %v", er, err)
+	}
+
+	d, model, err := NewDecider(home, "p/judge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr, err := d.Decide(context.Background(), agent.DecideRequest{Model: model, State: "s",
+		Questions: map[string]agent.Question{"ok": {Type: agent.QuestionYesNo, Instructions: "ok?"}}})
+	if err != nil || dr.Answers["ok"].Yes != 0.75 {
+		t.Fatalf("decide = %+v, %v", dr, err)
+	}
+	if !slices.Equal(paths, []string{"/emb/embeddings", "/dec/systemone"}) {
+		t.Errorf("paths = %v", paths)
+	}
+
+	if _, _, err := NewDecider(home, "p/vec"); err == nil || !strings.Contains(err.Error(), "embedding model") {
+		t.Errorf("a decider on an embedding model: %v", err)
+	}
+	if _, _, err := NewEmbedder(home, "p/judge"); err == nil || !strings.Contains(err.Error(), "decision model") {
+		t.Errorf("an embedder on a decision model: %v", err)
+	}
+	if _, _, err := NewDecider(home, "nodecide/x"); err == nil || !strings.Contains(err.Error(), "decisionsBaseUrl") {
+		t.Errorf("a decider on a provider without decisions: %v", err)
+	}
+}
+
+// OpenCode Go's preset knows its embedding and decision models and where
+// they are served.
+func TestOpenCodeGoTypedModels(t *testing.T) {
+	pc := (&Settings{}).ProviderConfigs()["opencode-go"]
+	for model, want := range map[string]string{"gemini-embedding-2": "embedding", "jev-1.14": "decision", "kimi-k2.7-code": "chat"} {
+		if got := pc.ModelType(model); got != want {
+			t.Errorf("%s: type %q, want %q", model, got, want)
+		}
+	}
+	if !strings.HasPrefix(pc.EmbeddingsBaseURL, "https://opencode.ai/inference/go/") || !strings.HasPrefix(pc.DecisionsBaseURL, "https://opencode.ai/inference/go/") {
+		t.Errorf("base URLs %q, %q", pc.EmbeddingsBaseURL, pc.DecisionsBaseURL)
+	}
+}
+
+// TestLiveOpenCodeGo calls the real endpoints, for `go tool task live`. It
+// needs MALACHI_LIVE=1 and OPENCODE_API_KEY, and models enabled in the
+// OpenCode console: MALACHI_LIVE_EMBEDDING and MALACHI_LIVE_DECISION choose
+// them (by default gemini-embedding-2 and jev-1.14).
+func TestLiveOpenCodeGo(t *testing.T) {
+	if os.Getenv("MALACHI_LIVE") == "" || os.Getenv("OPENCODE_API_KEY") == "" {
+		t.Skip("set MALACHI_LIVE=1 and OPENCODE_API_KEY to call OpenCode Go")
+	}
+	env := func(k, def string) string {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		return def
+	}
+	ctx := context.Background()
+	home := t.TempDir()
+
+	e, model, err := NewEmbedder(home, "opencode-go/"+env("MALACHI_LIVE_EMBEDDING", "gemini-embedding-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	er, err := e.Embed(ctx, agent.EmbedRequest{Model: model, Input: []string{"a red apple", "una manzana roja", "a tax return"}, Dimensions: 256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(er.Vectors) != 3 || len(er.Vectors[0]) == 0 {
+		t.Fatalf("vectors: %d", len(er.Vectors))
+	}
+	// The two apples are closer to each other than to the tax return.
+	if a, b := cosine(er.Vectors[0], er.Vectors[1]), cosine(er.Vectors[0], er.Vectors[2]); a <= b {
+		t.Errorf("apple~manzana %.3f is not above apple~tax %.3f", a, b)
+	}
+	t.Logf("embeddings: %s, %d dims, %d tokens, $%g", er.Model, len(er.Vectors[0]), er.Usage.TotalTokens, er.Usage.Cost.Total)
+
+	d, model, err := NewDecider(home, "opencode-go/"+env("MALACHI_LIVE_DECISION", "jev-1.14"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr, err := d.Decide(ctx, agent.DecideRequest{Model: model,
+		State: "Request: fix the crash when the settings page is opened with no user logged in.",
+		Questions: map[string]agent.Question{
+			"kind": {Type: agent.QuestionChoice, Instructions: "What kind of work order is this?",
+				Options: map[string]string{"feature": "new behaviour", "bugfix": "fixes broken behaviour", "docs": "documentation only"}},
+			"crash": {Type: agent.QuestionYesNo, Instructions: "Is this about a crash?"},
+			"size":  {Type: agent.QuestionScore, Instructions: "How large is the change?", Levels: []string{"trivial", "small", "medium", "large"}},
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dr.Answers["kind"].Choice != "bugfix" || dr.Answers["crash"].Yes < 0.5 || len(dr.Answers["size"].LevelProbabilities) != 4 {
+		t.Errorf("answers = %+v", dr.Answers)
+	}
+	t.Logf("decision: %s, %+v, %d tokens, $%g", dr.Model, dr.Answers, dr.Usage.TotalTokens, dr.Usage.Cost.Total)
+}
+
+func cosine(a, b []float32) float64 {
+	var dot, na, nb float64
+	for i := range a {
+		dot += float64(a[i]) * float64(b[i])
+		na += float64(a[i]) * float64(a[i])
+		nb += float64(b[i]) * float64(b[i])
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}

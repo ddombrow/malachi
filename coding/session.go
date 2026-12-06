@@ -870,7 +870,14 @@ func (s *Session) Models(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	pc := s.provider
 	s.mu.Unlock()
-	ids, err := pc.FetchModels(ctx)
+	infos, err := pc.FetchModelInfo(ctx)
+	var ids []string
+	for _, m := range infos {
+		// Embedding and decision models cannot hold a session.
+		if m.Chat() && !slices.Contains(pc.EmbeddingModels, m.ID) && !slices.Contains(pc.DecisionModels, m.ID) {
+			ids = append(ids, m.ID)
+		}
+	}
 	if err != nil || len(ids) == 0 {
 		return pc.Models, err
 	}

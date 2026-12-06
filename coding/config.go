@@ -51,6 +51,18 @@ type ProviderConfig struct {
 	// serve models of different sizes. An entry wins over what the
 	// endpoint's model list reports and over ContextWindow.
 	ContextWindows map[string]int `json:"contextWindows,omitempty"`
+
+	// EmbeddingModels and DecisionModels are the provider's models that are
+	// not for chat: they turn text into vectors (NewEmbedder) or answer
+	// typed questions (NewDecider). A session refuses them, as it does any
+	// model the endpoint's list types as embedding or decision.
+	EmbeddingModels []string `json:"embeddingModels,omitempty"`
+	DecisionModels  []string `json:"decisionModels,omitempty"`
+	// EmbeddingsBaseURL serves /embeddings, when that is not BaseURL.
+	EmbeddingsBaseURL string `json:"embeddingsBaseUrl,omitempty"`
+	// DecisionsBaseURL serves the System One API (/systemone) for decision
+	// models. Empty means the provider has none.
+	DecisionsBaseURL string `json:"decisionsBaseUrl,omitempty"`
 }
 
 // Settings is ~/.malachi/settings.json.
@@ -149,11 +161,17 @@ func BuiltinProviders() map[string]ProviderConfig {
 				"deepseek-v4-flash", "deepseek-v4-pro", "glm-5.1", "glm-5.2", "kimi-k2.6", "kimi-k2.7-code",
 				"mimo-v2.5", "mimo-v2.5-pro", "minimax-m2.7", "minimax-m3", "qwen3.6-plus", "qwen3.7-max", "qwen3.7-plus",
 			},
-			DefaultModel:    "kimi-k2.7-code",
-			VisionModels:    []string{"kimi-k2.6", "kimi-k2.7-code", "mimo-v2.5", "minimax-m3", "qwen3.6-plus", "qwen3.7-plus"},
-			ThinkingFormat:  openai.ThinkingOpenAI,
-			ThinkingLevels:  standardThinking,
-			DefaultThinking: "medium",
+			DefaultModel: "kimi-k2.7-code",
+			// Per https://opencode.ai/docs/go/, which serves these from
+			// inference/go rather than zen/go.
+			EmbeddingModels:   []string{"gemini-embedding-2", "qwen3-embedding-8b", "text-embedding-3-small"},
+			EmbeddingsBaseURL: "https://opencode.ai/inference/go/openai/v1",
+			DecisionModels:    []string{"gemini-decision-1", "gpt-6-luna-decision", "jev-1.14"},
+			DecisionsBaseURL:  "https://opencode.ai/inference/go/systemone/v1",
+			VisionModels:      []string{"kimi-k2.6", "kimi-k2.7-code", "mimo-v2.5", "minimax-m3", "qwen3.6-plus", "qwen3.7-plus"},
+			ThinkingFormat:    openai.ThinkingOpenAI,
+			ThinkingLevels:    standardThinking,
+			DefaultThinking:   "medium",
 		},
 		"openai": {
 			DisplayName:     "OpenAI",
@@ -395,6 +413,14 @@ func mergeProvider(dst *ProviderConfig, o ProviderConfig) {
 	set(&dst.DefaultModel, o.DefaultModel)
 	set(&dst.ThinkingFormat, o.ThinkingFormat)
 	set(&dst.DefaultThinking, o.DefaultThinking)
+	set(&dst.EmbeddingsBaseURL, o.EmbeddingsBaseURL)
+	set(&dst.DecisionsBaseURL, o.DecisionsBaseURL)
+	if o.EmbeddingModels != nil {
+		dst.EmbeddingModels = o.EmbeddingModels
+	}
+	if o.DecisionModels != nil {
+		dst.DecisionModels = o.DecisionModels
+	}
 	if o.Models != nil {
 		dst.Models = o.Models
 	}
@@ -465,8 +491,9 @@ func (s *Settings) ResolveModel(ref string) (ProviderConfig, string, error) {
 	names := slices.Sorted(maps.Keys(providers))
 	sort.SliceStable(names, func(i, j int) bool { return names[i] == defProvider && names[j] != defProvider })
 	for _, name := range names {
-		if slices.Contains(providers[name].Models, ref) {
-			return providers[name], ref, nil
+		pc := providers[name]
+		if slices.Contains(pc.Models, ref) || slices.Contains(pc.EmbeddingModels, ref) || slices.Contains(pc.DecisionModels, ref) {
+			return pc, ref, nil
 		}
 	}
 	return providers[defProvider], ref, nil
@@ -489,6 +516,9 @@ func (pc ProviderConfig) ResolveAPIKey() (string, error) {
 
 // NewProvider builds the runtime provider for pc and model.
 func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
+	if err := pc.checkChat(model); err != nil {
+		return nil, err
+	}
 	key, err := pc.ResolveAPIKey()
 	if err != nil {
 		return nil, err

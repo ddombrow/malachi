@@ -22,7 +22,21 @@ type ModelInfo struct {
 	// ...), from modalities.input or OpenRouter's
 	// architecture.input_modalities; nil when not said.
 	Input []string
+	// Type is what the model is for, when the endpoint says: OpenCode
+	// lists "chat", "embedding" and "decision".
+	Type string
 }
+
+// Model types an endpoint's list may give.
+const (
+	ModelChat      = "chat"
+	ModelEmbedding = "embedding"
+	ModelDecision  = "decision"
+)
+
+// Chat reports whether the model can hold a conversation: its type is chat,
+// or the endpoint did not say.
+func (m ModelInfo) Chat() bool { return m.Type == "" || m.Type == ModelChat }
 
 // ListModels fetches the model ids served by the endpoint (GET /models).
 func (p *Provider) ListModels(ctx context.Context) ([]string, error) {
@@ -68,6 +82,7 @@ func (p *Provider) ListModelInfo(ctx context.Context) ([]ModelInfo, error) {
 	var parsed struct {
 		Data []struct {
 			ID    string `json:"id"`
+			Type  string `json:"type"`
 			Limit struct {
 				Context int `json:"context"`
 			} `json:"limit"`
@@ -88,7 +103,7 @@ func (p *Provider) ListModelInfo(ctx context.Context) ([]ModelInfo, error) {
 		if m.ID == "" {
 			continue
 		}
-		info := ModelInfo{ID: m.ID, ContextWindow: m.Limit.Context, Input: m.Modalities.Input}
+		info := ModelInfo{ID: m.ID, ContextWindow: m.Limit.Context, Input: m.Modalities.Input, Type: m.Type}
 		if info.ContextWindow <= 0 {
 			info.ContextWindow = max(m.ContextLength, 0)
 		}

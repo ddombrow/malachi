@@ -1,0 +1,208 @@
+package ai
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// JSONClient makes the plain request/response calls that do not stream,
+// such as embeddings and decisions: POST a JSON body, decode a JSON reply,
+// retrying transient failures.
+type JSONClient struct {
+	BaseURL       string
+	APIKey        string // sent as a bearer token
+	Headers       map[string]string
+	UserAgent     string        // default "malachi"
+	MaxRetries    int           // default 3; negative disables retries
+	MaxRetryDelay time.Duration // default 30s
+	HTTPClient    *http.Client  // default http.DefaultClient
+}
+
+// HTTPError is a reply with an error status.
+type HTTPError struct {
+	Status int
+	Body   string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.Status, ErrorText(e.Body))
+}
+
+// Post sends in to path and decodes the reply into out.
+func (c JSONClient) Post(ctx context.Context, path string, in, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	retries, maxDelay, client := c.MaxRetries, c.MaxRetryDelay, c.HTTPClient
+	if retries == 0 {
+		retries = 3
+	}
+	if maxDelay == 0 {
+		maxDelay = 30 * time.Second
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	ua := c.UserAgent
+	if ua == "" {
+		ua = "malachi"
+	}
+	url := strings.TrimRight(c.BaseURL, "/") + path
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", ua)
+		if c.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.APIKey)
+		}
+		for k, v := range c.Headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := client.Do(req)
+		var retryAfter time.Duration
+		if err == nil {
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 256<<20))
+			resp.Body.Close()
+			switch {
+			case rerr != nil:
+				err = rerr
+			case resp.StatusCode < 400:
+				if err := json.Unmarshal(raw, out); err != nil {
+					return fmt.Errorf("decode reply: %w", err)
+				}
+				return nil
+			default:
+				herr := &HTTPError{Status: resp.StatusCode, Body: string(raw)}
+				if !transient(resp.StatusCode) || attempt >= retries {
+					return herr
+				}
+				err = herr
+				if s, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil {
+					retryAfter = time.Duration(s) * time.Second
+				}
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if attempt >= retries {
+			return err
+		}
+		delay := min(maxDelay, time.Second<<attempt)
+		if retryAfter > 0 {
+			delay = min(maxDelay, retryAfter)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+// transient statuses are worth retrying; 529 is "overloaded".
+func transient(status int) bool {
+	switch status {
+	case 408, 409, 425, 429:
+		return true
+	}
+	return status >= 500
+}
+
+// ErrorText is the message in an error reply: OpenAI's {"error":
+// {"message"}}, or a {"detail"} that is a string, an object with a message,
+// or a list of validation errors. Otherwise the body itself, shortened.
+func ErrorText(body string) string {
+	var e struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Detail json.RawMessage `json:"detail"`
+	}
+	if json.Unmarshal([]byte(body), &e) == nil {
+		if e.Error != nil && e.Error.Message != "" {
+			return e.Error.Message
+		}
+		if t := detailText(e.Detail); t != "" {
+			return t
+		}
+	}
+	body = strings.TrimSpace(body)
+	if r := []rune(body); len(r) > 300 {
+		body = string(r[:300]) + "…"
+	}
+	return body
+}
+
+func detailText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var o struct {
+		Message   string `json:"message"`
+		ErrorType string `json:"error_type"`
+	}
+	if json.Unmarshal(raw, &o) == nil && o.Message != "" {
+		if o.ErrorType != "" {
+			return o.ErrorType + ": " + o.Message
+		}
+		return o.Message
+	}
+	var list []struct {
+		Loc []any  `json:"loc"`
+		Msg string `json:"msg"`
+	}
+	if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
+		parts := make([]string, 0, len(list))
+		for _, v := range list {
+			loc := make([]string, len(v.Loc))
+			for i, l := range v.Loc {
+				loc[i] = fmt.Sprint(l)
+			}
+			parts = append(parts, strings.Join(loc, ".")+": "+v.Msg)
+		}
+		return strings.Join(parts, "; ")
+	}
+	return string(raw)
+}
+
+// GatewayCost reads what a request cost from a usage object, as OpenCode's
+// gateway reports it beside the tokens: usage.opencode.list_cost, the
+// request's price at list rates, else usage.cost, what was charged. The list
+// price comes first because a plan's allowance charges nothing until it runs
+// out, and a budget wants the request's worth either way. ok is false when
+// the usage says neither.
+func GatewayCost(usage json.RawMessage) (cost float64, ok bool) {
+	var u struct {
+		Cost     *float64 `json:"cost"`
+		OpenCode *struct {
+			ListCost *float64 `json:"list_cost"`
+		} `json:"opencode"`
+	}
+	if len(usage) == 0 || json.Unmarshal(usage, &u) != nil {
+		return 0, false
+	}
+	if u.OpenCode != nil && u.OpenCode.ListCost != nil {
+		return *u.OpenCode.ListCost, true
+	}
+	if u.Cost != nil {
+		return *u.Cost, true
+	}
+	return 0, false
+}
