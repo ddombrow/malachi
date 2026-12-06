@@ -348,6 +348,12 @@ answering is reminded, twice at most. The check covers `type`, `enum`,
 `const`, `properties`, `required`, `additionalProperties`, `items`, the
 length and size limits, `anyOf` and `oneOf`.
 
+A program that runs commands for the agent outside a session, such as a
+project's tests or quality gate, can run them with `coding.RunCommand`. That
+uses the sandbox a session in the same directory would have: built from your
+settings, with the same on/off overrides, extra readable directories, the
+filtered environment (API keys never pass) and a timeout.
+
 Each reply's usage records what it cost, in USD, when the gateway reports it:
 OpenCode's list price (which on a Go plan is what the request is worth, not
 what it was charged), and OpenRouter's charge (with your own provider key, its

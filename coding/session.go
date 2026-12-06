@@ -342,32 +342,8 @@ func Open(opts Options) (*Session, error) {
 	s.spillDir = filepath.Join(spillRoot(), sessionID+"-"+session.NewID()[:8])
 	sbCfg := opts.Settings.SandboxConfig(cwd, opts.Home)
 	addRepoRoots(&sbCfg, cwd)
-	switch opts.Sandbox {
-	case "":
-	case "on":
-		sbCfg.Disabled = false
-	case "off":
-		sbCfg.Disabled = true
-	default:
-		return nil, fmt.Errorf("sandbox must be \"on\" or \"off\", not %q", opts.Sandbox)
-	}
-	switch opts.Network {
-	case "":
-	case "on":
-		sbCfg.NoNet = false
-	case "off":
-		sbCfg.NoNet = true
-	default:
-		return nil, fmt.Errorf("network must be \"on\" or \"off\", not %q", opts.Network)
-	}
-	switch opts.Loopback {
-	case "":
-	case "on":
-		sbCfg.Loopback, sbCfg.LoopbackAsked = true, true
-	case "off":
-		sbCfg.Loopback, sbCfg.LoopbackAsked = false, false
-	default:
-		return nil, fmt.Errorf("loopback must be \"on\" or \"off\", not %q", opts.Loopback)
+	if err := applySandboxOverrides(&sbCfg, opts.Sandbox, opts.Network, opts.Loopback); err != nil {
+		return nil, err
 	}
 	s.sandboxSet, s.networkSet, s.loopbackSet, s.sandbox = opts.Sandbox, opts.Network, opts.Loopback, sandbox.Build(sbCfg)
 	toolOpts := opts.Settings.ToolOptions()
