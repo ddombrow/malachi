@@ -189,14 +189,23 @@ func (s *Session) run(ctx context.Context, text string) {
 		return
 	}
 	s.diag.NewRun()
+	if s.answer != nil {
+		s.setAnswer(nil) // each prompt asks for its own answer
+	}
 	_ = s.Harness.Prompt(ctx, agent.NewUserText(text))
-	// A steer or follow-up queued as the run was finishing would otherwise
-	// wait for the next prompt. Keep going while anything is queued.
-	for ctx.Err() == nil {
-		if st := s.State(); st.Steering+st.FollowUp == 0 {
+	for reminders := 0; ; reminders++ {
+		// A steer or follow-up queued as the run was finishing would
+		// otherwise wait for the next prompt. Keep going while anything is
+		// queued.
+		for ctx.Err() == nil {
+			if st := s.State(); st.Steering+st.FollowUp == 0 {
+				break
+			}
+			_ = s.Harness.Continue(ctx)
+		}
+		if reminders == AnswerReminders || !s.remindToAnswer(ctx) {
 			break
 		}
-		_ = s.Harness.Continue(ctx)
 	}
 }
 

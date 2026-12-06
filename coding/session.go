@@ -17,6 +17,7 @@ import (
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/agent/session"
+	"github.com/ddombrow/malachi/codemode"
 	"github.com/ddombrow/malachi/sandbox"
 )
 
@@ -63,6 +64,10 @@ type Options struct {
 	// describes a coding assistant. The tools, MCP servers and guidelines
 	// still follow it.
 	Role string
+	// Answer, when set, has the agent hand back its result as data that
+	// fits a schema, through a tool that ends the run; see AnswerSpec and
+	// Session.Answer.
+	Answer *AnswerSpec
 
 	// ExtraMCPServers are servers added to mcp.json's for this session, such
 	// as the ones an ACP client passes. They get mcp.json's rules; on a name
@@ -133,7 +138,9 @@ type Session struct {
 	// session that replaces this one (Reopen) offers the same.
 	toolNames []string
 	role      string
-	toolOpts  ToolOptions
+	// answer is Options.Answer's tool and the answer given, if any.
+	answer   *answerState
+	toolOpts ToolOptions
 	// persisted maps messages to the session entries they were written as, so
 	// a compaction can record where its retained tail begins.
 	persisted []persistedMessage
@@ -379,6 +386,12 @@ func Open(opts Options) (*Session, error) {
 		return nil, err
 	}
 	s.toolNames, s.role = slices.Clone(opts.Tools), opts.Role
+	if s.answer, err = newAnswerState(opts.Answer, append(slices.Clone(BuiltinToolNames), codemode.ToolName)); err != nil {
+		return nil, err
+	}
+	if s.answer != nil {
+		s.answer.tool.Execute = s.answer.execute(s.setAnswer)
+	}
 	// MCP servers carry over from the session this one replaces, so a /new
 	// or resume does not restart them; otherwise they start once the
 	// session is ready, in the background.
@@ -956,6 +969,9 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	opts := Options{Cwd: s.cwd, Home: s.home, Settings: s.settings, Resume: resume}
 	opts.Trust = s.TrustOverride
 	opts.Tools, opts.Role = s.toolNames, s.role
+	if s.answer != nil {
+		opts.Answer = &s.answer.spec
+	}
 	opts.Sandbox = s.sandboxSet
 	s.sbMu.Lock()
 	opts.Network = s.networkSet

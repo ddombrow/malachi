@@ -71,7 +71,7 @@ func gitDetails(t *testing.T, tool *agent.Tool, args map[string]any) gitOut {
 	}
 	var value any
 	_ = json.Unmarshal(raw, &value)
-	for _, e := range checkSchema("git", tool.OutputSchema, value) {
+	for _, e := range schemaErrors("git", tool.OutputSchema, value) {
 		t.Errorf("%v: %s", args, e)
 	}
 	out := gitOut{text: r.Text()}

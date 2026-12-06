@@ -52,15 +52,17 @@ tasks:
       - go test -race -p 1 ./...
 
   live:
-    desc: Call OpenCode Go's embedding, decision and Gemini models for real (needs OPENCODE_API_KEY, read from malachi's .env)
+    desc: Call real models (OpenCode Go's embedding, decision and Gemini models, structured answers on OpenCode Go and OpenRouter), with keys from the environment or malachi's .env
     cmds:
       - |
         envfile="${MALACHI_HOME:-$HOME/.malachi}/.env"
-        if [ -z "$OPENCODE_API_KEY" ] && [ -f "$envfile" ]; then
-          OPENCODE_API_KEY=$(grep -m1 '^OPENCODE_API_KEY=' "$envfile" | cut -d= -f2- | tr -d "\"'")
-          export OPENCODE_API_KEY
-        fi
-        MALACHI_LIVE=1 go test -count=1 -v -run TestLiveOpenCodeGo ./coding/
+        for name in OPENCODE_API_KEY OPENROUTER_API_KEY; do
+          if [ -z "$(printenv $name)" ] && [ -f "$envfile" ]; then
+            value=$(grep -m1 "^$name=" "$envfile" | cut -d= -f2- | tr -d "\"'")
+            if [ -n "$value" ]; then export "$name=$value"; fi
+          fi
+        done
+        MALACHI_LIVE=1 go test -count=1 -v -run 'TestLive' ./coding/
 
   wasm:
     desc: Rebuild codemode/quickjs.wasm from pinned QuickJS-ng source (needs zig)

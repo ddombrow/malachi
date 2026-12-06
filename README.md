@@ -338,6 +338,16 @@ you use in the OpenCode console. A model the endpoint's list types as
 `embedding` or `decision` is refused for chat and left out of the model picker
 too.
 
+A program that embeds malachi can have a session's agent hand back its
+result as data instead of prose: `coding.Options.Answer` takes a JSON Schema
+(an object), and the session offers an `answer` tool with those parameters.
+The session checks each call against the schema; one that does not fit comes
+back to the model as an error listing what is wrong, and one that fits ends
+the run. `Session.Answer()` returns it as JSON. An agent that stops without
+answering is reminded, twice at most. The check covers `type`, `enum`,
+`const`, `properties`, `required`, `additionalProperties`, `items`, the
+length and size limits, `anyOf` and `oneOf`.
+
 Each reply's usage records what it cost, in USD, when the gateway reports it:
 OpenCode's list price (which on a Go plan is what the request is worth, not
 what it was charged), and OpenRouter's charge (with your own provider key, its
@@ -892,9 +902,11 @@ Tasks live in `Taskfile.yml` and run through the pinned tool, so no global
 install is needed: `go tool task` lists them; `go tool task build`, `lint`,
 and `test` are the usual loop. `go tool task wasm` rebuilds
 `codemode/quickjs.wasm` from the pinned QuickJS-ng source (it needs zig).
-`go tool task live` calls OpenCode Go's embedding, decision and Gemini models
-for real, with `OPENCODE_API_KEY` from the environment or malachi's `.env`;
-`MALACHI_LIVE_EMBEDDING` and `MALACHI_LIVE_DECISION` pick the models.
+`go tool task live` calls real models: OpenCode Go's embedding, decision and
+Gemini models, and structured answers from OpenCode Go's and OpenRouter's chat
+models (`MALACHI_LIVE_ANSWER_MODELS`, comma separated, picks them). Keys come
+from the environment or malachi's `.env`; `MALACHI_LIVE_EMBEDDING` and
+`MALACHI_LIVE_DECISION` pick the OpenCode models.
 `go tool task install` puts the binary in `~/.local/bin` (per-user XDG;
 override with `PREFIX`, e.g. `PREFIX=/opt/homebrew` for a Homebrew prefix), and
 `uninstall` removes it, leaving the directory alone if anything else is in it.
