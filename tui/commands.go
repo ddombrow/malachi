@@ -28,6 +28,8 @@ const helpText = `Commands:
   /allow-read <dir>   allow reading a directory in your home for this session
   /allow-write <dir>  allow writes to a directory for this session
   /network [on|off]   show, or turn commands' network access on or off (ctrl+o)
+  /skills             list skills: the model reads one when a task matches
+  /skill:<name> [msg] send a skill's instructions, with msg as the request
   /mcp [server]       show MCP servers: status, roots, tools
   /mcp restart <name> restart an MCP server now
   /sidebar            show or hide the sidebar (ctrl+s)
@@ -119,6 +121,8 @@ func (m *model) command(line string) tea.Cmd {
 		return m.autoCompactCommand(arg)
 	case "trust":
 		return m.trustCommand(arg)
+	case "skills":
+		return m.printDim(describeSkills(m.s.Skills()))
 	case "sandbox":
 		return m.printDim(m.s.Sandbox().Describe())
 	case "allow-read":
@@ -607,4 +611,25 @@ func (m *model) networkCommand(arg string) tea.Cmd {
 		return m.printDim(state() + ", from the next command, for this session")
 	}
 	return m.printErr(fmt.Errorf("usage: /network [on|off]"))
+}
+
+// describeSkills lists the session's skills and what was skipped.
+func describeSkills(st coding.SkillsState) string {
+	var b strings.Builder
+	if len(st.Skills) == 0 {
+		b.WriteString("No skills. Put one in ~/.agents/skills/<name>/SKILL.md, or a trusted project's .agents/skills.")
+	} else {
+		b.WriteString("Skills (the model reads one when a task matches; /skill:<name> sends it):")
+		for _, s := range st.Skills {
+			fmt.Fprintf(&b, "\n  %s (%s)", s.Name, s.Source)
+			if s.ModelHidden {
+				b.WriteString(", by name only")
+			}
+			fmt.Fprintf(&b, ": %s\n    %s", s.Description, s.Path)
+		}
+	}
+	for _, w := range st.Warnings {
+		b.WriteString("\n! " + w)
+	}
+	return b.String()
 }

@@ -106,7 +106,11 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 	switch {
 	case s.running:
 		s.runMu.Unlock()
-		msg := agent.NewUserText(text)
+		// A queued /skill:<name> goes as the skill, as a prompt does (in
+		// run); a held prompt is expanded when it is sent, so an aborted
+		// compaction hands back what was typed.
+		expanded, _ := expandSkill(s.Skills().Skills, text)
+		msg := agent.NewUserText(expanded)
 		switch behavior {
 		case BehaviorSteer:
 			s.Harness.Steer(msg)
@@ -196,6 +200,9 @@ func (s *Session) run(ctx context.Context, text string) {
 	if s.answer != nil {
 		s.setAnswer(nil) // each prompt asks for its own answer
 	}
+	// /skill:<name> brings the skill's text in; a skill whose file cannot
+	// be read leaves the prompt as typed, which says so to the model.
+	text, _ = expandSkill(s.Skills().Skills, text)
 	_ = s.Harness.Prompt(ctx, agent.NewUserText(text))
 	compactedAtSettle := false
 	for reminders := 0; ; reminders++ {

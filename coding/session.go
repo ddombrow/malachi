@@ -68,6 +68,11 @@ type Options struct {
 	// fits a schema, through a tool that ends the run; see AnswerSpec and
 	// Session.Answer.
 	Answer *AnswerSpec
+	// Skills, when set, decides the session's skills from the ones found:
+	// it may drop some, or add the embedder's own (any Source). Returning
+	// nil turns skills off. Each skill's directory becomes readable to
+	// commands, so the model can read it.
+	Skills func(found []Skill) []Skill
 
 	// ExtraMCPServers are servers added to mcp.json's for this session, such
 	// as the ones an ACP client passes. They get mcp.json's rules; on a name
@@ -139,8 +144,13 @@ type Session struct {
 	toolNames []string
 	role      string
 	// answer is Options.Answer's tool and the answer given, if any.
-	answer   *answerState
-	toolOpts ToolOptions
+	answer *answerState
+	// skills are the session's skills, skillFilter Options.Skills, and
+	// skillRoots the readable roots added for them (and only for them).
+	skills      SkillsState
+	skillFilter func([]Skill) []Skill
+	skillRoots  []string
+	toolOpts    ToolOptions
 	// persisted maps messages to the session entries they were written as, so
 	// a compaction can record where its retained tail begins.
 	persisted []persistedMessage
@@ -347,6 +357,10 @@ func Open(opts Options) (*Session, error) {
 	s.spillDir = filepath.Join(spillRoot(), sessionID+"-"+session.NewID()[:8])
 	sbCfg := opts.Settings.SandboxConfig(cwd, opts.Home)
 	addRepoRoots(&sbCfg, cwd)
+	s.skillFilter = opts.Skills
+	s.skills = s.findSkills()
+	s.skillRoots = skillRoots(s.skills.Skills)
+	sbCfg.Readable = append(sbCfg.Readable, s.skillRoots...)
 	if err := applySandboxOverrides(&sbCfg, opts.Sandbox, opts.Network, opts.Loopback); err != nil {
 		return nil, err
 	}
@@ -494,6 +508,7 @@ func (s *Session) buildPrompt(tools []*agent.Tool) string {
 		Cwd:          s.cwd,
 		Tools:        tools,
 		ContextFiles: LoadContextFiles(s.home, s.cwd, s.trust.Trusted()),
+		Skills:       formatSkills(s.skills.Skills, skillReader(tools, s.coreTools)),
 		Role:         s.role,
 		Append:       s.settings.AppendSystemPrompt,
 		MCPServers:   s.mcp.promptServers(),
@@ -643,6 +658,7 @@ func (s *Session) trustNow(decision TrustDecision, remember bool, override strin
 		resolved.Source = "session"
 		s.trust.Source = "session"
 	}
+	s.reloadSkills()
 	system := s.buildPrompt(s.baseTools)
 	s.system = system
 	s.mu.Unlock()
@@ -951,6 +967,7 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	opts := Options{Cwd: s.cwd, Home: s.home, Settings: s.settings, Resume: resume}
 	opts.Trust = s.TrustOverride
 	opts.Tools, opts.Role = s.toolNames, s.role
+	opts.Skills = s.skillFilter
 	if s.answer != nil {
 		opts.Answer = &s.answer.spec
 	}

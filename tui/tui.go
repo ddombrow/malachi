@@ -614,7 +614,8 @@ func (m *model) submit(text string) tea.Cmd {
 // submitInput submits the expanded text while keeping the shorter visible
 // input available if the session refuses it.
 func (m *model) submitInput(text, restore string) tea.Cmd {
-	if strings.HasPrefix(text, "/") {
+	// /skill:<name> is a prompt, which the session expands into the skill.
+	if strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "/skill:") {
 		m.pastes = nil
 		return m.command(text)
 	}

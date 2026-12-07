@@ -88,7 +88,11 @@ type Settings struct {
 	// model-run commands. Built-in safe variables are allowed separately.
 	CommandEnvAllowlist []string `json:"commandEnvAllowlist,omitempty"`
 	AppendSystemPrompt  string   `json:"appendSystemPrompt,omitempty"`
-	Icons               string   `json:"icons,omitempty"` // TUI icon set: "emoji" (default) or "dots"
+	// Skills are more skill directories (or SKILL.md files) to load, after
+	// the project's .agents/skills and ~/.agents/skills. Relative paths
+	// resolve against the working directory.
+	Skills []string `json:"skills,omitempty"`
+	Icons  string   `json:"icons,omitempty"` // TUI icon set: "emoji" (default) or "dots"
 	// BashTimeoutSeconds bounds a command the model gives no timeout for:
 	// 0 means the default (600), -1 means no limit.
 	BashTimeoutSeconds int    `json:"bashTimeoutSeconds,omitempty"`

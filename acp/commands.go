@@ -20,9 +20,15 @@ var commands = []command{
 	{Name: "autocompact", Description: "Show or set, for this session, the room automatic compaction keeps for the reply", Input: &commandInput{Hint: "tokens or default"}},
 }
 
-// advertise tells the client which commands the session has.
+// advertise tells the client which commands the session has: malachi's
+// own, and a skill:<name> for each skill. Those go to the model as
+// prompts, which the session expands into the skill's instructions.
 func (as *acpSession) advertise() {
-	as.update(availableCommandsUpdate{SessionUpdate: "available_commands_update", AvailableCommands: commands})
+	all := append([]command(nil), commands...)
+	for _, sk := range as.s.Skills().Skills {
+		all = append(all, command{Name: "skill:" + sk.Name, Description: sk.Description, Input: &commandInput{Hint: "what to do with it"}})
+	}
+	as.update(availableCommandsUpdate{SessionUpdate: "available_commands_update", AvailableCommands: all})
 }
 
 // slashCommand reports whether a prompt is one of commands: its first block

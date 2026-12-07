@@ -101,6 +101,8 @@ type PromptOptions struct {
 	Date         time.Time
 	// MCPServers get a line each, without their tools' schemas.
 	MCPServers []PromptServer
+	// Skills is the list of available skills (formatSkills), if any.
+	Skills string
 }
 
 // BuildSystemPrompt assembles a Pi-style coding agent system prompt.
@@ -151,6 +153,10 @@ func BuildSystemPrompt(o PromptOptions) string {
 			}
 		}
 		b.WriteString("\n</project_context>")
+	}
+	if o.Skills != "" {
+		b.WriteString("\n\n")
+		b.WriteString(o.Skills)
 	}
 	fmt.Fprintf(&b, "\nCurrent date: %s", o.Date.Format("2006-01-02"))
 	fmt.Fprintf(&b, "\nCurrent working directory: %s", o.Cwd)

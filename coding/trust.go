@@ -205,7 +205,7 @@ func underHome(home, path string) bool {
 }
 
 // DetectProjectResources reports the instruction files between the root and
-// cwd, excluding the user's own home directory. It is what a decision would
+// cwd, excluding the user's own home directory, and the project's skills. It is what a decision would
 // gate, summarized without reading any of it.
 func DetectProjectResources(home, cwd string) ProjectResources {
 	var all []string
@@ -226,6 +226,8 @@ func DetectProjectResources(home, cwd string) ProjectResources {
 	for dir, ok := nextProjectDir(home, cwd); ok; dir, ok = nextProjectDir(home, dir) {
 		add(dir)
 	}
+	// Its skills too: a skill is instructions the model is told to follow.
+	all = append(all, projectSkillFiles(cwd)...)
 	sort.Strings(all)
 	out := ProjectResources{Total: len(all)}
 	if len(all) > maxListedResources {

@@ -589,6 +589,40 @@ failures and restarts go to the diagnostics log.
 malachi speaks MCP 2026-07-28 and falls back to the 2025 `initialize`
 handshake for older servers.
 
+### Skills
+
+Skills are know-how in the [Agent Skills](https://agentskills.io/specification)
+layout: a directory holding `SKILL.md`, whose frontmatter has a `name` and a
+`description` saying when it applies, beside any scripts and references it
+uses. The system prompt lists each skill's name, description and path; the
+model reads the file when a task matches. `/skill:<name> [request]` sends a
+skill's whole text with your request, and `/skills` lists them with anything
+skipped. Skills written for Pi, tau, Claude Code or Codex work unchanged.
+
+```text
+~/.agents/skills/release-notes/
+├── SKILL.md        ---
+│                   name: release-notes
+│                   description: Use when writing release notes or a changelog entry.
+│                   ---
+│                   Start with ... read style.md first.
+└── style.md
+```
+
+They are found, first first, in `.agents/skills` from the working directory
+up to the repository's top (once the project is [trusted](#project-trust)),
+then `~/.agents/skills`, then the paths in the `skills` setting. A name
+found twice keeps the first and warns. Only `<name>/SKILL.md` counts: a
+loose `foo.md` is reported with how to move it. A skill without a
+description is skipped; `disable-model-invocation: true` keeps a skill out of
+the list, for use by name only. Each skill's directory becomes readable to
+commands (read-only), so the model can read it and run its scripts. Skills
+in `~/.malachi` are not loaded: malachi's home is hidden from commands.
+
+A program that embeds malachi decides with `coding.Options.Skills`: a
+function given the skills found, returning the ones to use, its own
+included, or none.
+
 ### Project trust
 
 An `AGENTS.md` is a file the *project* supplies, and supplying one is exactly
@@ -621,6 +655,9 @@ a directory applies to everything beneath it, and the nearest one wins, so one
 package can differ without disturbing its siblings. Refusing a parent is not
 offered, because that would withhold instructions from unrelated repositories
 that merely share an ancestor. `-trust yes`/`-trust no` applies to one run.
+
+A project's skills (its `.agents/skills`, see [Skills](#skills)) are
+instructions too, and wait for the same decision.
 
 Your own `~/.malachi/AGENTS.md` is never gated — those are your instructions,
 not project input. Trust governs whether instruction *files* are instructions
