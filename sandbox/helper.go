@@ -40,10 +40,18 @@ const sessionClientArg = "__sandbox-loopback-client"
 const probeArg = "__sandbox-probe-pty"
 const probeLoopbackArg = "__sandbox-probe-loopback"
 
+// The helper takes over in this package's init, before main or TestMain
+// runs. Commands are started by running this binary again as the helper;
+// left to main, a program that never called MaybeRunHelper (a test binary
+// without a TestMain, say) would run its own code again in the helper,
+// which would start another helper, and so on until the system's process
+// limit stopped it.
+func init() { MaybeRunHelper() }
+
 // MaybeRunHelper runs the sandbox helper and never returns if this process
-// was started as one; otherwise it returns at once. Call it first thing in
-// main, and in TestMain of packages that run sandboxed commands, before
-// anything else touches the process.
+// was started as one; otherwise it returns at once. The package's init
+// calls it, so a program need not; calling it first thing in main as well
+// is harmless.
 func MaybeRunHelper() {
 	if len(os.Args) == 3 && os.Args[1] == sessionArg {
 		if err := runSessionHelper(os.Args[2]); err != nil {
