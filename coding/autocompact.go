@@ -2,6 +2,7 @@ package coding
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/ddombrow/malachi/agent"
 )
@@ -32,10 +33,31 @@ Write the handover so the work can continue without the earlier turns. Keep what
 func (s *Session) AutoCompactionThreshold() int {
 	window := s.ContextWindow()
 	reserve := max(window/autoCompactReserveDivisor, autoCompactMinReserve)
-	if configured := s.settings.AutoCompactReserveTokens; configured > 0 {
+	if configured := s.AutoCompactReserve(); configured > 0 {
 		reserve = min(configured, window/2)
 	}
 	return max(1, window-reserve)
+}
+
+// AutoCompactReserve is the reserve automatic compaction keeps below the
+// window, as configured for this session; 0 means the built-in default.
+func (s *Session) AutoCompactReserve() int {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	return s.autoCompactReserve
+}
+
+// SetAutoCompactReserve changes the reserve for this session only: a new
+// session, including one from /new or /resume, starts from the settings again.
+// 0 restores the built-in default.
+func (s *Session) SetAutoCompactReserve(tokens int) error {
+	if tokens < 0 {
+		return fmt.Errorf("the reserve cannot be negative: %d", tokens)
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	s.autoCompactReserve = tokens
+	return nil
 }
 
 // NeedsCompaction reports whether the conversation has grown past the point

@@ -161,7 +161,10 @@ type Session struct {
 	runCancel      context.CancelFunc
 	compactCancel  context.CancelFunc
 	autoCompactOff bool
-	lastQueue      string
+	// autoCompactReserve is the reserve automatic compaction keeps below the
+	// window, from the settings or SetAutoCompactReserve. 0 is the default.
+	autoCompactReserve int
+	lastQueue          string
 	// life is cancelled by Close: work the session starts on its own, such
 	// as a prompt held through a compaction, ends with the session.
 	life       context.Context
@@ -392,6 +395,7 @@ func Open(opts Options) (*Session, error) {
 	tools = s.toolsFor(mode)
 	s.trims = &trimLog{}
 	s.preparer = newCodingContextPreparer(s.trims, opts.Settings.TrimToolOutput)
+	s.autoCompactReserve = opts.Settings.AutoCompactReserveTokens
 	s.runtime = provider
 	s.baseTools = tools
 	s.tools = append(slices.Clip(tools), s.mcp.AgentTools(false)...)

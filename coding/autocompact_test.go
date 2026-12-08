@@ -188,9 +188,41 @@ func TestAutoCompactionReserveIsConfigurable(t *testing.T) {
 
 	// A reserve larger than half the window is capped there, not allowed to
 	// put the threshold at zero.
-	settings.AutoCompactReserveTokens = 900_000
+	if err := s.SetAutoCompactReserve(900_000); err != nil {
+		t.Fatal(err)
+	}
 	if got, want := s.AutoCompactionThreshold(), 175_000; got != want {
 		t.Errorf("capped threshold = %d, want %d", got, want)
+	}
+}
+
+// A reserve set on a session moves its threshold for that session only; a
+// new session starts from the settings, and a negative reserve is refused.
+func TestSetAutoCompactReserveIsPerSession(t *testing.T) {
+	settings := testSettings(350_000)
+	settings.AutoCompactReserveTokens = 50_000
+	open := func() *Session {
+		s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Model: "test/m", Provider: &overflowProvider{}, NoSession: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	if err := s.SetAutoCompactReserve(100_000); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.AutoCompactionThreshold(); got != 250_000 {
+		t.Errorf("threshold after set = %d, want 250000", got)
+	}
+	if err := s.SetAutoCompactReserve(-1); err == nil {
+		t.Error("a negative reserve was accepted")
+	}
+	if got := s.AutoCompactReserve(); got != 100_000 {
+		t.Errorf("a refused reserve changed the session: %d", got)
+	}
+	if got := open().AutoCompactReserve(); got != 50_000 {
+		t.Errorf("a new session has reserve %d, want the settings' 50000", got)
 	}
 }
 

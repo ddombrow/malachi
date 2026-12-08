@@ -104,6 +104,7 @@ to cancel, and use `/help` for the full command list.
 | `/new` (or `/clear`), `/resume`, `/session`, `/last` | Start, resume (bare `/resume` opens a picker), or inspect sessions |
 | `/compact [note]` | Fold the conversation into a handover the model writes |
 | `/trim [bytes]` | Trim old tool output mechanically before the next request |
+| `/autocompact [tokens\|default]` | Show, or set for this session, the room automatic compaction keeps for the reply |
 | `/ctx` | Context budget: prompt tokens, tool output share, compaction count |
 | `/codemode [mode]` | Pick or set the code mode: `off`, `on`, `explore` (`ctrl+x` cycles) |
 | `/trust [yes\|no\|parent]` | Decide whether this directory's `AGENTS.md` is obeyed |

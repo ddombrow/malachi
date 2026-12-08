@@ -21,6 +21,7 @@ const helpText = `Commands:
   /thinking [level]   pick or set the reasoning level
   /compact [note]    summarize the conversation with the agent
   /trim [bytes]      trim old tool output before the next request
+  /autocompact [tokens|default]  show or set the room automatic compaction keeps for the reply (this session)
   /trust [yes|no] [--save] load this directory's AGENTS.md into the prompt
   /trust parent    do the same for every directory beneath the parent
   /sandbox            show what commands and file tools may touch
@@ -114,6 +115,8 @@ func (m *model) command(line string) tea.Cmd {
 		return m.thinkingCommand(arg)
 	case "trim":
 		return m.trimCommand(arg)
+	case "autocompact":
+		return m.autoCompactCommand(arg)
 	case "trust":
 		return m.trustCommand(arg)
 	case "sandbox":
@@ -408,6 +411,35 @@ func (m *model) trimCommand(arg string) tea.Cmd {
 		return m.printDim("trimming tool output before the next request (as far as possible)")
 	}
 	return m.printDim(fmt.Sprintf("trimming tool output above %s before the next request", bytesHuman(budget)))
+}
+
+// autoCompactCommand shows, or sets for this session, the room automatic
+// compaction keeps below the context window. The figure shown is the one in
+// force, after any cap, so it is never a guess about what a setting would do.
+func (m *model) autoCompactCommand(arg string) tea.Cmd {
+	switch strings.ToLower(arg) {
+	case "":
+	case "default":
+		if err := m.s.SetAutoCompactReserve(m.s.Settings().AutoCompactReserveTokens); err != nil {
+			return m.printErr(err)
+		}
+	default:
+		n, err := strconv.Atoi(arg)
+		if err != nil || n < 0 {
+			return m.printErr(fmt.Errorf("usage: /autocompact [tokens|default]"))
+		}
+		if err := m.s.SetAutoCompactReserve(n); err != nil {
+			return m.printErr(err)
+		}
+	}
+	window := m.s.ContextWindow()
+	threshold := m.s.AutoCompactionThreshold()
+	state := "auto-compact"
+	if !m.s.AutoCompactionEnabled() {
+		state = "auto-compact is off"
+	}
+	return m.printDim(fmt.Sprintf("%s: keeps %s of the %s window free, compacting above %s (this session; /autocompact default restores the setting)",
+		state, tokens(int64(window-threshold)), tokens(int64(window)), tokens(int64(threshold))))
 }
 
 // thinkingCommand sets the reasoning level, or with no argument opens a

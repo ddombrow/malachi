@@ -523,6 +523,29 @@ func TestTrimmingIsVisible(t *testing.T) {
 	}
 }
 
+func TestAutoCompactCommandShowsAndSetsTheReserve(t *testing.T) {
+	m := newTestModel(t)
+	m.command("/autocompact")
+	if out := ansi.Strip(m.tr.text(m.r)); !strings.Contains(out, "auto-compact: keeps") {
+		t.Fatalf("want the reserve in force, got %q", out)
+	}
+	m.command("/autocompact 50000")
+	if out := ansi.Strip(m.tr.text(m.r)); !strings.Contains(out, "keeps 50.0k of the 128.0k window free, compacting above 78.0k") {
+		t.Fatalf("set did not show the new reserve: %q", out)
+	}
+	if got := m.s.AutoCompactReserve(); got != 50_000 {
+		t.Fatalf("session reserve = %d, want 50000", got)
+	}
+	m.command("/autocompact default")
+	if got := m.s.AutoCompactReserve(); got != m.s.Settings().AutoCompactReserveTokens {
+		t.Fatalf("default did not restore the setting: %d", got)
+	}
+	m.command("/autocompact -5")
+	if out := ansi.Strip(m.tr.text(m.r)); !strings.Contains(out, "usage: /autocompact") {
+		t.Errorf("a negative reserve should print usage, got %q", out)
+	}
+}
+
 func TestTrimCommandForcesNextRequest(t *testing.T) {
 	m := newTestModel(t)
 	// Nothing to trim yet: say so instead of arming a no-op.
