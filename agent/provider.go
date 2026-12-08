@@ -13,11 +13,23 @@ type Request struct {
 	Tools         []*Tool
 	ThinkingLevel string // "" or "off" disables reasoning; otherwise provider-specific
 	SessionID     string // routing / prompt-cache affinity hint; may be ignored
+	// MaxTokens caps the reply for this request. Zero uses the provider's
+	// configured limit, if any.
+	MaxTokens int
 	// ToolChoice restricts whether the model may call Tools. The tools are
 	// still sent with ToolChoiceNone: dropping them would change the start of
 	// the prompt and miss the cache, and some gateways reject a history of
 	// tool calls when no tools are defined.
 	ToolChoice ToolChoice
+}
+
+// OutputLimit is the reply cap a provider sends: the request's own, when it
+// has one, otherwise the provider's configured limit. Zero means no cap.
+func OutputLimit(requested, configured int) int {
+	if requested > 0 {
+		return requested
+	}
+	return configured
 }
 
 // ToolChoice says whether the model may call the request's tools.

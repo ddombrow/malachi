@@ -781,13 +781,37 @@ func TestSummaryIsNotFaultedForToolOutputItNeverSaw(t *testing.T) {
 	}
 }
 
+// The summariser asks for its own reply budget, and a summary cut off at that
+// budget is retried once with more room before anything is refused.
+func TestSummarizeRetriesCutOffSummaryWithMoreRoom(t *testing.T) {
+	s := summarizeFixture(t,
+		func(_ context.Context, _ agent.Request, b *ai.Builder) {
+			b.Text(goodSummary[:40])
+			b.Done(agent.StopLength)
+		},
+		fake.Text(goodSummary))
+	var seen []agent.Request
+	s.runtime = recordingProvider{inner: s.runtime, seen: &seen}
+	res, err := s.Summarize(context.Background(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Summary != goodSummary+renderFilesChanged(nil) {
+		t.Fatalf("summary = %q", res.Summary)
+	}
+	if len(seen) != 2 || seen[0].MaxTokens != summaryOutputLimits[0] || seen[1].MaxTokens != summaryOutputLimits[1] {
+		t.Fatalf("want two attempts with increasing budgets, got %+v", seen)
+	}
+}
+
 // A summary cut off by the output limit is refused, leaving the transcript
 // untouched rather than replacing it with an incomplete handover.
 func TestSummarizeRejectsCutOffSummary(t *testing.T) {
-	s := summarizeFixture(t, func(_ context.Context, _ agent.Request, b *ai.Builder) {
+	cutOff := func(_ context.Context, _ agent.Request, b *ai.Builder) {
 		b.Text(goodSummary)
 		b.Done(agent.StopLength)
-	})
+	}
+	s := summarizeFixture(t, cutOff, cutOff)
 	before := s.Harness.Messages()
 	if _, err := s.Summarize(context.Background(), "", nil); err == nil || !strings.Contains(err.Error(), "output token limit") {
 		t.Fatalf("want an output-token-limit error, got %v", err)

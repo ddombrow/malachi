@@ -120,8 +120,8 @@ func (p *Provider) buildPayload(req agent.Request) map[string]any {
 		}
 	}
 	gen := map[string]any{}
-	if p.cfg.MaxTokens > 0 {
-		gen["maxOutputTokens"] = p.cfg.MaxTokens
+	if limit := agent.OutputLimit(req.MaxTokens, p.cfg.MaxTokens); limit > 0 {
+		gen["maxOutputTokens"] = limit
 	}
 	if level := thinkingLevel(req.ThinkingLevel); level != "" {
 		gen["thinkingConfig"] = map[string]any{"thinkingLevel": level, "includeThoughts": true}

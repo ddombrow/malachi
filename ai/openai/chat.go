@@ -313,8 +313,8 @@ func (p *Provider) buildPayload(req agent.Request) map[string]any {
 		"messages":       msgs,
 		"stream_options": map[string]any{"include_usage": true},
 	}
-	if p.cfg.MaxTokens > 0 {
-		payload["max_completion_tokens"] = p.cfg.MaxTokens
+	if limit := agent.OutputLimit(req.MaxTokens, p.cfg.MaxTokens); limit > 0 {
+		payload["max_completion_tokens"] = limit
 	}
 	applyReasoning(payload, p.cfg.ThinkingFormat, req.ThinkingLevel)
 	if len(req.Tools) > 0 {

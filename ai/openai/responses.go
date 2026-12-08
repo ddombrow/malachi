@@ -51,8 +51,8 @@ func (p *Provider) buildResponsesPayload(req agent.Request) map[string]any {
 		"instructions": req.System,
 		"input":        toResponsesInput(req.Messages, p.cfg.SupportsImages),
 	}
-	if p.cfg.MaxTokens > 0 {
-		payload["max_output_tokens"] = p.cfg.MaxTokens
+	if limit := agent.OutputLimit(req.MaxTokens, p.cfg.MaxTokens); limit > 0 {
+		payload["max_output_tokens"] = limit
 	}
 	if level := req.ThinkingLevel; level != "" && level != "off" && level != "none" {
 		// summary:auto streams the reasoning summary, so thinking is visible

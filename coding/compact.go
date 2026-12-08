@@ -200,9 +200,17 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	s.mu.Unlock()
 
 	report("summarizing")
-	summary, usage, stop, err := s.summarizeOnce(ctx, runtime, model, body, instructions, previous != "", progress)
-	if err != nil {
-		return nil, err
+	var summary string
+	var usage agent.Usage
+	var stop agent.StopReason
+	for _, limit := range summaryOutputLimits {
+		summary, usage, stop, err = s.summarizeOnce(ctx, runtime, model, body, instructions, previous != "", limit, progress)
+		if err != nil {
+			return nil, err
+		}
+		if stop != agent.StopLength {
+			break
+		}
 	}
 
 	report("validating")
@@ -265,10 +273,16 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	return result, nil
 }
 
+// summaryOutputLimits are the reply caps tried in turn. The summary is written
+// by the summariser, not the user's configured reply limit, so it asks for its
+// own. A summary that still stops at the cap is retried once with more room;
+// a second cut-off is refused.
+var summaryOutputLimits = []int{16_384, 32_768}
+
 // summarizeOnce runs the summarisation request and returns the text and why
 // the model stopped writing it. progress, when non-nil, is called with the
 // running count of characters the model has produced so far.
-func (s *Session) summarizeOnce(ctx context.Context, provider agent.Provider, model, body, instructions string, folding bool, progress func(int)) (string, agent.Usage, agent.StopReason, error) {
+func (s *Session) summarizeOnce(ctx context.Context, provider agent.Provider, model, body, instructions string, folding bool, maxTokens int, progress func(int)) (string, agent.Usage, agent.StopReason, error) {
 	if instructions != "" {
 		body = "Pay particular attention to: " + instructions + "\n\n" + body
 	}
@@ -284,6 +298,7 @@ func (s *Session) summarizeOnce(ctx context.Context, provider agent.Provider, mo
 		SessionID:     s.sessionID,
 		Messages:      []agent.Message{agent.NewUserText(body)},
 		ThinkingLevel: "off", // a handover document is not a reasoning task
+		MaxTokens:     maxTokens,
 	}
 	var out strings.Builder
 	var usage agent.Usage
