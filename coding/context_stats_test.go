@@ -1,6 +1,7 @@
 package coding
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -368,6 +369,18 @@ func TestMessageSizesMatchUncachedEstimate(t *testing.T) {
 	}
 	if gotTool, _ := cached.estimate("", nil, long, 1); gotTool == 0 {
 		t.Fatal("tool result bytes were not counted")
+	}
+}
+
+// The cache holds sizes for the transcript it was given, and forgets the rest:
+// a session that is compacted or keeps estimating unsent prompts stays bounded.
+func TestMessageSizesStayBounded(t *testing.T) {
+	var cached messageSizes
+	for i := range 1000 {
+		cached.estimate("", nil, []agent.Message{agent.NewUserText(fmt.Sprint(i))}, 0.25)
+	}
+	if n := len(cached.sizes); n > 2*1+messageSizesSlack {
+		t.Fatalf("cache holds %d entries for a one-message transcript", n)
 	}
 }
 

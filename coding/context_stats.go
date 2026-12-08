@@ -388,6 +388,10 @@ type messageSizes struct {
 	sizes map[agent.Message]messageSize
 }
 
+// messageSizesSlack is how far the cache may run ahead of the transcript before
+// it is rebuilt: enough that small transcripts never rebuild.
+const messageSizesSlack = 64
+
 type messageSize struct {
 	bytes int
 	tool  bool
@@ -405,11 +409,15 @@ func (c *messageSizes) estimate(system string, tools []*agent.Tool, messages []a
 }
 
 // measure totals the JSON bytes of messages, and of the tool results among
-// them, marshalling only those not already measured.
+// them, marshalling only those not already measured. The cache is rebuilt
+// from the live messages only once it holds well more than they need, so a
+// normal turn allocates nothing.
 func (c *messageSizes) measure(messages []agent.Message) (total, tool int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	next := make(map[agent.Message]messageSize, len(messages))
+	if c.sizes == nil {
+		c.sizes = make(map[agent.Message]messageSize, len(messages))
+	}
 	for _, m := range messages {
 		sz, ok := c.sizes[m]
 		if !ok {
@@ -419,13 +427,21 @@ func (c *messageSizes) measure(messages []agent.Message) (total, tool int) {
 			}
 			_, isTool := m.(*agent.ToolResultMessage)
 			sz = messageSize{bytes: len(raw), tool: isTool}
+			c.sizes[m] = sz
 		}
-		next[m] = sz
 		total += sz.bytes
 		if sz.tool {
 			tool += sz.bytes
 		}
 	}
-	c.sizes = next
+	if len(c.sizes) > 2*len(messages)+messageSizesSlack {
+		live := make(map[agent.Message]messageSize, len(messages))
+		for _, m := range messages {
+			if sz, ok := c.sizes[m]; ok {
+				live[m] = sz
+			}
+		}
+		c.sizes = live
+	}
 	return total, tool
 }
