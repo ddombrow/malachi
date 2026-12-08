@@ -56,7 +56,7 @@ type QueueUpdateEvent struct {
 }
 
 // AgentSettledEvent marks the end of all work started by a prompt, including
-// any compaction before it and any prompt held for after it.
+// automatic compaction before sending it or after its response.
 type AgentSettledEvent struct{}
 
 type ThinkingLevelChangedEvent struct {

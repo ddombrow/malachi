@@ -86,8 +86,9 @@ func (s *Session) AutoCompactionEnabled() bool {
 
 // Submit sends text to the agent and returns without waiting for it.
 //
-//   - Idle: a run starts, compacting first if the conversation has outgrown
-//     the context window. AgentSettledEvent marks the end of all its work.
+//   - Idle: a run starts, compacting first if the current history plus prompt
+//     would cross the threshold, and again after the response if it did.
+//     AgentSettledEvent marks the end of all its work.
 //   - Running: behavior decides. BehaviorSteer or BehaviorFollowUp queues the
 //     text; an empty behavior returns ErrStreaming rather than guessing.
 //   - Compacting: the text is held and sent once the compaction finishes, or
@@ -165,8 +166,19 @@ func (s *Session) run(ctx context.Context, text string) {
 		s.emit(AgentSettledEvent{})
 	}()
 
+	if ctx.Err() != nil {
+		return
+	}
+	// Servers whose tools are offered directly get to start first, so the
+	// run sees their tools.
+	if s.mcp.await(ctx, false) > 0 {
+		s.syncMCPTools()
+	}
+	if ctx.Err() != nil {
+		return
+	}
 	if s.AutoCompactionEnabled() {
-		if estimated, threshold, needed := s.NeedsCompaction(); needed {
+		if estimated, threshold, needed := s.needsCompactionForPrompt(text); needed {
 			note := fmt.Sprintf(autoCompactNote, estimated, threshold)
 			_, aborted, _ := s.compactDuring(ctx, CompactionThreshold, note, text)
 			if aborted {
@@ -180,19 +192,12 @@ func (s *Session) run(ctx context.Context, text string) {
 	if ctx.Err() != nil {
 		return
 	}
-	// Servers whose tools are offered directly get to start first, so the
-	// run sees their tools.
-	if s.mcp.await(ctx, false) > 0 {
-		s.syncMCPTools()
-	}
-	if ctx.Err() != nil {
-		return
-	}
 	s.diag.NewRun()
 	if s.answer != nil {
 		s.setAnswer(nil) // each prompt asks for its own answer
 	}
 	_ = s.Harness.Prompt(ctx, agent.NewUserText(text))
+	compactedAtSettle := false
 	for reminders := 0; ; reminders++ {
 		// A steer or follow-up queued as the run was finishing would
 		// otherwise wait for the next prompt. Keep going while anything is
@@ -203,9 +208,26 @@ func (s *Session) run(ctx context.Context, text string) {
 			}
 			_ = s.Harness.Continue(ctx)
 		}
-		if reminders == AnswerReminders || !s.remindToAnswer(ctx) {
-			break
+		if reminders < AnswerReminders && s.remindToAnswer(ctx) {
+			continue
 		}
+		// Once the run has no queued work, compact an overgrown transcript
+		// before announcing it settled. Refresh the estimate first: the last
+		// provider measurement predates the assistant's final response.
+		if !compactedAtSettle && ctx.Err() == nil && s.AutoCompactionEnabled() {
+			s.estimateContext()
+			if estimated, threshold, needed := s.NeedsCompaction(); needed {
+				compactedAtSettle = true
+				note := fmt.Sprintf(autoCompactNote, estimated, threshold)
+				_, aborted, _ := s.compactDuring(ctx, CompactionThreshold, note, "")
+				if aborted {
+					return
+				}
+				// A steer or follow-up may have arrived during compaction.
+				continue
+			}
+		}
+		break
 	}
 }
 

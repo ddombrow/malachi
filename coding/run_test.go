@@ -3,6 +3,7 @@ package coding
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,6 +235,83 @@ func TestThresholdCompactionBeforePrompt(t *testing.T) {
 	}
 	if got := userTexts(msgs); got[len(got)-1] != "next step" {
 		t.Fatalf("prompt not sent after compacting: %v", got)
+	}
+}
+
+func TestThresholdCompactionAccountsForPendingPrompt(t *testing.T) {
+	p := fake.New(fake.Text(goodSummary), fake.Text("ok"))
+	s := newTestSession(t, 100_000, p)
+	threshold := s.AutoCompactionThreshold()
+
+	// Find a history just below the threshold. The pending user message will
+	// push the projected request over it, while the retained tail plus that
+	// message will fit comfortably after compaction.
+	var history []agent.Message
+	for turns := 20; turns < 2_000; turns += 10 {
+		candidate := longTranscript(turns)
+		current, _ := estimatePromptTokens(s.system, s.currentTools(), candidate, 0)
+		if int(current) >= threshold {
+			history = longTranscript(turns - 10)
+			break
+		}
+	}
+	if len(history) == 0 {
+		t.Fatal("could not construct a history near the compaction threshold")
+	}
+	seedHistory(t, s, history)
+	s.estimateContext()
+	before := s.ContextStats().EstimatedPrompt
+	prompt := strings.Repeat("x", 50_000)
+	projectedMessages := append(slices.Clone(history), agent.NewUserText(prompt))
+	projected, _ := estimatePromptTokens(s.system, s.currentTools(), projectedMessages, 0)
+	if before >= int64(threshold) || projected <= int64(threshold) {
+		t.Fatalf("fixture must cross threshold only with pending prompt: before=%d projected=%d threshold=%d",
+			before, projected, threshold)
+	}
+	if _, _, needed := s.NeedsCompaction(); needed {
+		t.Fatal("history alone should not need compaction")
+	}
+
+	ev := watch(t, s)
+	if err := s.Prompt(context.Background(), prompt); err != nil {
+		t.Fatal(err)
+	}
+	start := ev.next("compaction_start", func(v any) bool { _, ok := v.(CompactionStartEvent); return ok }).(CompactionStartEvent)
+	if start.Reason != CompactionThreshold {
+		t.Fatalf("reason = %s, want threshold", start.Reason)
+	}
+	if end := ev.compactionEnd(); end.ErrorMessage != "" || end.Result == nil {
+		t.Fatalf("pre-prompt compaction failed: %+v", end)
+	}
+	ev.settled()
+	if len(p.Requests) != 2 {
+		t.Fatalf("want summary then prompt requests, got %d", len(p.Requests))
+	}
+}
+
+func TestThresholdCompactionAfterRunSettles(t *testing.T) {
+	largeReply := func(_ context.Context, _ agent.Request, b *ai.Builder) {
+		b.Text(strings.Repeat("answer ", 50_000))
+		b.Done(agent.StopStop)
+	}
+	p := fake.New(largeReply, fake.Text(goodSummary))
+	s := newTestSession(t, 100_000, p)
+	seedHistory(t, s, longTranscript(20))
+	ev := watch(t, s)
+
+	if err := s.Prompt(context.Background(), "continue"); err != nil {
+		t.Fatal(err)
+	}
+	start := ev.next("compaction_start", func(v any) bool { _, ok := v.(CompactionStartEvent); return ok }).(CompactionStartEvent)
+	if start.Reason != CompactionThreshold {
+		t.Fatalf("reason = %s, want threshold", start.Reason)
+	}
+	if end := ev.compactionEnd(); end.ErrorMessage != "" || end.Result == nil {
+		t.Fatalf("post-run compaction failed: %+v", end)
+	}
+	ev.settled()
+	if len(p.Requests) != 2 {
+		t.Fatalf("want prompt then summary requests, got %d", len(p.Requests))
 	}
 }
 

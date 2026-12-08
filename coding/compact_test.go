@@ -718,6 +718,7 @@ func TestCompactionMakesTheLastMeasurementStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.SetAutoCompaction(false) // this test measures manual compaction independently
 	s.Harness.ReplaceMessages(longConversation(15))
 	if err := s.Prompt(context.Background(), "measure me"); err != nil {
 		t.Fatal(err)

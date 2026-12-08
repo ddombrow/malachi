@@ -42,9 +42,29 @@ func (s *Session) AutoCompactionThreshold() int {
 func (s *Session) NeedsCompaction() (estimated, threshold int, needed bool) {
 	threshold = s.AutoCompactionThreshold()
 	stats := s.ContextStats()
-	// The provider's own figure once there is one, the local estimate before
-	// that, which is what makes this work on a resumed session.
-	estimated = int(stats.EffectivePrompt())
+	// Keep the larger of the provider measurement and local estimate. The
+	// latter includes messages appended since the provider last measured.
+	estimated = int(max(stats.EffectivePrompt(), stats.EstimatedPrompt))
+	return s.needsCompactionAt(estimated, threshold)
+}
+
+// needsCompactionForPrompt checks the context as it will look with the next
+// user message included. The prompt is known here, so a large one can trigger
+// compaction before it is added to the transcript or sent to the provider.
+func (s *Session) needsCompactionForPrompt(text string) (estimated, threshold int, needed bool) {
+	threshold = s.AutoCompactionThreshold()
+	stats := s.ContextStats()
+	messages := append(s.Harness.Messages(), agent.NewUserText(text))
+
+	s.mu.Lock()
+	system := s.system
+	s.mu.Unlock()
+	projected, _ := estimatePromptTokens(system, s.currentTools(), messages, stats.Ratio)
+	estimated = int(max(stats.EffectivePrompt(), projected))
+	return s.needsCompactionAt(estimated, threshold)
+}
+
+func (s *Session) needsCompactionAt(estimated, threshold int) (int, int, bool) {
 	if estimated <= threshold {
 		return estimated, threshold, false
 	}
