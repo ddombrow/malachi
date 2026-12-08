@@ -367,7 +367,7 @@ func TestMessageSizesMatchUncachedEstimate(t *testing.T) {
 			t.Fatalf("cached estimate = %d/%d, want %d/%d for %d messages", got, gotTool, want, wantTool, len(msgs))
 		}
 	}
-	if gotTool, _ := cached.estimate("", nil, long, 1); gotTool == 0 {
+	if _, gotTool := cached.estimate("", nil, long, 1); gotTool == 0 {
 		t.Fatal("tool result bytes were not counted")
 	}
 }

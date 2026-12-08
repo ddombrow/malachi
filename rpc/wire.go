@@ -107,7 +107,7 @@ func trustOf(t coding.TrustState) trustWire {
 }
 
 // stateWire is get_state: tau's twelve keys plus projectTrust, sandbox,
-// codeMode, mcp and jobs.
+// codeMode, mcp, jobs, autoCompactReserve and autoCompactThreshold.
 type stateWire struct {
 	Model                 modelWire `json:"model"`
 	ThinkingLevel         string    `json:"thinkingLevel"`

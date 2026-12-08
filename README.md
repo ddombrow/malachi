@@ -156,7 +156,7 @@ which follows Pi's, so clients written for those should work here.
 | --- | --- |
 | `prompt` (`message`, `streamingBehavior?`), `steer`, `follow_up` | — |
 | `abort` | — |
-| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
+| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions |
 | `get_available_thinking_levels`, `set_thinking_level` (`level`) | `levels` |
@@ -189,9 +189,10 @@ does) and `agent_settled` (all work for a prompt is done).
 Differences from tau, checked by `rpc/golden_test.go`: `compact` and
 `get_available_models` are answered from a goroutine, so their responses can
 come after later ones (correlate by `id`; this keeps `abort` working during a
-long compaction). `set_trust` and `projectTrust` are malachi's, as are `set_network`, the
-roots, `mcp_restart` and the code mode commands: instruction
-files are withheld until a client decides, as in `-p`. Malformed or oversized
+long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
+`mcp_restart`, code mode, `set_auto_compact_reserve`, `autoCompactReserve` and
+`autoCompactThreshold` are Malachi extensions. Trust and instruction files
+are withheld until a client decides, as in `-p`. Malformed or oversized
 records (over 16 MiB) are answered with `"command":"parse"` and reading
 continues.
 

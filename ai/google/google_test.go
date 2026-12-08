@@ -289,13 +289,17 @@ func TestRequestOptions(t *testing.T) {
 	var got served
 	srv := server(t, 200, events(`{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}]}`), &got)
 	p := New(Config{BaseURL: srv.URL, MaxTokens: 500, MaxRetryDelay: time.Millisecond})
-	run(p, agent.Request{Model: "m", Messages: []agent.Message{agent.NewUserText("hi")}, Tools: []*agent.Tool{weather}, ToolChoice: agent.ToolChoiceNone})
+	run(p, agent.Request{Model: "m", Messages: []agent.Message{agent.NewUserText("hi")}, Tools: []*agent.Tool{weather}, ToolChoice: agent.ToolChoiceNone, MaxTokens: 900})
 	if mode := got.payload["toolConfig"].(map[string]any)["functionCallingConfig"].(map[string]any)["mode"]; mode != "NONE" {
 		t.Errorf("mode = %v", mode)
 	}
 	gen := got.payload["generationConfig"].(map[string]any)
-	if gen["maxOutputTokens"] != float64(500) || gen["thinkingConfig"] != nil {
+	if gen["maxOutputTokens"] != float64(900) || gen["thinkingConfig"] != nil {
 		t.Errorf("generationConfig = %v", gen)
+	}
+	fallback := p.buildPayload(agent.Request{Model: "m"})
+	if got := fallback["generationConfig"].(map[string]any)["maxOutputTokens"]; got != 500 {
+		t.Errorf("configured output limit fallback = %v, want 500", got)
 	}
 	for in, want := range map[string]string{"": "", "off": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high"} {
 		if got := thinkingLevel(in); got != want {

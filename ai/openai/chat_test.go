@@ -346,3 +346,23 @@ func TestToolChoiceNoneKeepsTools(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestMaxTokensOverridesConfiguredLimit(t *testing.T) {
+	p := New(Config{MaxTokens: 500})
+	for name, tc := range map[string]struct {
+		build func(agent.Request) map[string]any
+		key   string
+	}{
+		"chat":      {build: p.buildPayload, key: "max_completion_tokens"},
+		"responses": {build: p.buildResponsesPayload, key: "max_output_tokens"},
+	} {
+		payload := tc.build(agent.Request{Model: "m", MaxTokens: 1200})
+		if got := payload[tc.key]; got != 1200 {
+			t.Errorf("%s request override = %v, want 1200", name, got)
+		}
+		fallback := tc.build(agent.Request{Model: "m"})
+		if got := fallback[tc.key]; got != 500 {
+			t.Errorf("%s configured fallback = %v, want 500", name, got)
+		}
+	}
+}

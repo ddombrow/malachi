@@ -857,9 +857,14 @@ func TestSummarizeRetriesCutOffSummaryWithMoreRoom(t *testing.T) {
 	s := summarizeFixture(t,
 		func(_ context.Context, _ agent.Request, b *ai.Builder) {
 			b.Text(goodSummary[:40])
+			b.Message().Usage = agent.Usage{Input: 11, Output: 4, TotalTokens: 15}
 			b.Done(agent.StopLength)
 		},
-		fake.Text(goodSummary))
+		func(_ context.Context, _ agent.Request, b *ai.Builder) {
+			b.Text(goodSummary)
+			b.Message().Usage = agent.Usage{Input: 23, Output: 8, TotalTokens: 31}
+			b.Done(agent.StopStop)
+		})
 	var seen []agent.Request
 	s.runtime = recordingProvider{inner: s.runtime, seen: &seen}
 	res, err := s.Summarize(context.Background(), "", nil)
@@ -871,6 +876,9 @@ func TestSummarizeRetriesCutOffSummaryWithMoreRoom(t *testing.T) {
 	}
 	if len(seen) != 2 || seen[0].MaxTokens != summaryOutputLimits[0] || seen[1].MaxTokens != summaryOutputLimits[1] {
 		t.Fatalf("want two attempts with increasing budgets, got %+v", seen)
+	}
+	if want := (agent.Usage{Input: 34, Output: 12, TotalTokens: 46}); res.Usage != want {
+		t.Fatalf("usage = %+v, want both attempts %+v", res.Usage, want)
 	}
 }
 
