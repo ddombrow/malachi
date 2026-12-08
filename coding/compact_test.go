@@ -572,6 +572,50 @@ func TestSummaryRecordsFilesChanged(t *testing.T) {
 	}
 }
 
+// Files read and not changed since are recorded beside the changed files, and
+// a later compaction carries the list forward. A file read before it was
+// edited is recorded as changed only; a failed read is not recorded.
+func TestSummaryRecordsFilesRead(t *testing.T) {
+	s := summarizeFixture(t, fake.Text(goodSummary), fake.Text(goodSummary))
+	var seen []agent.Request
+	s.runtime = recordingProvider{inner: s.runtime, seen: &seen}
+	call := func(name, path string, failed bool) []agent.Message {
+		id := fmt.Sprintf("%s-%s-%t", name, path, failed)
+		a := agent.NewAssistantMessage("m")
+		a.Content = []agent.Content{&agent.ToolCall{ID: id, Name: name, Arguments: map[string]any{"path": path}}}
+		a.StopReason = agent.StopToolUse
+		return []agent.Message{a, &agent.ToolResultMessage{ToolCallID: id, ToolName: name, IsError: failed,
+			Content: []agent.Content{&agent.TextContent{Text: "ok"}}}}
+	}
+	var history []agent.Message
+	history = append(history, agent.NewUserText("start"))
+	history = append(history, call("read", "a.go", false)...)
+	history = append(history, call("read", "bad.go", true)...)
+	history = append(history, call("edit", "a.go", false)...)
+	history = append(history, call("read", filepath.Join(s.cwd, "b.go"), false)...)
+	s.Harness.ReplaceMessages(append(history, longConversation(20)...))
+
+	res, err := s.Summarize(context.Background(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := goodSummary + filesChangedHeading + "\n- a.go" + filesReadHeading + "\n- b.go"; res.Summary != want {
+		t.Fatalf("summary = %q, want %q", res.Summary, want)
+	}
+
+	s.Harness.ReplaceMessages(append(append(s.Harness.Messages(), call("read", "c.go", false)...), longConversation(20)...))
+	res, err = s.Summarize(context.Background(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(res.Summary, filesReadHeading+"\n- b.go\n- c.go") {
+		t.Fatalf("second summary should carry the read list forward: %q", res.Summary)
+	}
+	if body := agent.MessageText(seen[1].Messages[0]); strings.Contains(body, "Files read") {
+		t.Error("the record must not be handed back to the model to rewrite")
+	}
+}
+
 // The request Summarize actually sends carries the user's words.
 func TestSummarizeRequestIncludesUserMessages(t *testing.T) {
 	p := fake.New(fake.Text(goodSummary))
@@ -822,7 +866,7 @@ func TestSummarizeRetriesCutOffSummaryWithMoreRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Summary != goodSummary+renderFilesChanged(nil) {
+	if res.Summary != goodSummary {
 		t.Fatalf("summary = %q", res.Summary)
 	}
 	if len(seen) != 2 || seen[0].MaxTokens != summaryOutputLimits[0] || seen[1].MaxTokens != summaryOutputLimits[1] {

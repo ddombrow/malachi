@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -175,8 +176,11 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	}
 	// The files-changed record is exact and is carried forward by merging, not
 	// by handing it to the model to rewrite.
-	previous, previousFiles := splitFilesChanged(previous)
-	files := mergeFiles(previousFiles, filesChanged(prefix, s.cwd))
+	previous, previousChanged, previousRead := splitFileRecords(previous)
+	files := mergeFiles(previousChanged, toolFiles(prefix, s.cwd, "edit", "write"))
+	// Read and not changed since: a file that was edited afterwards is in the
+	// changed record, and is not repeated here.
+	reads := mergeFiles(withoutFiles(previousRead, files), withoutFiles(toolFiles(prefix, s.cwd, "read"), files))
 
 	stats := s.ctxSampler.get()
 	body := fmt.Sprintf(summarizationBody, previousSection(previous), transcriptJSON(prefix))
@@ -225,7 +229,7 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	if summary == "" {
 		return nil, errors.New("compact: the model returned an empty summary; nothing was changed")
 	}
-	summary += renderFilesChanged(files)
+	summary += renderFileRecord(filesChangedHeading, files) + renderFileRecord(filesReadHeading, reads)
 
 	// Last point at which cancelling leaves the session untouched: past
 	// here the entry is written and the transcript replaced.
@@ -472,14 +476,18 @@ func failureExcerpt(output string) string {
 	return truncateUTF8(strings.Join(lines, "\n"), maxFailureExcerptBytes)
 }
 
-// filesChangedHeading opens the record of changed files appended to a summary.
-// It is matched exactly when a later compaction carries the record forward.
-const filesChangedHeading = "\n\n## Files changed\n\nRecorded from tool calls, not written by the summariser.\n"
+// The records appended to a summary, after the handover: the files changed,
+// then the files read and not changed since. They are matched exactly when a
+// later compaction carries them forward.
+const (
+	filesChangedHeading = "\n\n## Files changed\n\nRecorded from tool calls, not written by the summariser.\n"
+	filesReadHeading    = "\n\n## Files read\n\nRecorded from tool calls, not written by the summariser.\n"
+)
 
-// filesChanged lists the files that successful edit and write calls changed,
-// relative to cwd where they are inside it, in the order they were last
-// changed.
-func filesChanged(messages []agent.Message, cwd string) []string {
+// toolFiles lists the files that successful calls to the named tools took a
+// path for, relative to cwd where they are inside it, in the order they were
+// last used.
+func toolFiles(messages []agent.Message, cwd string, names ...string) []string {
 	calls := map[string]*agent.ToolCall{}
 	var files []string
 	for _, m := range messages {
@@ -490,7 +498,7 @@ func filesChanged(messages []agent.Message, cwd string) []string {
 			}
 		case *agent.ToolResultMessage:
 			call := calls[m.ToolCallID]
-			if m.IsError || call == nil || (call.Name != "edit" && call.Name != "write") {
+			if m.IsError || call == nil || !slices.Contains(names, call.Name) {
 				continue
 			}
 			path, _ := call.Arguments["path"].(string)
@@ -501,6 +509,17 @@ func filesChanged(messages []agent.Message, cwd string) []string {
 		}
 	}
 	return files
+}
+
+// withoutFiles drops the files named in drop, keeping the order of the rest.
+func withoutFiles(files, drop []string) []string {
+	var out []string
+	for _, f := range files {
+		if !slices.Contains(drop, f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func relativeTo(cwd, path string) string {
@@ -536,32 +555,44 @@ func mergeFiles(older, newer []string) []string {
 	return out
 }
 
-func renderFilesChanged(files []string) string {
+// renderFileRecord writes one record under its heading, or nothing if it is
+// empty.
+func renderFileRecord(heading string, files []string) string {
 	if len(files) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(filesChangedHeading)
+	b.WriteString(heading)
 	for _, f := range files {
 		b.WriteString("\n- " + f)
 	}
 	return b.String()
 }
 
-// splitFilesChanged separates a summary written by Summarize into the model's
-// handover and the files-changed record appended to it.
-func splitFilesChanged(summary string) (string, []string) {
-	head, record, ok := strings.Cut(summary, filesChangedHeading)
-	if !ok {
-		return summary, nil
-	}
-	var files []string
-	for _, line := range strings.Split(record, "\n") {
-		if f, ok := strings.CutPrefix(line, "- "); ok && f != "" {
-			files = append(files, f)
+// splitFileRecords separates a summary written by Summarize into the model's
+// handover and the two records appended to it.
+func splitFileRecords(summary string) (head string, changed, read []string) {
+	cut := len(summary)
+	for _, h := range []string{filesChangedHeading, filesReadHeading} {
+		if i := strings.Index(summary, h); i >= 0 && i < cut {
+			cut = i
 		}
 	}
-	return head, files
+	head, record := summary[:cut], summary[cut:]
+	var into *[]string
+	for _, line := range strings.Split(record, "\n") {
+		switch line {
+		case "## Files changed":
+			into = &changed
+		case "## Files read":
+			into = &read
+		default:
+			if f, ok := strings.CutPrefix(line, "- "); ok && f != "" && into != nil {
+				*into = append(*into, f)
+			}
+		}
+	}
+	return head, changed, read
 }
 
 func previousSection(summary string) string {
@@ -651,7 +682,7 @@ func distinctiveIdentifiers(messages []agent.Message) []string {
 	}
 	if len(messages) > 0 {
 		if c, ok := messages[0].(*agent.CompactionSummaryMessage); ok {
-			previous, _ := splitFilesChanged(c.Summary)
+			previous, _, _ := splitFileRecords(c.Summary)
 			// Already judged worth carrying, so one mention is enough.
 			note(previous, 0, 2)
 		}
