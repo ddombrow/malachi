@@ -96,10 +96,14 @@ type Settings struct {
 	ExploreInScripts bool `json:"exploreInScripts,omitempty"`
 	// TrimToolOutput replaces old tool output in requests with a marker
 	// whenever it passes a ceiling. Off, it is trimmed only by /trim.
-	TrimToolOutput bool                      `json:"trimToolOutput,omitempty"`
-	Sandbox        SandboxSettings           `json:"sandbox,omitzero"`
-	ACP            ACPSettings               `json:"acp,omitzero"`
-	Providers      map[string]ProviderConfig `json:"providers,omitempty"`
+	TrimToolOutput bool `json:"trimToolOutput,omitempty"`
+	// AutoCompactReserveTokens is the headroom automatic compaction keeps
+	// below the context window, for the reply and what follows. 0 means the
+	// default: an eighth of the window, at least 16,000 tokens.
+	AutoCompactReserveTokens int                       `json:"autoCompactReserveTokens,omitempty"`
+	Sandbox                  SandboxSettings           `json:"sandbox,omitzero"`
+	ACP                      ACPSettings               `json:"acp,omitzero"`
+	Providers                map[string]ProviderConfig `json:"providers,omitempty"`
 }
 
 // ACPSettings configure the ACP agent mode (-mode acp).

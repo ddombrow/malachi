@@ -120,7 +120,10 @@ to cancel, and use `/help` for the full command list.
 `/compact` and `/trim` are different tools: `/compact` is a lossy,
 model-written summary of the conversation, `/trim` is the mechanical
 removal of old tool output, replaced by a line saying what each call was
-and how it ended. Compaction happens automatically near the context window.
+and how it ended. Compaction happens automatically near the context window:
+it starts once the conversation passes the window less a reserve for the
+reply, an eighth of the window and at least 16,000 tokens by default. Set
+`"autoCompactReserveTokens"` to change the reserve (capped at half the window).
 Trimming happens only when you ask: done on its own, it took output the
 model was still working from, and it went back for it. Set
 `"trimToolOutput": true` to trim old output whenever it passes 64 kB (less

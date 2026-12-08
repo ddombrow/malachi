@@ -27,10 +27,14 @@ Write the handover so the work can continue without the earlier turns. Keep what
 
 // AutoCompactionThreshold is the estimated prompt size at which the session
 // should compact before sending. It is the configured window less a reserve
-// for the reply.
+// for the reply. A configured reserve is capped at half the window, so a
+// mistaken setting cannot make every prompt compact.
 func (s *Session) AutoCompactionThreshold() int {
 	window := s.ContextWindow()
 	reserve := max(window/autoCompactReserveDivisor, autoCompactMinReserve)
+	if configured := s.settings.AutoCompactReserveTokens; configured > 0 {
+		reserve = min(configured, window/2)
+	}
 	return max(1, window-reserve)
 }
 

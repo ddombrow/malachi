@@ -175,6 +175,25 @@ func TestAutoCompactionThresholdHoldsBackAReserve(t *testing.T) {
 	}
 }
 
+func TestAutoCompactionReserveIsConfigurable(t *testing.T) {
+	settings := testSettings(350_000)
+	settings.AutoCompactReserveTokens = 50_000
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Model: "test/m", Provider: &overflowProvider{}, NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.AutoCompactionThreshold(), 300_000; got != want {
+		t.Errorf("threshold = %d, want %d", got, want)
+	}
+
+	// A reserve larger than half the window is capped there, not allowed to
+	// put the threshold at zero.
+	settings.AutoCompactReserveTokens = 900_000
+	if got, want := s.AutoCompactionThreshold(), 175_000; got != want {
+		t.Errorf("capped threshold = %d, want %d", got, want)
+	}
+}
+
 func TestNeedsCompactionFalseForShortConversation(t *testing.T) {
 	s := newTestSession(t, 100_000, &overflowProvider{})
 	s.Harness.ReplaceMessages(longTranscript(3))
