@@ -107,7 +107,7 @@ func (s *Session) needsCompactionForPrompt(text string) (estimated, threshold in
 	s.mu.Lock()
 	system := s.system
 	s.mu.Unlock()
-	projected, _ := estimatePromptTokens(system, s.currentTools(), messages, stats.Ratio)
+	projected, _ := s.sizes.estimate(system, s.currentTools(), messages, stats.Ratio)
 	estimated = int(max(stats.EffectivePrompt(), projected))
 	return s.needsCompactionAt(estimated, threshold)
 }

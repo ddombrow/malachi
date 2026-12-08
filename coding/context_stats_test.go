@@ -352,3 +352,37 @@ func TestEstimateCountsToolDefinitions(t *testing.T) {
 		t.Fatalf("tools added %d tokens to the estimate, want about %d", got, want)
 	}
 }
+
+// The cached estimate is the uncached one, as the transcript grows, is
+// replaced by a compaction, and carries tool results.
+func TestMessageSizesMatchUncachedEstimate(t *testing.T) {
+	result := &agent.ToolResultMessage{ToolCallID: "c", ToolName: "read", Content: []agent.Content{&agent.TextContent{Text: strings.Repeat("x", 4000)}}}
+	long := append(longTranscript(20), result)
+	var cached messageSizes
+	for _, msgs := range [][]agent.Message{long[:10], long, append(long, agent.NewUserText("next")), long[30:]} {
+		want, wantTool := estimatePromptTokens("system", nil, msgs, 0.25)
+		got, gotTool := cached.estimate("system", nil, msgs, 0.25)
+		if got != want || gotTool != wantTool {
+			t.Fatalf("cached estimate = %d/%d, want %d/%d for %d messages", got, gotTool, want, wantTool, len(msgs))
+		}
+	}
+	if gotTool, _ := cached.estimate("", nil, long, 1); gotTool == 0 {
+		t.Fatal("tool result bytes were not counted")
+	}
+}
+
+func BenchmarkEstimateContext(b *testing.B) {
+	msgs := longTranscript(500)
+	var cached messageSizes
+	cached.estimate("system", nil, msgs, 0.25)
+	b.Run("uncached", func(b *testing.B) {
+		for range b.N {
+			estimatePromptTokens("system", nil, msgs, 0.25)
+		}
+	})
+	b.Run("cached", func(b *testing.B) {
+		for range b.N {
+			cached.estimate("system", nil, msgs, 0.25)
+		}
+	})
+}

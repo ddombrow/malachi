@@ -373,23 +373,59 @@ func toolDefinitionBytes(tools []*agent.Tool) int {
 // would systematically undercount, because escaped quotes and tool-result
 // framing are most of what makes a large tool result large.
 func estimatePromptTokens(system string, tools []*agent.Tool, messages []agent.Message, ratio float64) (prompt int64, toolBytes int64) {
-	var total, tool int
-	count := func(raw []byte) { total += len(raw) }
-	count([]byte(system))
-	total += toolDefinitionBytes(tools)
-	for _, m := range messages {
-		raw, err := json.Marshal(m)
-		if err != nil {
-			continue
-		}
-		total += len(raw)
-		if _, isTool := m.(*agent.ToolResultMessage); isTool {
-			tool += len(raw)
-		}
-	}
+	var sizes messageSizes
+	return sizes.estimate(system, tools, messages, ratio)
+}
+
+// messageSizes remembers how many bytes each message takes as JSON. Messages
+// are immutable once they are in the transcript, so a size measured once stays
+// right; a session estimates its context every turn, and without this it
+// marshals the whole transcript each time for the sake of the few messages
+// added since. The cache follows the transcript: a message no longer passed in
+// (a compaction replaced it) is forgotten.
+type messageSizes struct {
+	mu    sync.Mutex
+	sizes map[agent.Message]messageSize
+}
+
+type messageSize struct {
+	bytes int
+	tool  bool
+}
+
+// estimate is estimatePromptTokens with the message sizes cached.
+func (c *messageSizes) estimate(system string, tools []*agent.Tool, messages []agent.Message, ratio float64) (prompt int64, toolBytes int64) {
+	total, tool := c.measure(messages)
+	total += len(system) + toolDefinitionBytes(tools)
 	perToken := ratio
 	if perToken <= 0 {
 		perToken = 1 / fallbackCharsPerToken
 	}
 	return int64(float64(total) * perToken), int64(float64(tool) * perToken)
+}
+
+// measure totals the JSON bytes of messages, and of the tool results among
+// them, marshalling only those not already measured.
+func (c *messageSizes) measure(messages []agent.Message) (total, tool int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	next := make(map[agent.Message]messageSize, len(messages))
+	for _, m := range messages {
+		sz, ok := c.sizes[m]
+		if !ok {
+			raw, err := json.Marshal(m)
+			if err != nil {
+				continue
+			}
+			_, isTool := m.(*agent.ToolResultMessage)
+			sz = messageSize{bytes: len(raw), tool: isTool}
+		}
+		next[m] = sz
+		total += sz.bytes
+		if sz.tool {
+			tool += sz.bytes
+		}
+	}
+	c.sizes = next
+	return total, tool
 }

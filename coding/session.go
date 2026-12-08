@@ -165,6 +165,8 @@ type Session struct {
 	// window, from the settings or SetAutoCompactReserve. 0 is the default.
 	autoCompactReserve int
 	lastQueue          string
+	// sizes caches message sizes for the context estimate; see messageSizes.
+	sizes messageSizes
 	// life is cancelled by Close: work the session starts on its own, such
 	// as a prompt held through a compaction, ends with the session.
 	life       context.Context
@@ -768,7 +770,7 @@ func (s *Session) observeContext(e agent.Event) {
 // estimateContext sizes the conversation without asking the provider. The
 // measurement replaces it as soon as there is one.
 func (s *Session) estimateContext() {
-	prompt, toolBytes := estimatePromptTokens(s.system, s.currentTools(), s.Harness.Messages(), s.ctxSampler.get().Ratio)
+	prompt, toolBytes := s.sizes.estimate(s.system, s.currentTools(), s.Harness.Messages(), s.ctxSampler.get().Ratio)
 	s.ctxSampler.estimate(prompt, toolBytes)
 	s.diag.LogContextEstimate(prompt, toolBytes)
 }
