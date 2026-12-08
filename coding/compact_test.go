@@ -485,16 +485,42 @@ func TestSummarizerSeesUserAssistantAndToolActivity(t *testing.T) {
 	for _, want := range []string{
 		`"role": "user", "text": "please fix trailing commas"`, "missing lookahead", `"text": "done"`,
 		`"role": "tool", "text": "edit internal/scan.go (1 change) → first changed line 41"`,
-		`"role": "tool", "text": "$ go test ./internal/... → exit 1: \"FAIL scan_test.go:12\""`,
+		`"role": "tool", "text": "$ go test ./internal/... → exit 1: \"FAIL scan_test.go:12\"\nFAIL scan_test.go:12\nMORE-OUTPUT"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("summariser input is missing %q:\n%s", want, body)
 		}
 	}
-	for _, leak := range []string{"TOOL-OUTPUT", "MORE-OUTPUT", "PREVIOUS-SUMMARY"} {
+	for _, leak := range []string{"TOOL-OUTPUT", "PREVIOUS-SUMMARY"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("summariser input should not contain %q", leak)
 		}
+	}
+}
+
+// A failure's output is kept at both ends, bounded in size. The middle of a
+// long log is dropped, and a success's output is never shown.
+func TestFailureExcerptKeepsEndsAndIsBounded(t *testing.T) {
+	var lines []string
+	for i := range 500 {
+		lines = append(lines, fmt.Sprintf("log line %d", i))
+	}
+	lines[0] = "error: cannot find package foo"
+	lines[len(lines)-1] = "FAIL build"
+	excerpt := failureExcerpt(strings.Join(lines, "\n"))
+	if !strings.Contains(excerpt, "error: cannot find package foo") || !strings.Contains(excerpt, "FAIL build") {
+		t.Fatalf("the cause at either end was dropped:\n%s", excerpt)
+	}
+	if strings.Contains(excerpt, "log line 250") {
+		t.Fatalf("the middle of the output was kept:\n%s", excerpt)
+	}
+	if len(excerpt) > maxFailureExcerptBytes+len("…") {
+		t.Fatalf("excerpt is %d bytes, want at most %d", len(excerpt), maxFailureExcerptBytes)
+	}
+
+	success := &agent.ToolResultMessage{ToolName: "bash", Content: []agent.Content{&agent.TextContent{Text: "SUCCESS-OUTPUT"}}}
+	if got := toolActivity(success, nil); strings.Contains(got, "SUCCESS-OUTPUT") {
+		t.Fatalf("a success's output reached the summariser: %q", got)
 	}
 }
 

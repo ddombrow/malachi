@@ -59,6 +59,10 @@ const (
 	// heredoc or a long pipeline is cut; the line is for orientation, not
 	// replay.
 	maxToolActivityBytes = 240
+	// maxFailureExcerptLines and maxFailureExcerptBytes bound the output a
+	// failed call contributes to the summariser's input.
+	maxFailureExcerptLines = 6
+	maxFailureExcerptBytes = 800
 	// maxFilesChanged bounds the files-changed record carried in a summary.
 	// The most recently changed are kept, since they are the likeliest to
 	// matter to the work in progress.
@@ -427,7 +431,9 @@ func quoteJSON(s string) string {
 }
 
 // toolActivity is one tool call as the summariser sees it: the call in its
-// short form, and how it ended.
+// short form, how it ended, and for a failure a bounded excerpt of its output.
+// A failure's output is what the next agent needs to act on, so it is kept;
+// a success's output is bulk and is left out.
 func toolActivity(result *agent.ToolResultMessage, call *agent.ToolCall) string {
 	line := result.ToolName
 	if call != nil {
@@ -438,7 +444,32 @@ func toolActivity(result *agent.ToolResultMessage, call *agent.ToolCall) string 
 	} else if result.IsError {
 		line += " → error"
 	}
-	return truncateUTF8(line, maxToolActivityBytes)
+	line = truncateUTF8(line, maxToolActivityBytes)
+	if result.IsError {
+		if excerpt := failureExcerpt(result.Text()); excerpt != "" {
+			line += "\n" + excerpt
+		}
+	}
+	return line
+}
+
+// failureExcerpt is the start and end of a failed call's output, bounded in
+// lines and bytes. A failure usually names its cause in its first lines (the
+// error) or its last (the summary a test or build ends with), so both ends are
+// kept and the middle is marked as dropped.
+func failureExcerpt(output string) string {
+	var lines []string
+	for _, l := range strings.Split(output, "\n") {
+		if l = strings.TrimRight(l, " \t\r"); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > maxFailureExcerptLines {
+		head, tail := maxFailureExcerptLines/2+maxFailureExcerptLines%2, maxFailureExcerptLines/2
+		kept := append(append([]string(nil), lines[:head]...), "…")
+		lines = append(kept, lines[len(lines)-tail:]...)
+	}
+	return truncateUTF8(strings.Join(lines, "\n"), maxFailureExcerptBytes)
 }
 
 // filesChangedHeading opens the record of changed files appended to a summary.
