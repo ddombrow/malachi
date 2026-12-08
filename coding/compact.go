@@ -206,14 +206,12 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	}
 
 	report("validating")
+	if stop == agent.StopLength {
+		return nil, errors.New("compact: the summary hit the output token limit and is incomplete; nothing was changed")
+	}
 	warnings := validateSummary(summary, prefix)
 	if summary == "" {
 		return nil, errors.New("compact: the model returned an empty summary; nothing was changed")
-	}
-	if stop == agent.StopLength {
-		// The headings are written in order, so what a cut-off summary lacks
-		// is its end: the next steps and the exact names.
-		warnings = append(warnings, "the summary hit the output token limit and is cut off; its last sections may be missing")
 	}
 	summary += renderFilesChanged(files)
 

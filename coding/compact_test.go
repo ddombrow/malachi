@@ -780,20 +780,19 @@ func TestSummaryIsNotFaultedForToolOutputItNeverSaw(t *testing.T) {
 	}
 }
 
-// A summary cut off by the output limit loses its last sections, which are
-// the next steps and the exact names; that is said rather than left to be
-// discovered when the work resumes.
-func TestSummarizeWarnsWhenTheSummaryIsCutOff(t *testing.T) {
+// A summary cut off by the output limit is refused, leaving the transcript
+// untouched rather than replacing it with an incomplete handover.
+func TestSummarizeRejectsCutOffSummary(t *testing.T) {
 	s := summarizeFixture(t, func(_ context.Context, _ agent.Request, b *ai.Builder) {
 		b.Text(goodSummary)
 		b.Done(agent.StopLength)
 	})
-	res, err := s.Summarize(context.Background(), "", nil)
-	if err != nil {
-		t.Fatal(err)
+	before := s.Harness.Messages()
+	if _, err := s.Summarize(context.Background(), "", nil); err == nil || !strings.Contains(err.Error(), "output token limit") {
+		t.Fatalf("want an output-token-limit error, got %v", err)
 	}
-	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "cut off") {
-		t.Fatalf("warnings = %v, want the output limit named", res.Warnings)
+	if after := s.Harness.Messages(); !slices.Equal(after, before) {
+		t.Fatal("a cut-off summary changed the transcript")
 	}
 }
 
