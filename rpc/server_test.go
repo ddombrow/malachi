@@ -561,6 +561,31 @@ func TestSetNetwork(t *testing.T) {
 	c.close()
 }
 
+// set_auto_compact_reserve sets the reserve for this session and answers with
+// the reserve and threshold in force; a bad value is refused without a change.
+func TestSetAutoCompactReserve(t *testing.T) {
+	s := openSession(t, fake.New())
+	c := serve(t, s)
+	c.send(`{"id":"r","type":"set_auto_compact_reserve","tokens":50000}`)
+	r := c.response("r")
+	data, _ := r["data"].(map[string]any)
+	if r["success"] != true || s.AutoCompactReserve() != 50_000 || data["autoCompactReserve"] != float64(50_000) {
+		t.Fatalf("set_auto_compact_reserve: %v", r)
+	}
+	if want := s.ContextWindow() - s.AutoCompactionThreshold(); data["autoCompactThreshold"] != float64(s.AutoCompactionThreshold()) || want != 50_000 {
+		t.Fatalf("threshold in the answer does not match the reserve: %v", data)
+	}
+	c.send(`{"id":"bad","type":"set_auto_compact_reserve","tokens":-1}`)
+	if r := c.response("bad"); r["success"] != false || s.AutoCompactReserve() != 50_000 {
+		t.Fatalf("negative reserve accepted: %v", r)
+	}
+	c.send(`{"id":"d","type":"set_auto_compact_reserve","restoreDefault":true}`)
+	if r := c.response("d"); r["success"] != true || s.AutoCompactReserve() != 0 {
+		t.Fatalf("restoreDefault: %v", r)
+	}
+	c.close()
+}
+
 // add_readable_root lets tools read a directory in the user's home, a malachi
 // extension like add_writable_root.
 func TestAddReadableRoot(t *testing.T) {

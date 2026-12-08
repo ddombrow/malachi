@@ -543,7 +543,7 @@ func TestAllowCommandsWidenTheSandboxWithoutTheModel(t *testing.T) {
 	c.initialize()
 	id, _ := c.newSession(t.TempDir())
 	ad := c.until("available_commands_update", func(u map[string]any) bool { return u["sessionUpdate"] == "available_commands_update" })
-	if s := mustJSON(ad["availableCommands"]); !strings.Contains(s, `"sandbox"`) || !strings.Contains(s, `"allow-read"`) || !strings.Contains(s, `"allow-write"`) {
+	if s := mustJSON(ad["availableCommands"]); !strings.Contains(s, `"sandbox"`) || !strings.Contains(s, `"allow-read"`) || !strings.Contains(s, `"allow-write"`) || !strings.Contains(s, `"autocompact"`) {
 		t.Fatalf("commands: %s", s)
 	}
 	as, _ := c.sv.session(id)
@@ -752,5 +752,30 @@ func TestCodeModeIsAConfigOptionAndACommand(t *testing.T) {
 	}
 	if _, us = c.prompt(id, "/codemode"); !strings.Contains(text(us, "agent_message_chunk"), "Code mode is off") {
 		t.Fatalf("/codemode: %q", text(us, "agent_message_chunk"))
+	}
+}
+
+// /autocompact shows the reserve in force, sets it for the session, and
+// restores the setting with default.
+func TestAutoCompactCommand(t *testing.T) {
+	c := start(t, t.TempDir(), testSettings(), fake.New())
+	c.initialize()
+	id, _ := c.newSession(t.TempDir())
+	as, _ := c.sv.session(id)
+
+	if _, us := c.prompt(id, "/autocompact 50000"); !strings.Contains(text(us, "agent_message_chunk"), "keeps 50.0k of the") {
+		t.Fatalf("/autocompact 50000: %q", text(us, "agent_message_chunk"))
+	}
+	if as.s.AutoCompactReserve() != 50_000 {
+		t.Fatalf("reserve = %d, want 50000", as.s.AutoCompactReserve())
+	}
+	if _, us := c.prompt(id, "/autocompact -1"); !strings.Contains(text(us, "agent_message_chunk"), "Usage: /autocompact") {
+		t.Fatalf("/autocompact -1: %q", text(us, "agent_message_chunk"))
+	}
+	if _, us := c.prompt(id, "/autocompact default"); !strings.Contains(text(us, "agent_message_chunk"), "auto-compact") {
+		t.Fatalf("/autocompact default: %q", text(us, "agent_message_chunk"))
+	}
+	if as.s.AutoCompactReserve() != 0 {
+		t.Fatalf("default did not restore the setting: %d", as.s.AutoCompactReserve())
 	}
 }

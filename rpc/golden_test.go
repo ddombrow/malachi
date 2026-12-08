@@ -28,7 +28,7 @@ import (
 
 // extraKeys are keys malachi adds to a response's data, by command.
 var extraKeys = map[string][]string{
-	"get_state": {"projectTrust", "sandbox", "codeMode", "mcp", "jobs"},
+	"get_state": {"projectTrust", "sandbox", "codeMode", "mcp", "jobs", "autoCompactReserve", "autoCompactThreshold"},
 	"compact":   {"replaced", "kept", "usage", "warnings"},
 }
 

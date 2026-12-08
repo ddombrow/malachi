@@ -109,23 +109,24 @@ func trustOf(t coding.TrustState) trustWire {
 // stateWire is get_state: tau's twelve keys plus projectTrust, sandbox,
 // codeMode, mcp and jobs.
 type stateWire struct {
-	Model                 modelWire    `json:"model"`
-	ThinkingLevel         string       `json:"thinkingLevel"`
-	IsStreaming           bool         `json:"isStreaming"`
-	IsCompacting          bool         `json:"isCompacting"`
-	SteeringMode          string       `json:"steeringMode"`
-	FollowUpMode          string       `json:"followUpMode"`
-	SessionFile           *string      `json:"sessionFile"`
-	SessionID             string       `json:"sessionId"`
-	SessionName           *string      `json:"sessionName"`
-	AutoCompactionEnabled bool         `json:"autoCompactionEnabled"`
-	MessageCount          int          `json:"messageCount"`
-	PendingMessageCount   int          `json:"pendingMessageCount"`
-	ProjectTrust          trustWire    `json:"projectTrust"`
-	Sandbox               sandboxWire  `json:"sandbox"`
-	CodeMode              codeModeWire `json:"codeMode"`
-	MCP                   mcpWire      `json:"mcp"`
-	Jobs                  []jobWire    `json:"jobs"`
+	Model                 modelWire `json:"model"`
+	ThinkingLevel         string    `json:"thinkingLevel"`
+	IsStreaming           bool      `json:"isStreaming"`
+	IsCompacting          bool      `json:"isCompacting"`
+	SteeringMode          string    `json:"steeringMode"`
+	FollowUpMode          string    `json:"followUpMode"`
+	SessionFile           *string   `json:"sessionFile"`
+	SessionID             string    `json:"sessionId"`
+	SessionName           *string   `json:"sessionName"`
+	AutoCompactionEnabled bool      `json:"autoCompactionEnabled"`
+	autoCompactWire
+	MessageCount        int          `json:"messageCount"`
+	PendingMessageCount int          `json:"pendingMessageCount"`
+	ProjectTrust        trustWire    `json:"projectTrust"`
+	Sandbox             sandboxWire  `json:"sandbox"`
+	CodeMode            codeModeWire `json:"codeMode"`
+	MCP                 mcpWire      `json:"mcp"`
+	Jobs                []jobWire    `json:"jobs"`
 }
 
 // jobWire is a malachi extension to get_state and the jobs_changed event:
@@ -287,6 +288,7 @@ func stateOf(s *coding.Session) stateWire {
 		SessionFile:           file,
 		SessionID:             s.Harness.Config().SessionID,
 		AutoCompactionEnabled: s.AutoCompactionEnabled(),
+		autoCompactWire:       autoCompactOf(s),
 		MessageCount:          len(s.Harness.Messages()),
 		PendingMessageCount:   pending,
 		ProjectTrust:          trustOf(s.TrustState()),
@@ -295,6 +297,18 @@ func stateOf(s *coding.Session) stateWire {
 		MCP:                   mcpOf(s.MCPState()),
 		Jobs:                  jobsOf(s.Jobs()),
 	}
+}
+
+// autoCompactWire is the room automatic compaction keeps for the reply, and
+// the estimated prompt size it compacts above, both as in force.
+type autoCompactWire struct {
+	Reserve   int `json:"autoCompactReserve"`
+	Threshold int `json:"autoCompactThreshold"`
+}
+
+func autoCompactOf(s *coding.Session) autoCompactWire {
+	threshold := s.AutoCompactionThreshold()
+	return autoCompactWire{Reserve: s.ContextWindow() - threshold, Threshold: threshold}
 }
 
 type tokensWire struct {

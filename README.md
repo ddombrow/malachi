@@ -165,6 +165,7 @@ which follows Pi's, so clients written for those should work here.
 | `get_available_code_modes`, `set_code_mode` (`mode`: `off`/`on`/`explore`) | `modes`; the new `codeMode`, as `get_state` reports it |
 | `mcp_restart` (`name`) | the servers' state, once it has started or failed |
 | `compact` (`customInstructions?`), `set_auto_compaction` (`enabled`) | the summary, `firstKeptEntryId`, token estimates before and after |
+| `set_auto_compact_reserve` (`tokens`, or `restoreDefault: true`) | `autoCompactReserve` and `autoCompactThreshold` in force, for this session |
 | `new_session`, `switch_session` (`sessionPath` or `sessionId`) | `cancelled` |
 | `get_session_stats` | message and token counts, cost, context usage |
 | `set_trust` (`decision`: `trusted`/`untrusted`, `remember?`, `scope?: "parent"`) | the new `projectTrust` |
@@ -236,8 +237,10 @@ saved and resumed like any other.
   session (the same report as in the TUI). `/allow-read <dir>` and
   `/allow-write <dir>` widen the sandbox for that session, with the same limits as in the TUI (not
   your whole home, nothing hidden). `/codemode [off|on|explore]` shows or
-  sets the code mode, which the Code mode option also picks. malachi handles
-  them itself; they never reach the model.
+  sets the code mode, which the Code mode option also picks. `/autocompact
+  [tokens|default]` shows or sets the room automatic compaction keeps for the
+  reply, for that session. malachi handles them itself; they never reach the
+  model.
 - **Other folders in the window.** Folders an editor opens beside the
   project (ACP's `additionalDirectories`) become readable for that session,
   as `/allow-read` would make them; writing there still takes `/allow-write`

@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -99,6 +100,27 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 		}
 		s.SetAutoCompaction(enabled)
 		sv.ok(id, typ, nil)
+	case "set_auto_compact_reserve":
+		// A malachi extension, like set_network: the room automatic compaction
+		// keeps for the reply, for this session. restoreDefault takes the
+		// settings' value back instead of tokens. Answers with what is in force.
+		if restore, _ := cmd["restoreDefault"].(bool); restore {
+			s.ResetAutoCompactReserve()
+		} else {
+			// The decoder keeps numbers as json.Number; a missing or
+			// fractional value fails Int64 and is refused the same way.
+			n, _ := cmd["tokens"].(json.Number)
+			tokens, err := n.Int64()
+			if err != nil || tokens < 0 {
+				sv.fail(id, typ, "tokens must be a non-negative whole number, or restoreDefault must be true")
+				return
+			}
+			if err := s.SetAutoCompactReserve(int(tokens)); err != nil {
+				sv.fail(id, typ, err.Error())
+				return
+			}
+		}
+		sv.ok(id, typ, autoCompactOf(s))
 	case "new_session":
 		sv.reopen(s, id, typ, "")
 	case "switch_session":

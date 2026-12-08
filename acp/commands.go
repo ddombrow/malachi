@@ -2,7 +2,10 @@ package acp
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+
+	"github.com/ddombrow/malachi/coding"
 )
 
 // commands are the slash commands malachi handles itself, never sending
@@ -14,6 +17,7 @@ var commands = []command{
 	{Name: "allow-read", Description: "Allow reading a directory in your home for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "codemode", Description: "Show or set the code mode: off, on, or explore (read, grep and glob only through scripts)", Input: &commandInput{Hint: "off, on or explore"}},
+	{Name: "autocompact", Description: "Show or set, for this session, the room automatic compaction keeps for the reply", Input: &commandInput{Hint: "tokens or default"}},
 }
 
 // advertise tells the client which commands the session has.
@@ -79,6 +83,25 @@ func (as *acpSession) command(name, arg string) {
 			break
 		}
 		msg = "Code mode is now " + as.s.CodeMode().Mode + ", from the next prompt."
+	case "autocompact":
+		switch strings.ToLower(arg) {
+		case "":
+		case "default":
+			as.s.ResetAutoCompactReserve()
+		default:
+			n, err := strconv.Atoi(arg)
+			if err != nil || n < 0 {
+				msg = "Usage: /autocompact [tokens|default]"
+				break
+			}
+			if err := as.s.SetAutoCompactReserve(n); err != nil {
+				msg = "Not changed: " + err.Error()
+				break
+			}
+		}
+		if msg == "" {
+			msg = coding.AutoCompactionLine(as.s) + " (this session; /autocompact default restores the setting)"
+		}
 	}
 	as.s.Flush() // the change's config_option_update comes first
 	as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock(msg)})
