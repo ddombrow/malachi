@@ -60,6 +60,28 @@ func (s *Session) SetAutoCompactReserve(tokens int) error {
 	return nil
 }
 
+// ResetAutoCompactReserve restores the reserve the settings give, for this
+// session.
+func (s *Session) ResetAutoCompactReserve() {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	s.autoCompactReserve = s.settings.AutoCompactReserveTokens
+}
+
+// AutoCompactionLine says how automatic compaction stands against the window:
+// the room it keeps free for the reply and the size it compacts above. Both
+// are the figures in force, after any cap, not a restatement of a setting.
+func AutoCompactionLine(s *Session) string {
+	window := s.ContextWindow()
+	threshold := s.AutoCompactionThreshold()
+	state := "auto-compact"
+	if !s.AutoCompactionEnabled() {
+		state = "auto-compact is off"
+	}
+	return fmt.Sprintf("%s: keeps %s of the %s window free, compacting above %s",
+		state, tokenCount(int64(window-threshold)), tokenCount(int64(window)), tokenCount(int64(threshold)))
+}
+
 // NeedsCompaction reports whether the conversation has grown past the point
 // where sending it risks the context window, along with the estimate and the
 // threshold it was compared against. It is false when there is not enough

@@ -420,9 +420,7 @@ func (m *model) autoCompactCommand(arg string) tea.Cmd {
 	switch strings.ToLower(arg) {
 	case "":
 	case "default":
-		if err := m.s.SetAutoCompactReserve(m.s.Settings().AutoCompactReserveTokens); err != nil {
-			return m.printErr(err)
-		}
+		m.s.ResetAutoCompactReserve()
 	default:
 		n, err := strconv.Atoi(arg)
 		if err != nil || n < 0 {
@@ -432,14 +430,7 @@ func (m *model) autoCompactCommand(arg string) tea.Cmd {
 			return m.printErr(err)
 		}
 	}
-	window := m.s.ContextWindow()
-	threshold := m.s.AutoCompactionThreshold()
-	state := "auto-compact"
-	if !m.s.AutoCompactionEnabled() {
-		state = "auto-compact is off"
-	}
-	return m.printDim(fmt.Sprintf("%s: keeps %s of the %s window free, compacting above %s (this session; /autocompact default restores the setting)",
-		state, tokens(int64(window-threshold)), tokens(int64(window)), tokens(int64(threshold))))
+	return m.printDim(coding.AutoCompactionLine(m.s) + " (this session; /autocompact default restores the setting)")
 }
 
 // thinkingCommand sets the reasoning level, or with no argument opens a
