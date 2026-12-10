@@ -22,14 +22,14 @@ const (
 // autoCompactNote is the instruction given to the model when the session
 // compacts itself rather than being asked. It states why, so the handover is
 // written for the situation it has to survive.
-const autoCompactNote = `This compaction was started automatically: the conversation reached roughly %d tokens against a configured limit of %d, and the rest of the window is reserved for the reply and for what follows.
+const autoCompactNote = `This compaction was started automatically: the conversation reached roughly %d tokens against a configured limit of %d, and the remaining window is being kept for the next prompt, its reply, and following turns.
 
 Write the handover so the work can continue without the earlier turns. Keep what is still needed to act: what is being built, decisions already made and why, constraints and conventions in force, files and symbols that matter, and anything left unfinished or explicitly rejected. Prefer recording a concrete path, name, or decision over recounting the conversation.`
 
 // AutoCompactionThreshold is the estimated prompt size at which the session
-// should compact before sending. It is the configured window less a reserve
-// for the reply. A configured reserve is capped at half the window, so a
-// mistaken setting cannot make every prompt compact.
+// should compact after a turn. It is the configured window less a reserve for
+// the reply and following turns. A configured reserve is capped at half the
+// window, so a mistaken setting cannot make every turn compact.
 func (s *Session) AutoCompactionThreshold() int {
 	window := s.ContextWindow()
 	reserve := max(window/autoCompactReserveDivisor, autoCompactMinReserve)
@@ -93,22 +93,6 @@ func (s *Session) NeedsCompaction() (estimated, threshold int, needed bool) {
 	// Keep the larger of the provider measurement and local estimate. The
 	// latter includes messages appended since the provider last measured.
 	estimated = int(max(stats.EffectivePrompt(), stats.EstimatedPrompt))
-	return s.needsCompactionAt(estimated, threshold)
-}
-
-// needsCompactionForPrompt checks the context as it will look with the next
-// user message included. The prompt is known here, so a large one can trigger
-// compaction before it is added to the transcript or sent to the provider.
-func (s *Session) needsCompactionForPrompt(text string) (estimated, threshold int, needed bool) {
-	threshold = s.AutoCompactionThreshold()
-	stats := s.ContextStats()
-	messages := append(s.Harness.Messages(), agent.NewUserText(text))
-
-	s.mu.Lock()
-	system := s.system
-	s.mu.Unlock()
-	projected, _ := s.sizes.estimate(system, s.currentTools(), messages, stats.Ratio)
-	estimated = int(max(stats.EffectivePrompt(), projected))
 	return s.needsCompactionAt(estimated, threshold)
 }
 

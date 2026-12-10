@@ -325,7 +325,7 @@ type compactErrMsg struct{ err error }
 func compactionHead(reason coding.CompactionReason) string {
 	switch reason {
 	case coding.CompactionThreshold:
-		return "auto · compacting to fit the context window"
+		return "auto · compacting for the next turn"
 	case coding.CompactionOverflow:
 		return "auto · compacting after the provider rejected the request for size"
 	}
@@ -355,7 +355,7 @@ func (m *model) compactionEnded(ev coding.CompactionEndEvent) tea.Cmd {
 		m.compactSummary(ev.Result)
 		switch ev.Reason {
 		case coding.CompactionThreshold:
-			cmds = append(cmds, m.printDim("compacted automatically to fit the context window"))
+			cmds = append(cmds, m.printDim("compacted automatically for the next turn"))
 		case coding.CompactionOverflow:
 			cmds = append(cmds, m.printDim("compacted after the provider rejected the request for size; retrying"))
 		}

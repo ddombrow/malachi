@@ -30,7 +30,7 @@ const (
 
 // RunState is a snapshot of what the session is doing.
 type RunState struct {
-	Running    bool // a prompt is being worked on (including compacting first)
+	Running    bool // a prompt is being worked on (including end-of-turn compaction)
 	Compacting bool // a summary is being written
 	// HeldPrompt is a prompt submitted during a manual compaction, sent when
 	// it finishes.
@@ -83,9 +83,8 @@ func (s *Session) releaseChange() {
 	s.changing = false
 }
 
-// SetAutoCompaction turns automatic compaction on or off: both compacting
-// before a prompt that would not fit and rescuing a request the provider
-// rejected for size. It is on by default.
+// SetAutoCompaction turns automatic end-of-turn compaction on or off, as well
+// as recovery when the provider rejects a request for size. It is on by default.
 func (s *Session) SetAutoCompaction(enabled bool) {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
@@ -101,8 +100,8 @@ func (s *Session) AutoCompactionEnabled() bool {
 
 // Submit sends text to the agent and returns without waiting for it.
 //
-//   - Idle: a run starts, compacting first if the current history plus prompt
-//     would cross the threshold, and again after the response if it did.
+//   - Idle: a run starts and compacts after the response if the conversation
+//     crossed the threshold.
 //     AgentSettledEvent marks the end of all its work.
 //   - Running: behavior decides. BehaviorSteer or BehaviorFollowUp queues the
 //     text; an empty behavior returns ErrStreaming rather than guessing.
@@ -200,21 +199,6 @@ func (s *Session) run(ctx context.Context, text string) {
 	if ctx.Err() != nil {
 		return
 	}
-	if s.AutoCompactionEnabled() {
-		if estimated, threshold, needed := s.needsCompactionForPrompt(text); needed {
-			note := fmt.Sprintf(autoCompactNote, estimated, threshold)
-			_, aborted, _ := s.compactDuring(ctx, CompactionThreshold, note, text)
-			if aborted {
-				return // the prompt was handed back with the end event
-			}
-			// Any other failure is reported in the end event; the prompt is
-			// still sent, since failing to send it would mean retyping it
-			// because the session got long.
-		}
-	}
-	if ctx.Err() != nil {
-		return
-	}
 	s.diag.NewRun()
 	if s.answer != nil {
 		s.setAnswer(nil) // each prompt asks for its own answer
@@ -284,9 +268,9 @@ func (s *Session) Compact(ctx context.Context, instructions string) (*SummarizeR
 	return res, err
 }
 
-// compactDuring compacts inside a run (before a prompt, or rescuing a
-// rejected request). pending is the prompt waiting on it, handed back if the
-// compaction is aborted.
+// compactDuring compacts inside a run (at turn end, or rescuing a rejected
+// request). pending is the prompt waiting on it, handed back if the compaction
+// is aborted.
 func (s *Session) compactDuring(ctx context.Context, reason CompactionReason, instructions, pending string) (*SummarizeResult, bool, error) {
 	s.runMu.Lock()
 	cctx := s.startCompactingLocked(ctx)

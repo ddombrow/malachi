@@ -18,8 +18,8 @@ type CompactionReason string
 const (
 	// CompactionManual is the user's /compact (or RPC compact).
 	CompactionManual CompactionReason = "manual"
-	// CompactionThreshold folds the conversation before sending a prompt
-	// that would not fit the context window.
+	// CompactionThreshold folds the conversation after a turn reaches the
+	// automatic threshold, leaving room for following turns.
 	CompactionThreshold CompactionReason = "threshold"
 	// CompactionOverflow rescues a request the provider rejected for size.
 	CompactionOverflow CompactionReason = "overflow"
@@ -56,7 +56,7 @@ type QueueUpdateEvent struct {
 }
 
 // AgentSettledEvent marks the end of all work started by a prompt, including
-// automatic compaction before sending it or after its response.
+// automatic compaction after its response.
 type AgentSettledEvent struct{}
 
 type ThinkingLevelChangedEvent struct {

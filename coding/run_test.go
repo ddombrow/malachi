@@ -216,7 +216,7 @@ func TestCompactRefusedWhileRunning(t *testing.T) {
 	ev.settled()
 }
 
-func TestThresholdCompactionBeforePrompt(t *testing.T) {
+func TestThresholdCompactionAtEndOfSubmittedRun(t *testing.T) {
 	fp := &overflowProvider{reply: goodSummary}
 	s := newTestSession(t, 1_000, fp)
 	seedHistory(t, s, longTranscript(40))
@@ -238,8 +238,8 @@ func TestThresholdCompactionBeforePrompt(t *testing.T) {
 	}
 }
 
-func TestThresholdCompactionAccountsForPendingPrompt(t *testing.T) {
-	p := fake.New(fake.Text(goodSummary), fake.Text("ok"))
+func TestThresholdCompactionWaitsUntilRunSettles(t *testing.T) {
+	p := fake.New(fake.Text("ok"), fake.Text(goodSummary))
 	s := newTestSession(t, 100_000, p)
 	threshold := s.AutoCompactionThreshold()
 
@@ -264,9 +264,9 @@ func TestThresholdCompactionAccountsForPendingPrompt(t *testing.T) {
 	prompt := strings.Repeat("x", 50_000)
 	projectedMessages := append(slices.Clone(history), agent.NewUserText(prompt))
 	projected, _ := estimatePromptTokens(s.system, s.currentTools(), projectedMessages, 0)
-	if before >= int64(threshold) || projected <= int64(threshold) {
-		t.Fatalf("fixture must cross threshold only with pending prompt: before=%d projected=%d threshold=%d",
-			before, projected, threshold)
+	if before >= int64(threshold) || projected <= int64(threshold) || projected >= int64(s.ContextWindow()) {
+		t.Fatalf("fixture must cross threshold, but fit the window, with pending prompt: before=%d projected=%d threshold=%d window=%d",
+			before, projected, threshold, s.ContextWindow())
 	}
 	if _, _, needed := s.NeedsCompaction(); needed {
 		t.Fatal("history alone should not need compaction")
@@ -281,11 +281,19 @@ func TestThresholdCompactionAccountsForPendingPrompt(t *testing.T) {
 		t.Fatalf("reason = %s, want threshold", start.Reason)
 	}
 	if end := ev.compactionEnd(); end.ErrorMessage != "" || end.Result == nil {
-		t.Fatalf("pre-prompt compaction failed: %+v", end)
+		t.Fatalf("end-of-turn compaction failed: %+v", end)
 	}
 	ev.settled()
 	if len(p.Requests) != 2 {
-		t.Fatalf("want summary then prompt requests, got %d", len(p.Requests))
+		t.Fatalf("want prompt then summary requests, got %d", len(p.Requests))
+	}
+	for _, m := range p.Requests[0].Messages {
+		if _, ok := m.(*agent.CompactionSummaryMessage); ok {
+			t.Fatal("the prompt was sent only after a pre-prompt compaction")
+		}
+	}
+	if got := userTexts(p.Requests[0].Messages); got[len(got)-1] != prompt {
+		t.Fatalf("first request did not contain the submitted prompt: %q", got[len(got)-1])
 	}
 }
 
