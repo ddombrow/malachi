@@ -543,7 +543,7 @@ func TestAllowCommandsWidenTheSandboxWithoutTheModel(t *testing.T) {
 	c.initialize()
 	id, _ := c.newSession(t.TempDir())
 	ad := c.until("available_commands_update", func(u map[string]any) bool { return u["sessionUpdate"] == "available_commands_update" })
-	if s := mustJSON(ad["availableCommands"]); !strings.Contains(s, `"sandbox"`) || !strings.Contains(s, `"allow-read"`) || !strings.Contains(s, `"allow-write"`) || !strings.Contains(s, `"autocompact"`) {
+	if s := mustJSON(ad["availableCommands"]); !strings.Contains(s, `"sandbox"`) || !strings.Contains(s, `"allow-read"`) || !strings.Contains(s, `"allow-write"`) || !strings.Contains(s, `"autocompact"`) || !strings.Contains(s, `"plan"`) {
 		t.Fatalf("commands: %s", s)
 	}
 	as, _ := c.sv.session(id)

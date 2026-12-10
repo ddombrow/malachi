@@ -32,6 +32,7 @@ const (
 	keySidebar  = "ctrl+s"
 	keyNetwork  = "ctrl+o"
 	keyCodeMode = "ctrl+x"
+	keyPlanMode = "shift+tab"
 )
 
 // sidebarState is what the sections draw, computed when its source changes
@@ -89,6 +90,39 @@ func (m *model) toggleNetwork() tea.Cmd {
 	return m.networkCommand("on")
 }
 
+// togglePlanMode switches plan mode off or on, as /plan does with no
+// argument, and says what it changed to.
+func (m *model) togglePlanMode() tea.Cmd {
+	return m.setPlanMode(!m.s.PlanMode())
+}
+
+// setPlanMode turns plan mode on or off, as /plan on and /plan off do. The
+// sandbox policy changes with it, so the sidebar is brought up to date at
+// once; the session's event follows.
+func (m *model) setPlanMode(on bool) tea.Cmd {
+	if err := m.s.SetPlanMode(on); err != nil {
+		return m.printErr(err)
+	}
+	m.syncSandbox(m.s.Sandbox())
+	if on {
+		return m.printDim("plan mode on: read-only workspace, no write or edit tools (from the next request)")
+	}
+	return m.printDim("plan mode off: normal sandbox and tools restored (from the next request)")
+}
+
+// planModeSection shows whether plan mode is on; clicking it toggles it.
+func (m *model) planModeSection() []sideRow {
+	s := m.r.st
+	value := s.toolOK.Render("on")
+	if !m.s.PlanMode() {
+		value = s.dim.Render("off")
+	}
+	return []sideRow{{
+		text:  sidePair(s.accent.Render("plan mode"), s.dim.Render("⇧tab ")+value),
+		click: m.togglePlanMode,
+	}}
+}
+
 // cycleCodeMode moves to the next code mode, off → on → explore, and says
 // what the model is now offered.
 func (m *model) cycleCodeMode() tea.Cmd {
@@ -110,6 +144,19 @@ func (m *model) setCodeMode(mode string) tea.Cmd {
 
 func codeModeLine(mode string) string {
 	return "code mode " + mode + ": " + codeModeMeaning[mode] + " (from the next request)"
+}
+
+// planCommand toggles plan mode with no argument, or sets it with on or off.
+func (m *model) planCommand(arg string) tea.Cmd {
+	switch strings.ToLower(arg) {
+	case "":
+		return m.togglePlanMode()
+	case "on":
+		return m.setPlanMode(true)
+	case "off":
+		return m.setPlanMode(false)
+	}
+	return m.printErr(fmt.Errorf("usage: /plan [on|off]"))
 }
 
 // codeModeCommand sets the code mode, or with no argument opens a picker
@@ -134,7 +181,7 @@ var codeModeMeaning = map[string]string{
 
 // sidebarSections are the sidebar's sections, top to bottom.
 func (m *model) sidebarSections() [][]sideRow {
-	return [][]sideRow{m.sandboxSection(), m.trustSection(), m.codeModeSection(), m.changesSection(), m.mcpSection(), m.jobsSection()}
+	return [][]sideRow{m.sandboxSection(), m.trustSection(), m.codeModeSection(), m.planModeSection(), m.changesSection(), m.mcpSection(), m.jobsSection()}
 }
 
 // changesSection points at the diff pane, which takes the sidebar's place

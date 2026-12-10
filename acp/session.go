@@ -295,6 +295,7 @@ const (
 	configThinking = "thought_level"
 	configNetwork  = "network"
 	configCodeMode = "code_mode"
+	configPlanMode = "plan_mode"
 )
 
 // codeModeValues are the code modes as the client offers them.
@@ -302,6 +303,12 @@ var codeModeValues = []configValue{
 	{Value: coding.CodeModeOff, Name: "Code mode off", Description: "No script tool"},
 	{Value: coding.CodeModeOn, Name: "Code mode on", Description: "The script tool beside the other tools"},
 	{Value: coding.CodeModeExplore, Name: "Explore in scripts", Description: "read, grep and glob only through scripts"},
+}
+
+// planModeValues are plan mode's states as the client offers them.
+var planModeValues = []configValue{
+	{Value: "off", Name: "Plan mode off", Description: "Normal sandbox and tools"},
+	{Value: "on", Name: "Plan mode on", Description: "Read-only workspace, no write or edit tools"},
 }
 
 // configOptions are the session's model, thinking level, and whether
@@ -370,6 +377,15 @@ func (as *acpSession) configOptions() []configOption {
 		Description:  "Whether the model can write scripts that call its tools, and whether it must to explore",
 		CurrentValue: as.s.CodeMode().Mode, Options: codeModeValues,
 	})
+	planMode := "off"
+	if as.s.PlanMode() {
+		planMode = "on"
+	}
+	opts = append(opts, configOption{
+		ID: configPlanMode, Name: "Plan mode", Category: "_plan_mode", Type: "select",
+		Description:  "Whether the session is in plan mode: a read-only workspace, and no write or edit tools",
+		CurrentValue: planMode, Options: planModeValues,
+	})
 	if sb := as.s.Sandbox(); sb.Enabled {
 		current := "off"
 		if sb.Network {
@@ -410,6 +426,8 @@ func (as *acpSession) setConfig(id, value string) error {
 			err = as.s.SetNetwork(value == "on")
 		case configCodeMode:
 			err = as.s.SetCodeMode(value)
+		case configPlanMode:
+			err = as.s.SetPlanMode(value == "on")
 		}
 		as.s.Flush() // the change's config_option_update comes before the reply
 		return err

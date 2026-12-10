@@ -36,6 +36,7 @@ const helpText = `Commands:
   /diff               show or hide uncommitted changes beside the transcript (ctrl+g)
   /ctx               measured context: tokens, tool output share, trim passes
   /codemode [mode]    pick or set the code mode: off, on, explore (ctrl+x cycles)
+  /plan [on|off]      toggle, or set, plan mode: read-only workspace, no write or edit tools
   /new, /clear        start a fresh session with an empty context
   /resume [name]      pick a recent session, or resume one
   /copy               copy the latest assistant response
@@ -45,6 +46,7 @@ const helpText = `Commands:
 
 Keys: enter send · alt+enter newline · esc cancel run · ctrl+c clear/quit
 ctrl+x cycle code mode: off → on → explore (read, grep and glob only in scripts)
+shift+tab toggle plan mode (not while a picker is open; /plan works too)
 Scroll: mouse wheel · pgup/pgdown · shift+↑/↓ · ctrl+home/ctrl+end (the diff pane's, while it is open)
 Copy: drag over the transcript to select; releasing copies it.
 Hold shift while dragging to use the terminal's own selection instead.
@@ -153,6 +155,8 @@ func (m *model) command(line string) tea.Cmd {
 		return m.compactCommand(arg)
 	case "codemode":
 		return m.codeModeCommand(arg)
+	case "plan":
+		return m.planCommand(arg)
 	case "ctx":
 		return m.printDim(coding.ContextLine(m.s.Model(), m.s.ContextStats()))
 	case "new", "clear":

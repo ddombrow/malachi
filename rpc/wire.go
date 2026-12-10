@@ -125,6 +125,7 @@ type stateWire struct {
 	ProjectTrust        trustWire    `json:"projectTrust"`
 	Sandbox             sandboxWire  `json:"sandbox"`
 	CodeMode            codeModeWire `json:"codeMode"`
+	PlanMode            bool         `json:"planMode"`
 	MCP                 mcpWire      `json:"mcp"`
 	Jobs                []jobWire    `json:"jobs"`
 }
@@ -288,6 +289,7 @@ func stateOf(s *coding.Session) stateWire {
 		SessionFile:           file,
 		SessionID:             s.Harness.Config().SessionID,
 		AutoCompactionEnabled: s.AutoCompactionEnabled(),
+		PlanMode:              s.PlanMode(),
 		autoCompactWire:       autoCompactOf(s),
 		MessageCount:          len(s.Harness.Messages()),
 		PendingMessageCount:   pending,
@@ -389,6 +391,9 @@ func eventJSON(e any) ([]byte, error) {
 	}
 	if cc, ok := e.(coding.CodeModeChangedEvent); ok {
 		return json.Marshal(map[string]any{"type": "code_mode_changed", "codeMode": codeModeOf(cc.State)})
+	}
+	if pc, ok := e.(coding.PlanModeChangedEvent); ok {
+		return json.Marshal(map[string]any{"type": "plan_mode_changed", "planMode": pc.Enabled})
 	}
 	if jc, ok := e.(coding.JobsChangedEvent); ok {
 		return json.Marshal(map[string]any{"type": "jobs_changed", "jobs": jobsOf(jc.State)})

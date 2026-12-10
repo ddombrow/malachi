@@ -17,6 +17,7 @@ var commands = []command{
 	{Name: "allow-read", Description: "Allow reading a directory in your home for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "codemode", Description: "Show or set the code mode: off, on, or explore (read, grep and glob only through scripts)", Input: &commandInput{Hint: "off, on or explore"}},
+	{Name: "plan", Description: "Show, or set, plan mode: a read-only workspace, and no write or edit tools", Input: &commandInput{Hint: "on or off"}},
 	{Name: "autocompact", Description: "Show or set, for this session, the room automatic compaction keeps for the reply", Input: &commandInput{Hint: "tokens or default"}},
 }
 
@@ -89,6 +90,20 @@ func (as *acpSession) command(name, arg string) {
 			break
 		}
 		msg = "Code mode is now " + as.s.CodeMode().Mode + ", from the next prompt."
+	case "plan":
+		switch strings.ToLower(arg) {
+		case "":
+			msg = "Plan mode is " + planModeWord(as.s.PlanMode()) + ". Set it with /plan on or /plan off, or with the Plan mode option."
+		case "on", "off":
+			on := strings.EqualFold(arg, "on")
+			if err := as.s.SetPlanMode(on); err != nil {
+				msg = "Not changed: " + err.Error()
+				break
+			}
+			msg = "Plan mode is now " + planModeWord(on) + ", from the next prompt."
+		default:
+			msg = "Usage: /plan [on|off]"
+		}
 	case "autocompact":
 		switch strings.ToLower(arg) {
 		case "":
@@ -111,4 +126,12 @@ func (as *acpSession) command(name, arg string) {
 	}
 	as.s.Flush() // the change's config_option_update comes first
 	as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock(msg)})
+}
+
+// planModeWord names plan mode's state for a reply.
+func planModeWord(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }

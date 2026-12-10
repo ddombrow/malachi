@@ -566,6 +566,8 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			return m.toggleNetwork()
 		case keyCodeMode:
 			return m.cycleCodeMode()
+		case keyPlanMode:
+			return m.togglePlanMode()
 		}
 		if m.dp.open && m.diffKey(msg.String()) {
 			return nil
@@ -906,6 +908,9 @@ func (m *model) live() string {
 
 func (m *model) statusLine() string {
 	parts := []string{m.s.Provider().Name + "/" + m.s.Model()}
+	if m.s.PlanMode() {
+		parts = append(parts, "plan mode")
+	}
 	// Second, so a narrow bar drops usage figures before it drops this.
 	if mark := m.s.Sandbox().Marker(); mark != "" {
 		parts = append(parts, mark)

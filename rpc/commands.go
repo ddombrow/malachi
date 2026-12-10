@@ -78,6 +78,20 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			return
 		}
 		sv.ok(id, typ, codeModeOf(s.CodeMode()))
+	case "set_plan_mode":
+		// A malachi extension, like set_code_mode: plan mode for this session.
+		on, ok := cmd["enabled"].(bool)
+		if !ok {
+			sv.fail(id, typ, "enabled must be a boolean")
+			return
+		}
+		err := s.SetPlanMode(on)
+		s.Flush() // plan_mode_changed before the response
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		sv.ok(id, typ, map[string]any{"planMode": s.PlanMode()})
 	case "compact":
 		instructions, err := optionalString(cmd, "customInstructions")
 		if err != nil {
