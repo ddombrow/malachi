@@ -109,9 +109,17 @@ func (s *Session) SetCodeMode(mode string) error {
 	if !slices.Contains(codeModes, mode) {
 		return fmt.Errorf("code mode must be one of %s, not %q", strings.Join(codeModes, ", "), mode)
 	}
-	if err := s.busy(); err != nil {
+	if err := s.claimChange(); err != nil {
 		return err
 	}
+	defer s.releaseChange()
+	s.setCodeModeClaimed(mode)
+	return nil
+}
+
+// setCodeModeClaimed applies a valid code mode. The caller holds the setter
+// claim.
+func (s *Session) setCodeModeClaimed(mode string) {
 	tools := s.toolsFor(mode)
 	if s.mcp != nil {
 		// Deferred servers' tools go through scripts only while there are
@@ -127,13 +135,18 @@ func (s *Session) SetCodeMode(mode string) error {
 	s.codeMode.setMode(mode)
 	s.syncMCPTools()
 	s.emit(CodeModeChangedEvent{State: s.CodeMode()})
-	return nil
 }
 
 // CycleCodeMode moves to the code mode after the current one, from off to
-// on to explore and back to off.
+// on to explore and back to off. The current mode is read under the setter
+// claim, so concurrent cycles and setters cannot compute from a stale mode.
 func (s *Session) CycleCodeMode() (string, error) {
+	if err := s.claimChange(); err != nil {
+		return "", err
+	}
+	defer s.releaseChange()
 	cur := s.CodeMode().Mode
 	next := codeModes[(slices.Index(codeModes, cur)+1)%len(codeModes)]
-	return next, s.SetCodeMode(next)
+	s.setCodeModeClaimed(next)
+	return next, nil
 }

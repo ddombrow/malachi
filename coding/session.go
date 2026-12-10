@@ -173,9 +173,12 @@ type Session struct {
 
 	// Run state; see run.go. runMu guards these and nothing else, so it is
 	// never held across a call into the harness or a listener.
-	runMu          sync.Mutex
-	running        bool
-	compacting     bool
+	runMu      sync.Mutex
+	running    bool
+	compacting bool
+	// changing is set while a setter (SetPlanMode, SetCodeMode, ...) changes
+	// the session; no run or compaction starts meanwhile. See claimChange.
+	changing       bool
 	held           string
 	runCancel      context.CancelFunc
 	compactCancel  context.CancelFunc
@@ -848,9 +851,10 @@ func (s *Session) ForceTrim(budget int) bool {
 
 // SetModel switches provider/model for subsequent turns.
 func (s *Session) SetModel(ref string) error {
-	if err := s.busy(); err != nil {
+	if err := s.claimChange(); err != nil {
 		return err
 	}
+	defer s.releaseChange()
 	pc, model, err := s.settings.ResolveModel(ref)
 	if err != nil {
 		return err
@@ -986,9 +990,10 @@ func (s *Session) Close() {
 // The receiver keeps working if Reopen fails; on success it is closed and
 // must no longer be used.
 func (s *Session) Reopen(resume string) (*Session, error) {
-	if err := s.busy(); err != nil {
+	if err := s.claimChange(); err != nil {
 		return nil, err
 	}
+	defer s.releaseChange()
 	opts := Options{Cwd: s.cwd, Home: s.home, Settings: s.settings, Resume: resume}
 	opts.Trust = s.TrustOverride
 	opts.Tools, opts.Role = s.toolNames, s.role

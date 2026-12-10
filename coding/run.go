@@ -57,15 +57,30 @@ func (s *Session) busyLocked() error {
 		return fmt.Errorf("%w: wait for the current run to finish (or abort it)", ErrBusy)
 	case s.compacting:
 		return fmt.Errorf("%w: wait for the compaction to finish (or abort it)", ErrBusy)
+	case s.changing:
+		return fmt.Errorf("%w: wait for the setting change to finish", ErrBusy)
 	}
 	return nil
 }
 
-// busy is busyLocked for callers that do not hold runMu.
-func (s *Session) busy() error {
+// claimChange takes the session for a setter that changes it. It refuses as
+// busyLocked does, so a claim and a run cannot both be granted. Every
+// successful claimChange must be paired with releaseChange, normally by defer.
+func (s *Session) claimChange() error {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
-	return s.busyLocked()
+	if err := s.busyLocked(); err != nil {
+		return err
+	}
+	s.changing = true
+	return nil
+}
+
+// releaseChange gives back a claim taken by claimChange.
+func (s *Session) releaseChange() {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	s.changing = false
 }
 
 // SetAutoCompaction turns automatic compaction on or off: both compacting
@@ -128,6 +143,10 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 		}
 		s.held = text
 		return nil
+	}
+	if err := s.busyLocked(); err != nil {
+		s.runMu.Unlock()
+		return err
 	}
 	runCtx := s.startRunLocked(ctx)
 	s.runMu.Unlock()

@@ -101,9 +101,10 @@ func (s *Session) PlanMode() bool {
 // malachi beyond the OS sandbox around the server process, which confines
 // what the server can write but not what its read-only tools do within it.
 func (s *Session) SetPlanMode(on bool) error {
-	if err := s.busy(); err != nil {
+	if err := s.claimChange(); err != nil {
 		return err
 	}
+	defer s.releaseChange()
 	if s.PlanMode() == on {
 		return nil
 	}
