@@ -107,6 +107,7 @@ to cancel, and use `/help` for the full command list.
 | `/autocompact [tokens\|default]` | Show, or set for this session, the room automatic compaction keeps for the reply |
 | `/ctx` | Context budget: prompt tokens, tool output share, compaction count |
 | `/codemode [mode]` | Pick or set the code mode: `off`, `on`, `explore` (`ctrl+x` cycles) |
+| `/plan [on\|off]` | Toggle or set [plan mode](#plan-mode): a read-only workspace, no `write` or `edit` (`shift+tab` toggles) |
 | `/trust [yes\|no\|parent]` | Decide whether this directory's `AGENTS.md` is obeyed |
 | `/sandbox` | Show what commands and file tools may touch |
 | `/allow-read <dir>` | Let the model read an existing directory in your home for this session only |
@@ -156,13 +157,14 @@ which follows Pi's, so clients written for those should work here.
 | --- | --- |
 | `prompt` (`message`, `streamingBehavior?`), `steer`, `follow_up` | — |
 | `abort` | — |
-| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
+| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `planMode`, `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions |
 | `get_available_thinking_levels`, `set_thinking_level` (`level`) | `levels` |
 | `add_writable_root` (`path`), `add_readable_root` (`path`) | canonical path and updated sandbox state |
 | `set_network` (`enabled`) | updated sandbox state |
 | `get_available_code_modes`, `set_code_mode` (`mode`: `off`/`on`/`explore`) | `modes`; the new `codeMode`, as `get_state` reports it |
+| `set_plan_mode` (`enabled`) | the new `planMode` |
 | `mcp_restart` (`name`) | the servers' state, once it has started or failed |
 | `compact` (`customInstructions?`), `set_auto_compaction` (`enabled`) | the summary, `firstKeptEntryId`, token estimates before and after |
 | `set_auto_compact_reserve` (`tokens`, or `restoreDefault: true`) | `autoCompactReserve` and `autoCompactThreshold` in force, for this session |
@@ -184,13 +186,14 @@ session reports `compaction_start`/`_progress`/`_end`, `queue_update`,
 changed its tools or went stale; carries `mcp` as `get_state` does),
 `jobs_changed` (a background job started or ended; carries `jobs` as
 `get_state` does), `code_mode_changed` (carries `codeMode` as `get_state`
-does) and `agent_settled` (all work for a prompt is done).
+does), `plan_mode_changed` (carries `planMode`) and `agent_settled` (all
+work for a prompt is done).
 
 Differences from tau, checked by `rpc/golden_test.go`: `compact` and
 `get_available_models` are answered from a goroutine, so their responses can
 come after later ones (correlate by `id`; this keeps `abort` working during a
 long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
-`mcp_restart`, code mode, `set_auto_compact_reserve`, `autoCompactReserve` and
+`mcp_restart`, code mode, plan mode, `set_auto_compact_reserve`, `autoCompactReserve` and
 `autoCompactThreshold` are Malachi extensions. Trust and instruction files
 are withheld until a client decides, as in `-p`. Malformed or oversized
 records (over 16 MiB) are answered with `"command":"parse"` and reading
@@ -238,7 +241,9 @@ saved and resumed like any other.
   session (the same report as in the TUI). `/allow-read <dir>` and
   `/allow-write <dir>` widen the sandbox for that session, with the same limits as in the TUI (not
   your whole home, nothing hidden). `/codemode [off|on|explore]` shows or
-  sets the code mode, which the Code mode option also picks. `/autocompact
+  sets the code mode, which the Code mode option also picks. `/plan [on|off]`
+  shows or sets [plan mode](#plan-mode), which the Plan mode option also
+  picks. `/autocompact
   [tokens|default]` shows or sets the room automatic compaction keeps for the
   reply, for that session. malachi handles them itself; they never reach the
   model.
@@ -622,6 +627,28 @@ in `~/.malachi` are not loaded: malachi's home is hidden from commands.
 A program that embeds malachi decides with `coding.Options.Skills`: a
 function given the skills found, returning the ones to use, its own
 included, or none.
+
+### Plan mode
+
+Plan mode lets the model investigate and propose a plan without changing
+anything. Turn it on with `/plan on` or `shift+tab` in the TUI, the Plan mode
+option or `/plan` in an editor, `set_plan_mode` over RPC, or `"planMode":
+true` in `settings.json` to start every session in it. It lasts for the
+session and carries into `/new` and `/resume`; it is refused while the agent
+is working.
+
+The sandbox enforces it, and is turned on for it even when the session's is
+off (where commands cannot be sandboxed, they fail rather than run
+unconfined). Commands, background jobs, scripts, git and MCP servers can read
+what they could before, plus the project and its repository, and write only
+to a private scratch directory that `TMPDIR`, `TMP` and `TEMP` point at: not
+the project, `.git`, the shared temp directory, caches or any granted root.
+Background jobs running when it turns on are stopped, and `/allow-write` is
+refused. `write` and `edit` are left out, and the system prompt says plan
+mode is on, so the model does not try. MCP tools are offered only where their
+server marks them `readOnlyHint`; that is the server's own claim, confined
+by the sandbox around the server process but not checked by malachi.
+Turning plan mode off gives back the normal sandbox and tools.
 
 ### Project trust
 
