@@ -88,6 +88,7 @@ func (m *MCPManager) await(ctx context.Context, deferred bool) int {
 // deferred, as agent tools, from their last listing: it never waits.
 func (m *MCPManager) AgentTools(deferred bool) []*agent.Tool {
 	var out []*agent.Tool
+	readOnly := m.isReadOnly() // plan mode offers only the tools marked readOnlyHint
 	for _, srv := range m.servers {
 		if !srv.runnable() || m.deferred(srv) != deferred {
 			continue
@@ -99,7 +100,11 @@ func (m *MCPManager) AgentTools(deferred bool) []*agent.Tool {
 		if !running {
 			continue
 		}
-		for i, name := range mcpToolNames(srv.name, tools) {
+		names := mcpToolNames(srv.name, tools)
+		for i, name := range names {
+			if readOnly && !tools[i].ReadOnly() {
+				continue
+			}
 			out = append(out, m.agentTool(srv.name, name, tools[i]))
 		}
 	}

@@ -79,13 +79,19 @@ type CodeModeChangedEvent struct{ State CodeModeState }
 
 // toolsFor is the session's built-in tools as offered in mode.
 func (s *Session) toolsFor(mode string) []*agent.Tool {
-	tools := s.coreTools
+	core := s.coreTools
+	if s.PlanMode() {
+		core = slices.DeleteFunc(slices.Clone(core), func(t *agent.Tool) bool {
+			return slices.Contains(planExcludedTools, t.Name)
+		})
+	}
+	tools := core
 	if mode != CodeModeOff {
 		var scriptOnly []*agent.Tool
 		if s.toolNames == nil || slices.Contains(s.toolNames, "git") {
 			scriptOnly = gitToolFor(s.Cwd(), s.toolOpts)
 		}
-		tools = withScripts(s.coreTools, scriptOnly, s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode == CodeModeExplore)
+		tools = withScripts(core, scriptOnly, s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode == CodeModeExplore)
 	}
 	// The answer tool is called directly, never from a script: its result
 	// is what ends the run.

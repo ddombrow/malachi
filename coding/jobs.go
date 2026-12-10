@@ -172,7 +172,7 @@ func (m *jobManager) start(cwd string, opts ToolOptions, pol sandbox.Policy, com
 	cmd.Dir = cwd
 	cmd.Stdin = nil
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.Env = commandEnv(opts.AllowEnv, opts.HideEnv)
+	cmd.Env = opts.env(opts.AllowEnv)
 	configureProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	err = cmd.Start()
@@ -239,6 +239,14 @@ func (j *job) stop() {
 	case <-time.After(jobStopGrace):
 		j.cancel() // kills the process group
 		<-j.done
+	}
+}
+
+// stopRunning stops every running job and waits for each to end. It is not
+// called with m.mu held: a job ending takes it to report.
+func (m *jobManager) stopRunning() {
+	for _, j := range m.list() {
+		j.stop()
 	}
 }
 

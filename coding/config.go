@@ -102,6 +102,9 @@ type Settings struct {
 	// ExploreInScripts, with code mode on, offers read, grep and glob only
 	// through scripts, so the model explores by writing them.
 	ExploreInScripts bool `json:"exploreInScripts,omitempty"`
+	// PlanMode starts sessions in plan mode: the agent may investigate, but
+	// nothing can change the workspace. See Session.SetPlanMode.
+	PlanMode bool `json:"planMode,omitempty"`
 	// TrimToolOutput replaces old tool output in requests with a marker
 	// whenever it passes a ceiling. Off, it is trimmed only by /trim.
 	TrimToolOutput bool `json:"trimToolOutput,omitempty"`

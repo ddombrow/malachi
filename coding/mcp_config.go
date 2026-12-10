@@ -263,7 +263,7 @@ func resolveCommand(command, cwd string) (string, error) {
 // serverEnv is the environment a server gets: the minimal command
 // environment plus its entry's variables, never malachi's own keys.
 func serverEnv(c MCPServerConfig, opts ToolOptions) ([]string, error) {
-	env := commandEnv(nil, opts.HideEnv)
+	env := opts.env(nil)
 	hidden := map[string]bool{}
 	for _, h := range opts.HideEnv {
 		hidden[strings.ToUpper(h)] = true

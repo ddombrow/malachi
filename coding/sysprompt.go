@@ -103,7 +103,16 @@ type PromptOptions struct {
 	MCPServers []PromptServer
 	// Skills is the list of available skills (formatSkills), if any.
 	Skills string
+	// PlanMode adds the notice that the session is in plan mode.
+	PlanMode bool
 }
+
+// planModeNotice tells the model it is in plan mode. The sandbox, not this
+// text, is what stops writes.
+const planModeNotice = "Plan mode is on. Investigate the code and propose a plan; do not change the workspace. " +
+	"write and edit are not offered, and the sandbox refuses writes to the project, its git directory and the " +
+	"shared temp directory: commands can write only to $TMPDIR, a private scratch directory. MCP tools are offered " +
+	"only where their server marks them read-only, which is the server's own claim."
 
 // BuildSystemPrompt assembles a Pi-style coding agent system prompt.
 // Port of tau_coding/system_prompt.py.
@@ -139,6 +148,10 @@ func BuildSystemPrompt(o PromptOptions) string {
 		s := strings.TrimSuffix(b.String(), "\n")
 		b.Reset()
 		b.WriteString(s)
+	}
+	if o.PlanMode {
+		b.WriteString("\n\n")
+		b.WriteString(planModeNotice)
 	}
 	if o.Append != "" {
 		b.WriteString("\n\n")

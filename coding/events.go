@@ -63,6 +63,9 @@ type ThinkingLevelChangedEvent struct {
 	Level string `json:"level"`
 }
 
+// PlanModeChangedEvent reports a change of plan mode.
+type PlanModeChangedEvent struct{ Enabled bool }
+
 // SandboxChangedEvent reports that the user changed the sandbox in force for
 // this session: the network, or a writable or readable root. It is a malachi
 // addition; State is the sandbox now, which RPC encodes as get_state does.

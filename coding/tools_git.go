@@ -175,7 +175,7 @@ func (g *gitTool) run(ctx context.Context, stdin string, max int, args ...string
 	cmd.Stdout, cmd.Stderr = out, errOut
 	// No index refresh written back, nothing fetched for a partial clone, no
 	// prompt: looking must not change anything or wait for anyone.
-	cmd.Env = append(commandEnv(g.opts.AllowEnv, g.opts.HideEnv),
+	cmd.Env = append(g.opts.env(g.opts.AllowEnv),
 		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
 	configureProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second

@@ -52,6 +52,9 @@ type Options struct {
 	// CodeMode is the code mode the session opens in: CodeModeOff,
 	// CodeModeOn or CodeModeExplore. Empty uses settings.
 	CodeMode string
+	// PlanMode, when set, opens the session in plan mode or out of it; nil
+	// uses Settings.PlanMode. See Session.SetPlanMode.
+	PlanMode *bool
 
 	// Tools names the built-in tools to offer: read, grep, glob, bash,
 	// fetch, edit, write, jobs and git. Nil offers them all. The script tool
@@ -109,9 +112,15 @@ type Session struct {
 
 	// sbMu guards the sandbox policy, which tools read as they run; it is
 	// separate from mu so a tool never waits on session bookkeeping.
-	sbMu       sync.Mutex
-	sandbox    sandbox.Policy
-	spillDir   string // full output of truncated commands; removed on Close
+	sbMu     sync.Mutex
+	sandbox  sandbox.Policy
+	spillDir string // full output of truncated commands; removed on Close
+	// planMode is whether plan mode is on; planTmp is the private temp
+	// directory it writes to, and planRoots what it keeps readable. See
+	// planmode.go.
+	planMode   bool
+	planTmp    string
+	planRoots  []string
 	codeMode   codeModeCounter
 	mcp        *MCPManager
 	jobs       *jobManager // background jobs; nil once handed to a reopened session
@@ -368,6 +377,17 @@ func Open(opts Options) (*Session, error) {
 	toolOpts := opts.Settings.ToolOptions()
 	toolOpts.SpillDir = s.spillDir
 	toolOpts.Sandbox = s.sandboxPolicy
+	toolOpts.planTemp = s.planTempDir
+	s.planTmp, s.planRoots = planTempDirFor(s.spillDir), planRootsOf(cwd)
+	s.planMode = opts.Settings.PlanMode
+	if opts.PlanMode != nil {
+		s.planMode = *opts.PlanMode
+	}
+	if s.planMode {
+		if err := os.MkdirAll(s.planTmp, 0o700); err != nil {
+			return nil, fmt.Errorf("cannot make plan mode's temp directory: %w", err)
+		}
+	}
 	// Background jobs carry over from the session this one replaces, as MCP
 	// servers do: a /new should not stop the dev server.
 	s.jobs = opts.jobs
@@ -406,6 +426,7 @@ func Open(opts Options) (*Session, error) {
 		s.mcp = newMCPManager(cfg, err, cwd, toolOpts, s.sandboxPolicy, s.diag)
 	}
 	s.mcp.bind(s.sandboxPolicy, nil, codeMode)
+	s.mcp.setReadOnly(s.planMode)
 	s.coreTools, s.toolOpts = tools, toolOpts
 	s.codeMode.setMode(mode)
 	tools = s.toolsFor(mode)
@@ -512,6 +533,7 @@ func (s *Session) buildPrompt(tools []*agent.Tool) string {
 		Role:         s.role,
 		Append:       s.settings.AppendSystemPrompt,
 		MCPServers:   s.mcp.promptServers(),
+		PlanMode:     s.PlanMode(),
 	})
 }
 
@@ -786,7 +808,10 @@ func (s *Session) observeContext(e agent.Event) {
 // estimateContext sizes the conversation without asking the provider. The
 // measurement replaces it as soon as there is one.
 func (s *Session) estimateContext() {
-	prompt, toolBytes := s.sizes.estimate(s.system, s.currentTools(), s.Harness.Messages(), s.ctxSampler.get().Ratio)
+	s.mu.Lock()
+	system := s.system
+	s.mu.Unlock()
+	prompt, toolBytes := s.sizes.estimate(system, s.currentTools(), s.Harness.Messages(), s.ctxSampler.get().Ratio)
 	s.ctxSampler.estimate(prompt, toolBytes)
 	s.diag.LogContextEstimate(prompt, toolBytes)
 }
@@ -974,6 +999,8 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	opts.Sandbox = s.sandboxSet
 	s.sbMu.Lock()
 	opts.Network = s.networkSet
+	plan := s.planMode
+	opts.PlanMode = &plan
 	// The mode in effect, set by flag or switched since, carries over as
 	// the network setting does.
 	opts.CodeMode = s.CodeMode().Mode
@@ -995,10 +1022,11 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	return next, nil
 }
 
+// sandboxPolicy is the policy in force: plan mode's while it is on.
 func (s *Session) sandboxPolicy() sandbox.Policy {
 	s.sbMu.Lock()
 	defer s.sbMu.Unlock()
-	return s.sandbox
+	return s.effectivePolicyLocked()
 }
 
 // Jobs reports the session's background jobs, in the order they started.
@@ -1084,6 +1112,9 @@ func (s *Session) AddWritableRoot(path string) (string, error) {
 
 	s.sbMu.Lock()
 	defer s.sbMu.Unlock()
+	if s.planMode {
+		return "", errPlanModeWritableRoot
+	}
 	if !s.sandbox.Enabled {
 		return "", errors.New("the sandbox is off; writable roots have no effect")
 	}
@@ -1157,7 +1188,7 @@ var ErrReadableAlready = errors.New("readable already")
 // emitSandboxLocked tells frontends the sandbox in force changed. The caller
 // holds sbMu; emit only queues the event.
 func (s *Session) emitSandboxLocked() {
-	s.emit(SandboxChangedEvent{State: stateOf(s.sandbox)})
+	s.emit(SandboxChangedEvent{State: stateOf(s.effectivePolicyLocked())})
 }
 
 // addRoot returns roots with root added, sorted and without duplicates.

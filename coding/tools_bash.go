@@ -62,6 +62,11 @@ type ToolOptions struct {
 	// change the policy mid-session. Nil means no sandbox.
 	Sandbox func() sandbox.Policy
 
+	// planTemp, when set, returns the temp directory commands get as TMPDIR,
+	// TMP and TEMP while it returns one (plan mode's). "" leaves them as they
+	// are.
+	planTemp func() string
+
 	// jobs keeps the background jobs bash starts; nil, bash runs commands
 	// in the foreground only and there is no jobs tool.
 	jobs *jobManager
@@ -73,6 +78,25 @@ func (o ToolOptions) policy() sandbox.Policy {
 		return sandbox.Policy{}
 	}
 	return o.Sandbox()
+}
+
+// env is the environment a command gets: the minimal one with allow added,
+// and the temp directory variables pointing at the plan mode temp directory
+// while plan mode is on.
+func (o ToolOptions) env(allow []string) []string {
+	env := commandEnv(allow, o.HideEnv)
+	tmp := ""
+	if o.planTemp != nil {
+		tmp = o.planTemp()
+	}
+	if tmp == "" {
+		return env
+	}
+	env = slices.DeleteFunc(env, func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains([]string{"TMPDIR", "TMP", "TEMP"}, strings.ToUpper(name))
+	})
+	return append(env, "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
 }
 
 // command returns a command confined by pol, in the namespace the session's
@@ -336,7 +360,7 @@ func executeBash(ctx context.Context, cwd string, opts ToolOptions, args map[str
 	cmd.Stdin = nil // /dev/null: keep interactive programs off our terminal
 	cmd.Stdout = out
 	cmd.Stderr = out
-	cmd.Env = commandEnv(opts.AllowEnv, opts.HideEnv)
+	cmd.Env = opts.env(opts.AllowEnv)
 	configureProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second
 

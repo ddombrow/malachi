@@ -81,11 +81,28 @@ func staleReason(started, now sandbox.Policy) string {
 	case started.Loopback && !started.Network != (now.Loopback && !now.Network):
 		return "loopback-only access changed after it started"
 	case !slices.Equal(started.Writable, now.Writable):
-		return "a writable directory was added after it started"
+		if isAddition(started.Writable, now.Writable) {
+			return "a writable directory was added after it started"
+		}
+		return "the writable directories changed after it started"
 	case !slices.Equal(started.Readable, now.Readable):
 		return "a readable directory was added after it started"
 	}
 	return "the sandbox changed after it started"
+}
+
+// isAddition reports whether now is old with more roots: every root of old is
+// still there, and there is at least one more.
+func isAddition(old, now []string) bool {
+	if len(now) <= len(old) {
+		return false
+	}
+	for _, r := range old {
+		if !slices.Contains(now, r) {
+			return false
+		}
+	}
+	return true
 }
 
 func onOff(on bool) string {
@@ -110,6 +127,9 @@ type MCPManager struct {
 	policy   func() sandbox.Policy
 	onChange func()
 	codeMode bool // whether deferred servers' tools can go through scripts
+	// readOnly is set in plan mode: servers get no writable roots, and only
+	// tools marked readOnlyHint are offered or called.
+	readOnly bool
 	servers  []*mcpServer
 	loadErr  error
 }
@@ -182,6 +202,22 @@ func (m *MCPManager) changed() {
 	}
 }
 
+// setReadOnly sets plan mode's restrictions on the servers: their writable
+// roots drop out of their policy, and only read-only tools are offered or
+// called. A server running under the other policy restarts on its next use.
+func (m *MCPManager) setReadOnly(on bool) {
+	m.mu.Lock()
+	m.readOnly = on
+	m.mu.Unlock()
+}
+
+// isReadOnly reports whether plan mode restricts the servers.
+func (m *MCPManager) isReadOnly() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.readOnly
+}
+
 // LoadError is why mcp.json could not be read, if it could not.
 func (m *MCPManager) LoadError() error { return m.loadErr }
 
@@ -200,8 +236,10 @@ func (m *MCPManager) policyFor(srv *mcpServer) sandbox.Policy {
 	for _, r := range srv.cfg.Readable {
 		p.Readable = append(p.Readable, sandbox.Canonical(resolvePath(m.cwd, r)))
 	}
-	for _, w := range srv.cfg.Writable {
-		p.Writable = append(p.Writable, sandbox.Canonical(resolvePath(m.cwd, w)))
+	if !m.isReadOnly() {
+		for _, w := range srv.cfg.Writable {
+			p.Writable = append(p.Writable, sandbox.Canonical(resolvePath(m.cwd, w)))
+		}
 	}
 	p.Readable = append(p.Readable, commandRoots(srv.path)...)
 	return p
@@ -405,9 +443,15 @@ func (m *MCPManager) Call(ctx context.Context, name, tool string, args map[strin
 	}
 	srv.mu.Lock()
 	offered := slices.ContainsFunc(srv.tools, func(t mcp.Tool) bool { return t.Name == tool })
+	readOnly := slices.ContainsFunc(srv.tools, func(t mcp.Tool) bool { return t.Name == tool && t.ReadOnly() })
 	srv.mu.Unlock()
 	if !offered {
 		return agent.ToolResult{}, fmt.Errorf("MCP server %s offers no tool %s", name, tool)
+	}
+	// Plan mode refuses a tool its server does not mark readOnlyHint, even
+	// if a stale reference to it is called. The hint is the server's claim.
+	if m.isReadOnly() && !readOnly {
+		return agent.ToolResult{}, fmt.Errorf("MCP server %s's tool %s is not marked read-only, and plan mode allows only those", name, tool)
 	}
 	res, err := proc.CallTool(ctx, tool, args, onProgress)
 	if err != nil {
