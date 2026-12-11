@@ -118,6 +118,7 @@ func TestCodeModeCyclesWhileTheSessionRuns(t *testing.T) {
 
 	// A run in progress keeps its tools.
 	s2 := openRunSession(t, fake.New(blockingReply(release, "done")))
+	ev := watch(t, s2)
 	if err := s2.Submit(context.Background(), "go", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +129,7 @@ func TestCodeModeCyclesWhileTheSessionRuns(t *testing.T) {
 		t.Errorf("mode during the run: %q", s2.CodeMode().Mode)
 	}
 	close(release)
+	ev.settled() // the run writes to the temp home until it ends
 }
 
 // Options.CodeMode opens a session in a mode whatever the settings say,

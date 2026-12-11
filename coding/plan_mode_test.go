@@ -145,6 +145,7 @@ func TestPlanModeSessionAPI(t *testing.T) {
 func TestPlanModeRefusedWhileTheAgentWorks(t *testing.T) {
 	release := make(chan struct{})
 	s := openRunSession(t, fake.New(blockingReply(release, "done")))
+	ev := watch(t, s)
 	if err := s.Submit(context.Background(), "go", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +156,7 @@ func TestPlanModeRefusedWhileTheAgentWorks(t *testing.T) {
 		t.Error("PlanMode() is on after a refused SetPlanMode")
 	}
 	close(release)
+	ev.settled() // the run writes to the temp home until it ends
 }
 
 // Plan mode takes write and edit out of the next request, keeps the read,
