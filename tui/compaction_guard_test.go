@@ -208,7 +208,7 @@ func TestCompactionLineFollowsEvents(t *testing.T) {
 		t.Fatalf("the line should be gone once the compaction ended: %q", live)
 	}
 	text := ansi.Strip(m.tr.text(m.r))
-	if !strings.Contains(text, "compacted automatically to fit the context window") || !strings.Contains(text, "Fix the parser") {
+	if !strings.Contains(text, "compacted automatically for the next turn") || !strings.Contains(text, "Fix the parser") {
 		t.Fatalf("transcript:\n%s", text)
 	}
 	// A progress event with no compaction under way is ignored.
