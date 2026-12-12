@@ -117,11 +117,14 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		m.sel.dragging = false
 		if !m.sel.active {
 			// A click, not a drag: on a code block's copy label it copies
-			// the block.
+			// the block, and on a reply's icon the whole reply.
 			p := m.sel.anchor
 			m.sel = selection{}
 			if code, ok := m.r.codeAt(m.vp.Line, m.vp.TotalLineCount(), p.line, p.col); ok {
 				return m.copyText(code, "copied code")
+			}
+			if reply, ok := m.r.replyAt(m.vp.Line, m.vp.TotalLineCount(), p.line, p.col); ok {
+				return m.copyText(reply, "copied response")
 			}
 			return nil
 		}

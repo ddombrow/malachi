@@ -49,14 +49,17 @@ type renderer struct {
 	ds     diffStyles
 	stream mdStream          // the reply being streamed, rendered so far
 	codes  map[string]string // code blocks drawn, for their copy labels: codeKey → source
-	width  int
-	isDark bool
-	icons  map[string]string
-	cwd    string // for shortening paths in tool summaries
+	// replies are the finished replies drawn, for copying one by clicking
+	// its icon, keyed by their first row.
+	replies map[string][]drawnReply
+	width   int
+	isDark  bool
+	icons   map[string]string
+	cwd     string // for shortening paths in tool summaries
 }
 
 func newRenderer(width int, isDark bool, icons, cwd string) *renderer {
-	return &renderer{st: newStyles(isDark), md: newMDStyles(isDark), ds: newDiffStyles(isDark), codes: map[string]string{}, width: width, isDark: isDark, icons: iconSet(icons), cwd: cwd}
+	return &renderer{st: newStyles(isDark), md: newMDStyles(isDark), ds: newDiffStyles(isDark), codes: map[string]string{}, replies: map[string][]drawnReply{}, width: width, isDark: isDark, icons: iconSet(icons), cwd: cwd}
 }
 
 // Every transcript item starts on a new line; the transcript adds the blank
@@ -161,7 +164,9 @@ func (r *renderer) assistantMessage(m *agent.AssistantMessage, thought time.Dura
 		parts = append(parts, item(r.thoughtMarker(thought, m.Usage)))
 	}
 	if text := m.Text(); strings.TrimSpace(text) != "" {
-		parts = append(parts, item(r.gutter(iconReply, lipgloss.NewStyle(), r.markdown(text))))
+		body := r.gutter(iconReply, lipgloss.NewStyle(), r.markdown(text))
+		r.rememberReply(body, text)
+		parts = append(parts, item(body))
 	}
 	switch m.StopReason {
 	case agent.StopError:

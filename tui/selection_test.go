@@ -230,3 +230,83 @@ func TestSelectionSkipsCopyLabel(t *testing.T) {
 		t.Fatalf("selection = %q", got)
 	}
 }
+
+// replyRows shows each reply in turn and returns the screen rows where
+// their icons are.
+func replyRows(t *testing.T, m *model, replies ...string) []int {
+	t.Helper()
+	for _, reply := range replies {
+		msg := agent.NewAssistantMessage("m")
+		msg.Content = []agent.Content{&agent.TextContent{Text: reply}}
+		m.Update(printMsg{func(r *renderer) string { return r.assistantMessage(msg, 0) }})
+	}
+	var rows []int
+	for i, l := range strings.Split(ansi.Strip(m.vp.View()), "\n") {
+		if strings.HasPrefix(l, m.r.icons[iconReply]) {
+			rows = append(rows, i)
+		}
+	}
+	if len(rows) != len(replies) {
+		t.Fatalf("found %d reply icons, want %d:\n%s", len(rows), len(replies), ansi.Strip(m.vp.View()))
+	}
+	return rows
+}
+
+func click(m *model, x, y int) tea.Cmd {
+	m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	_, cmd := m.Update(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
+	return cmd
+}
+
+// A click on a reply's icon copies the reply as written, markdown and all,
+// and two replies that begin alike each copy their own.
+func TestReplyIconCopiesTheReply(t *testing.T) {
+	clip := fakeClipboard(t)
+	m := newTestModel(t)
+	first := "Done.\n\n- **one** thing\n- another\n\n```go\nreturn 1\n```"
+	second := "Done.\n\nNothing else."
+	rows := replyRows(t, m, first, second)
+	for i, want := range []string{first, second} {
+		runCmd(click(m, 0, rows[i]))
+		if got := clip(); got != want {
+			t.Fatalf("reply %d: clipboard = %q, want %q", i, got, want)
+		}
+	}
+	if !strings.Contains(m.statusLine(), "copied response") {
+		t.Fatalf("status: %s", ansi.Strip(m.statusLine()))
+	}
+}
+
+// Only the icon copies: the reply's text is for selecting.
+func TestClickOnReplyTextDoesNotCopy(t *testing.T) {
+	m := newTestModel(t)
+	rows := replyRows(t, m, "Just text.")
+	if cmd := click(m, m.r.gutterWidth(iconReply)+1, rows[0]); cmd != nil {
+		t.Fatal("a click on the reply's text copied")
+	}
+}
+
+// Replies in a resumed session copy as well, and so do they after the
+// transcript is drawn again at a new width.
+func TestResumedReplyIconCopiesAfterResize(t *testing.T) {
+	clip := fakeClipboard(t)
+	m := newTestModel(t)
+	reply := agent.NewAssistantMessage("m")
+	reply.Content = []agent.Content{&agent.TextContent{Text: "From before: " + strings.Repeat("word ", 40)}}
+	m.s.Harness.ReplaceMessages([]agent.Message{agent.NewUserText("hi"), reply})
+	m.showSession(m.s)
+	m.Update(tea.WindowSizeMsg{Width: 70, Height: 30})
+	var row = -1
+	for i, l := range strings.Split(ansi.Strip(m.vp.View()), "\n") {
+		if strings.HasPrefix(l, m.r.icons[iconReply]) {
+			row = i
+		}
+	}
+	if row < 0 {
+		t.Fatalf("no reply icon:\n%s", ansi.Strip(m.vp.View()))
+	}
+	runCmd(click(m, 0, row))
+	if got := clip(); got != reply.Text() {
+		t.Fatalf("clipboard = %q", got)
+	}
+}

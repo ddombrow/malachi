@@ -118,7 +118,7 @@ to cancel, and use `/help` for the full command list.
 | `/sidebar` | Show or hide the sidebar (`ctrl+s`) |
 | `/diff` | Show or hide uncommitted changes beside the transcript (`ctrl+g`): a summary of the files, then each file's diff with an `[ ask ]` that puts it in the prompt |
 | `/help` | Show the full command list and key bindings |
-| `/copy`, `/quit` | Copy the transcript, exit |
+| `/copy`, `/quit` | Copy the latest response (or click any reply's icon to copy that one), exit |
 
 `/compact` and `/trim` are different tools: `/compact` is a lossy,
 model-written summary of the conversation, `/trim` is the mechanical
