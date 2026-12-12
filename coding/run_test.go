@@ -3,6 +3,7 @@ package coding
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -419,5 +420,36 @@ func TestHeldPromptTakesTheSessionWhenCompactionEnds(t *testing.T) {
 	got := userTexts(s.Harness.Messages())
 	if got[len(got)-1] != "held" || slices.Contains(got, "intruder") {
 		t.Fatalf("user turns: %v", got)
+	}
+}
+
+// A frontend that sees the session idle and then flushes its events must
+// receive the run's settle: shutdown in RPC does exactly that. The settle
+// is queued in the step that ends the run, so there is no moment between.
+func TestIdleSessionHasQueuedItsSettle(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		s := openRunSession(t, fake.New(fake.Text("done")))
+		var mu sync.Mutex
+		settled := false
+		s.Subscribe(func(e any) {
+			if _, ok := e.(AgentSettledEvent); ok {
+				mu.Lock()
+				settled = true
+				mu.Unlock()
+			}
+		})
+		if err := s.Submit(context.Background(), "go", ""); err != nil {
+			t.Fatal(err)
+		}
+		for s.State().Running {
+			runtime.Gosched()
+		}
+		s.Flush()
+		mu.Lock()
+		ok := settled
+		mu.Unlock()
+		if !ok {
+			t.Fatalf("iteration %d: idle, flushed, and no agent_settled", i)
+		}
 	}
 }

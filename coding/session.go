@@ -179,7 +179,10 @@ type Session struct {
 	// held across a call to a listener or into the harness, except for the
 	// harness's queue methods (Steer, FollowUp, Queued), which take only the
 	// harness's own lock: queueing and settling decide under runMu so a
-	// message cannot be queued to a run that has just settled.
+	// message cannot be queued to a run that has just settled. A run's
+	// AgentSettledEvent is published under it too, which only queues the
+	// event (bus.mu, never a listener), so a frontend that sees the session
+	// idle finds the settle already queued.
 	runMu      sync.Mutex
 	running    bool
 	compacting bool
@@ -188,6 +191,7 @@ type Session struct {
 	changing       bool
 	held           string
 	runCancel      context.CancelFunc
+	runCtx         context.Context // the run in progress, as startRunLocked made it
 	compactCancel  context.CancelFunc
 	autoCompactOff bool
 	// autoCompactReserve is the reserve automatic compaction keeps below the

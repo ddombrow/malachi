@@ -178,7 +178,7 @@ func (s *Session) Prompt(ctx context.Context, text string) error {
 // Callers hold runMu.
 func (s *Session) startRunLocked(ctx context.Context) context.Context {
 	runCtx, cancel := context.WithCancel(ctx)
-	s.running, s.runCancel = true, cancel
+	s.running, s.runCancel, s.runCtx = true, cancel, runCtx
 	return runCtx
 }
 
@@ -187,9 +187,9 @@ func (s *Session) run(ctx context.Context, text string) {
 	defer func() {
 		// An early return (aborted, or cancelled before it began) ends the
 		// run whatever is queued; Abort keeps the queue for the next prompt.
-		s.endRunIfIdle(ctx, true)
+		// After a run that settled on its own this does nothing.
 		s.checkGit() // reported before the run is said to be over
-		s.emit(AgentSettledEvent{})
+		s.endRunIfIdle(ctx, true)
 	}()
 
 	if ctx.Err() != nil {
@@ -241,6 +241,7 @@ func (s *Session) run(ctx context.Context, text string) {
 				continue
 			}
 		}
+		s.checkGit() // reported before the run is said to be over
 		if h := s.hooks; h != nil && h.beforeSettle != nil {
 			h.beforeSettle()
 		}
@@ -255,8 +256,17 @@ func (s *Session) run(ctx context.Context, text string) {
 // endRunIfIdle marks the run over and reports true, unless force is false,
 // the run is still live and messages are queued for it. It holds runMu across
 // the check and the change, so Submit cannot queue in between.
+//
+// It ends only the run whose context ctx is: once that run has ended, a call
+// for it does nothing, even if another run has started since. The run's
+// AgentSettledEvent is published in the same step, so anyone who finds the
+// session idle (State) and then flushes its events receives the settle.
 func (s *Session) endRunIfIdle(ctx context.Context, force bool) bool {
 	s.runMu.Lock()
+	if s.runCtx != ctx {
+		s.runMu.Unlock()
+		return true // already ended
+	}
 	if !force && ctx.Err() == nil {
 		if steer, follow := s.Harness.Queued(); len(steer)+len(follow) > 0 {
 			s.runMu.Unlock()
@@ -264,7 +274,8 @@ func (s *Session) endRunIfIdle(ctx context.Context, force bool) bool {
 		}
 	}
 	cancel := s.runCancel
-	s.running, s.runCancel = false, nil
+	s.running, s.runCancel, s.runCtx = false, nil, nil
+	s.emit(AgentSettledEvent{})
 	s.runMu.Unlock()
 	if cancel != nil {
 		cancel()
