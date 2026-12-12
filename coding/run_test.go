@@ -387,3 +387,37 @@ func TestFollowUpQueuedAsTheRunSettlesIsSent(t *testing.T) {
 		t.Fatalf("state after settling: %+v", st)
 	}
 }
+
+// The prompt held through a manual compaction owns the session the moment the
+// compaction gives it back: a prompt sent in that instant is refused, not
+// allowed to start a run that would turn the held one away.
+func TestHeldPromptTakesTheSessionWhenCompactionEnds(t *testing.T) {
+	release := make(chan struct{})
+	p := fake.New(blockingReply(release, goodSummary), fake.Text("answer to held"))
+	s := openRunSession(t, p)
+	s.Harness.ReplaceMessages(longConversation(15))
+	intruder := make(chan error, 1)
+	s.hooks = &runHooks{afterCompactionState: func() {
+		intruder <- s.Submit(context.Background(), "intruder", "")
+	}}
+	ev := watch(t, s)
+
+	done := make(chan error, 1)
+	go func() { _, err := s.Compact(context.Background(), ""); done <- err }()
+	ev.next("compaction_start", func(v any) bool { _, ok := v.(CompactionStartEvent); return ok })
+	if err := s.Submit(context.Background(), "held", ""); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-intruder; !errors.Is(err, ErrStreaming) {
+		t.Fatalf("a prompt sent as the compaction ended: want ErrStreaming, got %v", err)
+	}
+	ev.settled()
+	got := userTexts(s.Harness.Messages())
+	if got[len(got)-1] != "held" || slices.Contains(got, "intruder") {
+		t.Fatalf("user turns: %v", got)
+	}
+}

@@ -276,6 +276,9 @@ type runHooks struct {
 	// beforeSettle runs after a run's last look at its queue, just before it
 	// settles.
 	beforeSettle func()
+	// afterCompactionState runs once a compaction has given back the
+	// session, before its end is reported.
+	afterCompactionState func()
 }
 
 // Compact replaces the conversation's prefix with a summary the model writes,
@@ -296,12 +299,7 @@ func (s *Session) Compact(ctx context.Context, instructions string) (*SummarizeR
 	}
 	cctx := s.startCompactingLocked(ctx)
 	s.runMu.Unlock()
-	res, aborted, held, err := s.finishCompaction(cctx, CompactionManual, instructions, "")
-	if held != "" && !aborted {
-		// Sent from the session's own lifetime, not the compaction's, which
-		// is over.
-		_ = s.Submit(s.life, held, "")
-	}
+	res, _, err := s.finishCompaction(cctx, CompactionManual, instructions, "")
 	return res, err
 }
 
@@ -312,8 +310,7 @@ func (s *Session) compactDuring(ctx context.Context, reason CompactionReason, in
 	s.runMu.Lock()
 	cctx := s.startCompactingLocked(ctx)
 	s.runMu.Unlock()
-	res, aborted, _, err := s.finishCompaction(cctx, reason, instructions, pending)
-	return res, aborted, err
+	return s.finishCompaction(cctx, reason, instructions, pending)
 }
 
 // startCompactingLocked marks the session compacting and returns a context
@@ -324,27 +321,39 @@ func (s *Session) startCompactingLocked(ctx context.Context) context.Context {
 	return cctx
 }
 
-// finishCompaction runs the summary and reports it. It returns the result,
-// whether it was aborted, and the prompt held during it (manual only).
-func (s *Session) finishCompaction(ctx context.Context, reason CompactionReason, instructions, pending string) (*SummarizeResult, bool, string, error) {
+// finishCompaction runs the summary and reports it, returning the result and
+// whether it was aborted. A prompt held during a
+// manual compaction that was not aborted starts its run here, in the same
+// step that ends the compaction, so nothing else can take the session first.
+func (s *Session) finishCompaction(ctx context.Context, reason CompactionReason, instructions, pending string) (*SummarizeResult, bool, error) {
 	s.emit(CompactionStartEvent{Reason: reason})
 	res, err := s.Summarize(ctx, instructions, func(phase string) {
 		s.emit(CompactionProgressEvent{Reason: reason, Phase: phase})
 	})
 
 	s.runMu.Lock()
+	// A result means the transcript was replaced, even if an abort arrived
+	// while it was being written.
+	aborted := res == nil && (errors.Is(err, context.Canceled) || ctx.Err() != nil)
 	cancel := s.compactCancel
 	s.compacting, s.compactCancel = false, nil
 	held := s.held
 	s.held = ""
+	// Only a manual compaction holds prompts: one inside a run leaves
+	// s.running set, so Submit queues instead.
+	var heldCtx context.Context
+	if held != "" && !aborted && reason == CompactionManual {
+		// The session's own lifetime, not the compaction's, which is over.
+		heldCtx = s.startRunLocked(s.life)
+	}
 	s.runMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	if h := s.hooks; h != nil && h.afterCompactionState != nil {
+		h.afterCompactionState()
+	}
 
-	// A result means the transcript was replaced, even if an abort arrived
-	// while it was being written.
-	aborted := res == nil && (errors.Is(err, context.Canceled) || ctx.Err() != nil)
 	end := CompactionEndEvent{Reason: reason, Result: res}
 	switch {
 	case aborted:
@@ -359,7 +368,10 @@ func (s *Session) finishCompaction(ctx context.Context, reason CompactionReason,
 		end.WillRetry = true
 	}
 	s.emit(end)
-	return res, aborted, held, err
+	if heldCtx != nil {
+		go s.run(heldCtx, held)
+	}
+	return res, aborted, err
 }
 
 // Abort stops whatever the session is doing: a compaction, a run, or both.
