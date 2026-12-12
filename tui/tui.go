@@ -248,6 +248,9 @@ func (m *model) showSession(s *coding.Session) {
 		// One block: history() pairs tool results with their calls.
 		m.tr.add(func(r *renderer) string { return strings.Join(r.history(history), "") })
 	}
+	if notice := s.RecoveryNotice(); notice != "" {
+		m.tr.add(func(r *renderer) string { return item(r.st.toolErr.Render(notice)) })
+	}
 }
 
 // print appends a block to the transcript.

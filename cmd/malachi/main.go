@@ -130,6 +130,11 @@ func run() int {
 	}
 	defer s.Close()
 
+	if notice := s.RecoveryNotice(); notice != "" && (*printMode || *mode == "rpc") {
+		// The TUI says it in its transcript; stderr is outside the RPC stream.
+		fmt.Fprintln(os.Stderr, notice)
+	}
+
 	if *mode == "rpc" {
 		return rpcRun(s)
 	}

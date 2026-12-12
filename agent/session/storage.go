@@ -2,9 +2,11 @@ package session
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,12 +24,24 @@ type File struct {
 	mu      sync.Mutex
 	path    string
 	entries []*Entry
+	// torn is a final line Load could not parse because a write was cut
+	// short; validLen is the length of the file before it. The next Append
+	// sets torn aside and truncates it away, so the new entry does not join
+	// the fragment into a corrupt line in the middle of the file.
+	torn     []byte
+	validLen int64
+	// noNewline is set when the file's last entry is whole but not
+	// newline-terminated, so the next Append starts a new line first.
+	noNewline bool
 }
 
 // NewFile returns an empty, not-yet-created session at path.
 func NewFile(path string) *File { return &File{path: path} }
 
-// Load reads an existing session file.
+// Load reads an existing session file. A last line cut short (no newline,
+// not valid JSON) is what an interrupted Append leaves; it is dropped, Torn
+// reports it, and the next Append repairs the file. Load itself never writes.
+// A bad line anywhere else is corruption, and an error.
 func Load(path string) (*File, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -35,20 +49,62 @@ func Load(path string) (*File, error) {
 	}
 	defer f.Close()
 	sf := &File{path: path}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1024*1024), 256*1024*1024)
-	for n := 1; sc.Scan(); n++ {
-		line := sc.Bytes()
-		if len(strings.TrimSpace(string(line))) == 0 {
-			continue
+	r := bufio.NewReaderSize(f, 1024*1024)
+	var offset int64
+	for n := 1; ; n++ {
+		line, err := r.ReadBytes('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
 		}
-		var e Entry
-		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, fmt.Errorf("%s: invalid session entry on line %d: %w", path, n, err)
+		if len(line) == 0 {
+			break
 		}
-		sf.entries = append(sf.entries, &e)
+		last := errors.Is(err, io.EOF) // no newline: the file ends here
+		if len(bytes.TrimSpace(line)) > 0 {
+			var e Entry
+			if jerr := json.Unmarshal(line, &e); jerr != nil {
+				if last {
+					sf.torn, sf.validLen = line, offset
+					break
+				}
+				return nil, fmt.Errorf("%s: invalid session entry on line %d: %w", path, n, jerr)
+			}
+			sf.entries = append(sf.entries, &e)
+			sf.noNewline = last
+		}
+		offset += int64(len(line))
+		if last {
+			break
+		}
 	}
-	return sf, sc.Err()
+	return sf, nil
+}
+
+// Torn returns the size of an incomplete last entry Load dropped and the
+// file that Append sets it aside in, or 0 when there was none.
+func (f *File) Torn() (size int, savedAs string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.torn == nil {
+		return 0, ""
+	}
+	return len(f.torn), f.path + ".torn"
+}
+
+// repairLocked sets a torn tail aside in <path>.torn and cuts it from the
+// file. Callers hold mu.
+func (f *File) repairLocked() error {
+	if f.torn == nil {
+		return nil
+	}
+	if err := os.WriteFile(f.path+".torn", f.torn, 0o600); err != nil {
+		return fmt.Errorf("saving the incomplete last entry of %s: %w", f.path, err)
+	}
+	if err := os.Truncate(f.path, f.validLen); err != nil {
+		return err
+	}
+	f.torn = nil
+	return nil
 }
 
 func (f *File) Path() string { return f.path }
@@ -84,6 +140,12 @@ func (f *File) Append(e *Entry) error {
 	if err != nil {
 		return err
 	}
+	if err := f.repairLocked(); err != nil {
+		return err
+	}
+	if f.noNewline {
+		line = append([]byte{'\n'}, line...)
+	}
 	if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
 		return err
 	}
@@ -98,6 +160,7 @@ func (f *File) Append(e *Entry) error {
 	if err := fh.Close(); err != nil {
 		return err
 	}
+	f.noNewline = false
 	f.entries = append(f.entries, e)
 	return nil
 }

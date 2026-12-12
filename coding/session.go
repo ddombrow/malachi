@@ -533,6 +533,21 @@ func loadSession(path string) (*session.File, session.State, error) {
 	return f, session.Replay(session.BranchPath(f.Entries(), f.TipID())), nil
 }
 
+// RecoveryNotice says that the resumed session file ended in an entry cut
+// short by an interrupted write, which was dropped; "" otherwise. Frontends
+// show it once, as they open the session.
+func (s *Session) RecoveryNotice() string {
+	if s.file == nil {
+		return ""
+	}
+	size, savedAs := s.file.Torn()
+	if size == 0 {
+		return ""
+	}
+	return fmt.Sprintf("The session file ended in an incomplete entry (%d bytes, likely an interrupted write); it was dropped. "+
+		"It will be kept in %s when the session continues.", size, savedAs)
+}
+
 func (s *Session) buildPrompt(tools []*agent.Tool) string {
 	return BuildSystemPrompt(PromptOptions{
 		Cwd:          s.cwd,

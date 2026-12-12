@@ -379,3 +379,35 @@ func TestLocalAddress(t *testing.T) {
 		}
 	}
 }
+
+// Resuming a session whose last entry was cut short says so once, and the
+// session carries on with the entries before it.
+func TestResumeReportsATornSessionFile(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	path := filepath.Join(t.TempDir(), "torn.jsonl")
+	f := session.NewFile(path)
+	if err := f.Append(session.NewSessionInfo(cwd, "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Append(session.NewMessageEntry(agent.NewUserText("kept"))); err != nil {
+		t.Fatal(err)
+	}
+	fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fh.WriteString(`{"id":"cut`)
+	fh.Close()
+
+	s, err := Open(Options{Cwd: cwd, Home: home, Settings: &Settings{}, Provider: fake.New(), Resume: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if n := s.RecoveryNotice(); !strings.Contains(n, "incomplete entry") || !strings.Contains(n, path+".torn") {
+		t.Fatalf("notice: %q", n)
+	}
+	if got := userTexts(s.Harness.Messages()); len(got) != 1 || got[0] != "kept" {
+		t.Fatalf("resumed messages: %v", got)
+	}
+}

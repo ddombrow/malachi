@@ -143,3 +143,111 @@ func TestLatestIsTheNewestSessionThatLoads(t *testing.T) {
 		t.Fatalf("Latest must agree with List's first entry: %v, %v", infos, err)
 	}
 }
+
+// writeSession appends two entries the way the agent does and returns the
+// file's bytes.
+func writeSession(t *testing.T, path string) []byte {
+	t.Helper()
+	f := NewFile(path)
+	if err := f.Append(NewSessionInfo("/tmp", "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Append(NewMessageEntry(agent.NewUserText("first"))); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// An Append cut short leaves part of a line with no newline. Load keeps every
+// whole entry; the next Append sets the fragment aside and writes after the
+// last whole entry, so the file is valid again.
+func TestLoadRecoversFromATornLastEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.jsonl")
+	whole := writeSession(t, path)
+	fragment := `{"id":"zz","parent_id":"`
+	if err := os.WriteFile(path, append(whole, fragment...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := Load(path)
+	if err != nil {
+		t.Fatalf("a torn last entry should not stop the session loading: %v", err)
+	}
+	if n := len(f.Entries()); n != 2 {
+		t.Fatalf("entries = %d, want the 2 whole ones", n)
+	}
+	size, savedAs := f.Torn()
+	if size != len(fragment) || savedAs != path+".torn" {
+		t.Fatalf("Torn() = %d, %q", size, savedAs)
+	}
+	if b, _ := os.ReadFile(path); len(b) != len(whole)+len(fragment) {
+		t.Fatal("Load wrote to the file")
+	}
+
+	if err := f.Append(NewMessageEntry(agent.NewUserText("second"))); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path + ".torn"); string(b) != fragment {
+		t.Fatalf("set-aside fragment = %q", b)
+	}
+	g, err := Load(path)
+	if err != nil {
+		t.Fatalf("after the repair: %v", err)
+	}
+	if size, _ := g.Torn(); size != 0 {
+		t.Fatal("still torn after the repair")
+	}
+	st := Replay(BranchPath(g.Entries(), g.TipID()))
+	if len(st.Messages) != 2 || agent.MessageText(st.Messages[1]) != "second" {
+		t.Fatalf("replay: %+v", st.Messages)
+	}
+}
+
+// A bad line followed by more of the file is not an interrupted write.
+func TestLoadRefusesACorruptEntryBeforeTheEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.jsonl")
+	whole := writeSession(t, path)
+	i := strings.IndexByte(string(whole), '\n')
+	corrupt := string(whole[:i+1]) + "{not json\n" + string(whole[i+1:])
+	if err := os.WriteFile(path, []byte(corrupt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("want an error naming line 2, got %v", err)
+	}
+	// A whole last line that is bad, newline and all, is corruption too.
+	if err := os.WriteFile(path, append(whole, "{not json\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("a complete but invalid last line loaded")
+	}
+}
+
+// A whole last entry missing only its newline (written by something else) is
+// kept, and the next Append starts a line of its own.
+func TestAppendAfterAnUnterminatedLastEntry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.jsonl")
+	whole := writeSession(t, path)
+	if err := os.WriteFile(path, whole[:len(whole)-1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(path)
+	if err != nil || len(f.Entries()) != 2 {
+		t.Fatalf("Load: %v, %d entries", err, len(f.Entries()))
+	}
+	if size, _ := f.Torn(); size != 0 {
+		t.Fatal("a whole entry was reported torn")
+	}
+	if err := f.Append(NewMessageEntry(agent.NewUserText("second"))); err != nil {
+		t.Fatal(err)
+	}
+	g, err := Load(path)
+	if err != nil || len(g.Entries()) != 3 {
+		t.Fatalf("after Append: %v", err)
+	}
+}
