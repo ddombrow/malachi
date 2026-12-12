@@ -43,6 +43,11 @@ type Server struct {
 
 	ctx context.Context
 	bg  sync.WaitGroup // commands answered from a goroutine
+
+	// Stderr, when set, gets what the user should hear about a session the
+	// server switches to (a recovered session file), outside the protocol
+	// stream as at startup.
+	Stderr io.Writer
 }
 
 // New returns a server for s reading commands from in and writing to out.

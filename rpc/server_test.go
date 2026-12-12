@@ -703,3 +703,37 @@ func TestSetCodeMode(t *testing.T) {
 	}
 	c.close()
 }
+
+// Switching to a session whose last entry was cut short says so on Stderr,
+// outside the protocol stream, as startup does.
+func TestSwitchSessionReportsATornSessionFile(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	settings := &coding.Settings{DefaultProvider: "local", Providers: map[string]coding.ProviderConfig{
+		"local": {BaseURL: "http://127.0.0.1:1", DefaultModel: "m"},
+	}}
+	s, err := coding.Open(coding.Options{Cwd: cwd, Home: home, Settings: settings, Provider: fake.New(fake.Text("one"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := serve(t, s)
+	var stderr strings.Builder
+	c.sv.Stderr = &stderr
+	c.send(`{"id":1,"type":"prompt","message":"first"}`)
+	c.event("agent_settled")
+	path := c.sv.Session().Path()
+	fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fh.WriteString(`{"id":"cut`)
+	fh.Close()
+
+	c.send(fmt.Sprintf(`{"id":2,"type":"switch_session","sessionPath":%q}`, path))
+	if r := c.response(2); r["success"] != true {
+		t.Fatalf("switch_session: %v", r)
+	}
+	if !strings.Contains(stderr.String(), "incomplete entry") {
+		t.Fatalf("stderr: %q", stderr.String())
+	}
+	c.close()
+}

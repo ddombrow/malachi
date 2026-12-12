@@ -306,6 +306,9 @@ func (sv *Server) reopen(s *coding.Session, id any, typ, resume string) {
 		sv.fail(id, typ, err.Error())
 		return
 	}
+	if n := next.RecoveryNotice(); n != "" && sv.Stderr != nil {
+		fmt.Fprintln(sv.Stderr, n)
+	}
 	// Events still queued on the old session are delivered before the switch.
 	s.Flush()
 	sv.detach()

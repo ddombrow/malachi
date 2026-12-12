@@ -257,6 +257,7 @@ func printRun(s *coding.Session, prompt, mode string) int {
 // stdout belongs to the protocol.
 func rpcRun(s *coding.Session) int {
 	sv := rpc.New(s, os.Stdin, os.Stdout)
+	sv.Stderr = os.Stderr
 	err := sv.Run(context.Background())
 	// new_session and switch_session replace the session; the one opened
 	// here is closed by run's defer, the last one here.
