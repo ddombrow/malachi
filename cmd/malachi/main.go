@@ -200,6 +200,9 @@ func printRun(s *coding.Session, prompt, mode string) int {
 		if gc, ok := e.(coding.GitHooksChangedEvent); ok {
 			fmt.Fprintln(os.Stderr, gc.Notice())
 		}
+		if line := compactionNotice(e); line != "" {
+			fmt.Fprintln(os.Stderr, line)
+		}
 	})
 	s.Harness.Subscribe(func(e agent.Event) {
 		if end, ok := e.(*agent.MessageEndEvent); ok {
@@ -229,25 +232,11 @@ func printRun(s *coding.Session, prompt, mode string) int {
 		}
 	})
 
-	// A conversation past the configured window is compacted before it is
-	// sent; Prompt does that. The one-shot path says so plainly, since there
-	// is no status line to show progress on.
-	_, _, compacting := s.NeedsCompaction()
-	compacting = compacting && s.AutoCompactionEnabled()
-	if compacting {
-		estimated, threshold, _ := s.NeedsCompaction()
-		fmt.Fprintf(os.Stderr, "malachi: compacting %d tokens over %d before sending\n", estimated, threshold)
-	}
 	if err := s.Prompt(ctx, prompt); err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
 		return 1
 	}
-	s.Flush() // the session's last events, such as a git hooks warning
-	if msgs := s.Harness.Messages(); compacting && len(msgs) > 0 {
-		if _, ok := msgs[0].(*agent.CompactionSummaryMessage); !ok {
-			fmt.Fprintln(os.Stderr, "malachi: auto-compaction failed; the prompt was sent anyway (see /session for the log)")
-		}
-	}
+	s.Flush() // the session's last events: a compaction's end, a git hooks warning
 	if err := s.PersistError(); err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
 	}
@@ -256,6 +245,38 @@ func printRun(s *coding.Session, prompt, mode string) int {
 		return 1
 	}
 	return 0
+}
+
+// compactionNotice is what print mode says on stderr about an automatic
+// compaction, which Prompt runs after a turn that leaves the conversation
+// past the threshold, or to rescue a request the provider rejected for size.
+// There is no status line to show it on, so its start and end are a line
+// each. Anything else is "".
+func compactionNotice(e any) string {
+	switch ev := e.(type) {
+	case coding.CompactionStartEvent:
+		switch ev.Reason {
+		case coding.CompactionThreshold:
+			return "malachi: compacting the conversation for the next turn"
+		case coding.CompactionOverflow:
+			return "malachi: the provider rejected the request for size; compacting to retry"
+		}
+	case coding.CompactionEndEvent:
+		switch {
+		case ev.Reason == coding.CompactionManual:
+		case ev.Aborted:
+			return "malachi: compaction cancelled; the conversation is unchanged"
+		case ev.ErrorMessage != "":
+			return "malachi: compaction failed; the conversation is unchanged: " + ev.ErrorMessage
+		case ev.Result != nil:
+			line := fmt.Sprintf("malachi: compacted %d messages into a summary, kept %d", ev.Result.Replaced, ev.Result.Kept)
+			for _, w := range ev.Result.Warnings {
+				line += "\nmalachi: warning: " + w
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 // rpcRun serves the session headless until stdin closes. Project trust is
