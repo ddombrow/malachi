@@ -266,8 +266,14 @@ func TestConcurrentSettersAndRunsSeeConsistentState(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		for range rounds {
-			unexpected("Prompt", s.Prompt(ctx, "go"))
+		// Refusals return at once, so every attempt can land while a setter
+		// holds the session, leaving no request to check. Keep going until
+		// one run has gone through; the setters stop after their rounds.
+		ran := false
+		for i := 0; i < rounds || !ran; i++ {
+			err := s.Prompt(ctx, "go")
+			ran = ran || err == nil
+			unexpected("Prompt", err)
 		}
 	}()
 	go func() {
