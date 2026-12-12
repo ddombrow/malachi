@@ -1,10 +1,62 @@
-# Context management and compaction
+# Context management and compaction, shipped
 
-Where the request view, the transcript, and the session file stand, and what
-still has to be built. Written after microcompaction shipped (`809320e`),
+Every stage below has shipped, and so has the automatic compaction this plan
+put off. What follows this section is the plan as written, kept for its
+reasoning; where it and the code disagree, the code and the README (the
+`/compact`, `/trim` and `/autocompact` rows and the paragraph after the
+commands table) are right.
+
+## How it turned out
+
+- **Stage 1, `/trim`.** As planned: `/trim [bytes]` is the mechanical trim,
+  `/compact [note]` the summary (`98486b7`, `7847eae`).
+- **Stage 2, derived ceiling.** As planned, with `ContextWindow` defaulting to
+  128 000 (`ee5d2dc`, `da5e76c`). A model's window now comes first from the
+  provider's `contextWindows`, then the provider's model list (`GET /models`),
+  then `contextWindow` (`1bb01c8`).
+- **Automatic tool trimming is off by default** (`7e05570`): done on its own it
+  took output the model still needed. The request-view trim described under
+  "What exists today" runs on `/trim`, or always with
+  `"trimToolOutput": true`.
+- **Stage 3, gauge.** Shipped as window fill, not tool share (`ee5d2dc`).
+- **Stage 4, `/compact`.** Shipped as planned in its shape: tau's `compaction`
+  entry with `first_kept_entry_id`, a direct provider call with no tools,
+  written only once accepted, and printed into the transcript (`b7ab8dc` and
+  the October 5 fixes). The summary also lists the files changed and read
+  (`2e13457`). Two departures:
+  - *Validation warns rather than retries.* `validateSummary` checks length,
+    headings and the names the session kept returning to (`cafb102`,
+    `52181a3`); a summary that misses them is kept and its warnings shown.
+    The only retry is a larger output budget when the summary hits the
+    output limit, and one still cut short is refused (`2173641`, `004d412`).
+    The ledger fallback went with the ledger (`3128ec4`).
+  - *The full-replay escape hatch* is `session.ReplayAll`, but no command
+    exposes it yet.
+- **Stage 5, progress.** Named phases (`summarizing`, `validating`,
+  `writing`) with a running byte count while summarizing, not a percentage:
+  a summary has no length it must reach (`1518a02`).
+- **Stage 6.** Superseded, as noted below.
+- **Stage 7, overflow recovery.** A request the provider rejects for size
+  compacts and retries once (`38510d4`).
+- **Automatic compaction**, listed below under "Explicitly not doing", shipped
+  once stage 2 supplied the window. It runs after a turn that leaves the
+  conversation past the window less a reserve (an eighth of the window, at
+  least 16 000 tokens, capped at half), keeping that room for the next turn
+  (`38510d4`, `e44923b`, `28b7f57`). The reserve is
+  `"autoCompactReserveTokens"`, `/autocompact` for one session, and
+  `set_auto_compact_reserve` over RPC (`ab5d52a`, `274a095`, `3ec1789`).
+  A prompt sent during a manual compaction is held and sent after it
+  (`288c314`, `eb799e5`).
+
+The rest of this document is the plan as it was written.
+
+---
+
+Where the request view, the transcript, and the session file stood, and what
+still had to be built. Written after microcompaction shipped (`809320e`),
 observability landed (`2d36eaf`), and context measurement landed (`7401383`).
 
-## What exists today
+## What existed then
 
 Two independent mechanisms, both deliberate:
 
@@ -180,6 +232,7 @@ safety net for a wrong `ContextWindow`, and stages 2–3 make that less likely;
   cheap; keep the history.
 - **Auto-trigger** until there is a window and a policy. Guessing a threshold
   before stage 2 produced the numbers to justify it is how sessions end up
-  mysteriously forgetting things.
+  mysteriously forgetting things. *(Since done, once stage 2 supplied the
+  window: see "How it turned out" above.)*
 - **A second representation of tool facts.** The ledger is exact and free; a
   model rewriting it would only add error.
