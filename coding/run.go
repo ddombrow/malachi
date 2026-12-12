@@ -188,6 +188,7 @@ func (s *Session) run(ctx context.Context, text string) {
 		// An early return (aborted, or cancelled before it began) ends the
 		// run whatever is queued; Abort keeps the queue for the next prompt.
 		s.endRunIfIdle(ctx, true)
+		s.checkGit() // reported before the run is said to be over
 		s.emit(AgentSettledEvent{})
 	}()
 

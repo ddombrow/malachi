@@ -18,6 +18,8 @@ events, and sessions, and reads tau session files.
 >
 > - Inside the project the model can delete or rewrite anything, including
 >   `.git/hooks`, which run outside the sandbox when *you* next use git.
+>   malachi warns you when a command changes what git would run (see
+>   below), but it cannot stop it.
 > - Everything a tool returns is sent to your model provider, network on or
 >   off, and with the network on whatever a command can read it can send
 >   anywhere.
@@ -187,8 +189,9 @@ session reports `compaction_start`/`_progress`/`_end`, `queue_update`,
 changed its tools or went stale; carries `mcp` as `get_state` does),
 `jobs_changed` (a background job started or ended; carries `jobs` as
 `get_state` does), `code_mode_changed` (carries `codeMode` as `get_state`
-does), `plan_mode_changed` (carries `planMode`) and `agent_settled` (all
-work for a prompt is done).
+does), `plan_mode_changed` (carries `planMode`), `git_hooks_changed` (a
+command changed what git runs outside the sandbox; carries `repo` and
+`changes`) and `agent_settled` (all work for a prompt is done).
 
 Differences from tau, checked by `rpc/golden_test.go`: `compact` and
 `get_available_models` are answered from a goroutine, so their responses can
@@ -969,7 +972,18 @@ What it does not stop:
 
 - **Anything in the project.** The model can delete or rewrite files there.
   That includes `.git/hooks`, which run with no sandbox when *you* next use
-  git.
+  git. Commits need `.git` writable, and Landlock cannot keep part of a
+  writable directory read-only, so malachi watches instead: after each tool
+  call, when a background job ends and when a run finishes, it looks at
+  what git would run and warns you about anything new. That is a hook added
+  or changed (in `.git/hooks`, `core.hooksPath`, submodules or a linked
+  worktree's repository), configuration that names a program
+  (`core.fsmonitor`, `core.sshCommand`, a diff or merge driver, a filter, an
+  `ext::` remote, an include, or any key it does not know to be harmless),
+  and `.git` itself being replaced. Ordinary changes, such as remotes,
+  branches and `user.email`, pass quietly. It warns after the fact, so look
+  before you next run git there. A background job that keeps running can
+  change things between those looks.
 - **Anything readable and not hidden** can be read: everything outside your
   home directory, and the readable directories inside it. With the network
   on it can be sent somewhere. Whatever a tool returns is sent to the model

@@ -196,6 +196,11 @@ func printRun(s *coding.Session, prompt, mode string) int {
 
 	var last *agent.AssistantMessage
 	enc := json.NewEncoder(os.Stdout)
+	s.Subscribe(func(e any) {
+		if gc, ok := e.(coding.GitHooksChangedEvent); ok {
+			fmt.Fprintln(os.Stderr, gc.Notice())
+		}
+	})
 	s.Harness.Subscribe(func(e agent.Event) {
 		if end, ok := e.(*agent.MessageEndEvent); ok {
 			if a, ok := end.Message.(*agent.AssistantMessage); ok {
@@ -237,6 +242,7 @@ func printRun(s *coding.Session, prompt, mode string) int {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
 		return 1
 	}
+	s.Flush() // the session's last events, such as a git hooks warning
 	if msgs := s.Harness.Messages(); compacting && len(msgs) > 0 {
 		if _, ok := msgs[0].(*agent.CompactionSummaryMessage); !ok {
 			fmt.Fprintln(os.Stderr, "malachi: auto-compaction failed; the prompt was sent anyway (see /session for the log)")

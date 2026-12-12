@@ -948,3 +948,13 @@ func TestThinkingMarkerWithoutTiming(t *testing.T) {
 		t.Fatalf("got %q", out)
 	}
 }
+
+func TestGitHooksWarningIsShown(t *testing.T) {
+	m := newTestModel(t)
+	out := shown(m, func() tea.Cmd {
+		return m.handleEvent(coding.GitHooksChangedEvent{Repo: "/p", Changes: []string{"added .git/hooks/pre-commit"}})
+	})
+	if !strings.Contains(out, "changed what git runs outside the sandbox in /p") || !strings.Contains(out, "added .git/hooks/pre-commit") {
+		t.Fatalf("warning: %s", out)
+	}
+}

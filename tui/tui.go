@@ -652,6 +652,11 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		m.syncMCP(ev.State)
 	case coding.JobsChangedEvent:
 		m.syncJobs(ev.State)
+	case coding.GitHooksChangedEvent:
+		notice := ev.Notice()
+		return m.print(func(r *renderer) string {
+			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
+		})
 	case coding.CompactionStartEvent:
 		m.phaseReason, m.phaseStart = ev.Reason, time.Now()
 		m.phase = compactionHead(ev.Reason)

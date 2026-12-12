@@ -398,6 +398,9 @@ func eventJSON(e any) ([]byte, error) {
 	if jc, ok := e.(coding.JobsChangedEvent); ok {
 		return json.Marshal(map[string]any{"type": "jobs_changed", "jobs": jobsOf(jc.State)})
 	}
+	if gc, ok := e.(coding.GitHooksChangedEvent); ok {
+		return json.Marshal(map[string]any{"type": "git_hooks_changed", "repo": gc.Repo, "changes": gc.Changes})
+	}
 	if _, ok := e.(*agent.AgentEndEvent); ok {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil {

@@ -88,6 +88,9 @@ type Options struct {
 	// jobs are the background jobs of the session this one replaces, which
 	// carry on under the new one.
 	jobs *jobManager
+	// git is the replaced session's watch on what git runs, so a change
+	// made just before /new is still reported.
+	git *gitWatch
 }
 
 // Session is the coding-agent environment around a Harness: tools rooted at
@@ -124,6 +127,7 @@ type Session struct {
 	codeMode   codeModeCounter
 	mcp        *MCPManager
 	jobs       *jobManager // background jobs; nil once handed to a reopened session
+	git        *gitWatch   // what git runs outside the sandbox; see gitwatch.go
 	header     []*session.Entry
 	persistErr error
 	diag       *Diagnostics
@@ -427,6 +431,10 @@ func Open(opts Options) (*Session, error) {
 		mode = opts.CodeMode
 	}
 	codeMode := mode != CodeModeOff
+	s.git = opts.git
+	if s.git == nil {
+		s.git = newGitWatch(cwd)
+	}
 	freshMCP := opts.mcp == nil
 	s.mcp = opts.mcp
 	if freshMCP {
@@ -513,8 +521,15 @@ func Open(opts Options) (*Session, error) {
 	if opts.Provider == nil {
 		s.prefetchModels()
 	}
+	// Anything that runs a command or writes a file may have changed what
+	// git runs: look after each tool call, and when a job starts or ends.
+	s.Harness.Subscribe(func(e agent.Event) {
+		if _, ok := e.(*agent.ToolExecutionEndEvent); ok {
+			s.checkGit()
+		}
+	})
 	s.mcp.bind(s.sandboxPolicy, s.mcpChanged, codeMode)
-	s.jobs.bind(func() { s.emit(JobsChangedEvent{State: s.Jobs()}) })
+	s.jobs.bind(s.jobsChanged)
 	if freshMCP {
 		s.mcp.startAll()
 	}
@@ -1039,11 +1054,11 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 		opts.Model = s.Provider().Name + "/" + s.Model()
 		opts.ThinkingLevel = s.ThinkingLevel()
 	}
-	opts.mcp, opts.jobs = s.mcp, s.jobs
+	opts.mcp, opts.jobs, opts.git = s.mcp, s.jobs, s.git
 	next, err := Open(opts)
 	if err != nil {
 		s.mcp.bind(s.sandboxPolicy, s.mcpChanged, s.CodeMode().Enabled)
-		s.jobs.bind(func() { s.emit(JobsChangedEvent{State: s.Jobs()}) })
+		s.jobs.bind(s.jobsChanged)
 		return nil, err
 	}
 	s.mcp, s.jobs = nil, nil // handed over
@@ -1231,4 +1246,20 @@ func addRoot(roots []string, root string) []string {
 func withinPath(path, root string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+}
+
+func (s *Session) jobsChanged() {
+	s.emit(JobsChangedEvent{State: s.Jobs()})
+	s.checkGit() // a job that ended may have left something behind
+}
+
+// checkGit reports what commands changed in what git runs outside the
+// sandbox since the last look. With the sandbox off nothing is confined, so
+// a hook adds nothing a command could not already do, and only the
+// baseline moves.
+func (s *Session) checkGit() {
+	ev, changed := s.git.check()
+	if changed && s.sandboxPolicy().Enabled {
+		s.emit(ev)
+	}
 }
