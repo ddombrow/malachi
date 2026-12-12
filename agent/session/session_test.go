@@ -191,7 +191,7 @@ func TestLoadRecoversFromATornLastEntry(t *testing.T) {
 	if err := f.Append(NewMessageEntry(agent.NewUserText("second"))); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(path + ".torn"); string(b) != fragment {
+	if b, _ := os.ReadFile(path + ".torn"); string(b) != fragment+"\n" {
 		t.Fatalf("set-aside fragment = %q", b)
 	}
 	g, err := Load(path)

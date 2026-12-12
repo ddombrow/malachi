@@ -91,13 +91,26 @@ func (f *File) Torn() (size int, savedAs string) {
 	return len(f.torn), f.path + ".torn"
 }
 
-// repairLocked sets a torn tail aside in <path>.torn and cuts it from the
+func appendFile(path string, b []byte) error {
+	fh, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := fh.Write(b); err != nil {
+		fh.Close()
+		return err
+	}
+	return fh.Close()
+}
+
+// repairLocked adds a torn tail to <path>.torn and cuts it from the
 // file. Callers hold mu.
 func (f *File) repairLocked() error {
 	if f.torn == nil {
 		return nil
 	}
-	if err := os.WriteFile(f.path+".torn", f.torn, 0o600); err != nil {
+	// Appended, one fragment a line, so an earlier one is not lost.
+	if err := appendFile(f.path+".torn", append(f.torn, '\n')); err != nil {
 		return fmt.Errorf("saving the incomplete last entry of %s: %w", f.path, err)
 	}
 	if err := os.Truncate(f.path, f.validLen); err != nil {
