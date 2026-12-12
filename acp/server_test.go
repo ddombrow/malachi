@@ -779,3 +779,53 @@ func TestAutoCompactCommand(t *testing.T) {
 		t.Fatalf("default did not restore the setting: %d", as.s.AutoCompactReserve())
 	}
 }
+
+// Loading a session whose last entry was cut short by an interrupted write
+// says so: as a notice to a client that takes them, else at the start of the
+// first reply.
+func TestLoadingATornSessionWarns(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	c := start(t, home, testSettings(), fake.New(fake.Text("Paris.")))
+	c.initialize()
+	id, _ := c.newSession(cwd)
+	if stop, _ := c.prompt(id, "capital of France?"); stop != "end_turn" {
+		t.Fatal(stop)
+	}
+	tear := func() {
+		t.Helper()
+		path := filepath.Join(coding.SessionsDir(home, cwd), id+".jsonl")
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fh.WriteString(`{"id":"cut`)
+		fh.Close()
+	}
+	load := func(c *client) []map[string]any {
+		t.Helper()
+		resp, us := c.await(c.call("session/load", map[string]any{"sessionId": id, "cwd": cwd, "mcpServers": []any{}}))
+		result(t, resp)
+		return us
+	}
+
+	tear()
+	c2 := start(t, home, testSettings())
+	resp, _ := c2.await(c2.call("initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"session": map[string]any{"notices": map[string]any{}}}}))
+	result(t, resp)
+	if us := load(c2); text(us, "agent_message_chunk") != "Paris." {
+		t.Fatalf("replay: %v", us)
+	}
+	n := c2.until("notice", func(u map[string]any) bool { return u["sessionUpdate"] == "notice" })
+	if n["severity"] != "warning" || !strings.Contains(n["title"].(string), "incomplete entry") {
+		t.Fatalf("notice: %v", n)
+	}
+
+	// Nothing was appended, so the file is still torn for the next client.
+	c3 := start(t, home, testSettings(), fake.New(fake.Text("Berlin.")))
+	c3.initialize()
+	load(c3)
+	reply := text(func() []map[string]any { _, us := c3.prompt(id, "and Germany?"); return us }(), "agent_message_chunk")
+	if !strings.HasPrefix(reply, "**The session file ended in an incomplete entry") || !strings.HasSuffix(reply, "Berlin.") {
+		t.Fatalf("first reply: %q", reply)
+	}
+}

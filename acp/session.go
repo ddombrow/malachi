@@ -39,7 +39,7 @@ type acpSession struct {
 	// models is the provider's live model list, nil until fetched.
 	models      []string
 	compactions int
-	// warned is set once the sandbox's notice, if any, has been given.
+	// warned is set once the session's notices, if any, have been given.
 	warned bool
 	// before holds an edited file's text from when its tool call started,
 	// by call id, so the call's end can show the change as a diff.
@@ -499,16 +499,20 @@ func (as *acpSession) replay() {
 }
 
 // opened runs once the client has the session's id: the commands it has,
-// and a warning when the sandbox is off or cannot confine commands here.
+// and the session's notices (see notices).
 func (as *acpSession) opened() {
 	as.advertise()
 	if as.sv.clientCaps().Session.Notices == nil {
 		return // said at the start of the first turn instead
 	}
-	if n := as.s.Sandbox().Notice(); n != "" {
-		as.mu.Lock()
-		as.warned = true
-		as.mu.Unlock()
+	ns := as.notices()
+	if len(ns) == 0 {
+		return
+	}
+	as.mu.Lock()
+	as.warned = true
+	as.mu.Unlock()
+	for _, n := range ns {
 		as.update(noticeUpdate{SessionUpdate: "notice", Severity: "warning", Title: n})
 	}
 }
@@ -520,9 +524,25 @@ func (as *acpSession) warnFirstTurn() {
 	warned := as.warned
 	as.warned = true
 	as.mu.Unlock()
-	if n := as.s.Sandbox().Notice(); !warned && n != "" {
+	if warned {
+		return
+	}
+	for _, n := range as.notices() {
 		as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock("**" + n + "**\n\n")})
 	}
+}
+
+// notices are what the user is told once about the session as it opens: a
+// sandbox that is off or cannot confine commands here, and a resumed session
+// file whose incomplete last entry was dropped.
+func (as *acpSession) notices() []string {
+	var out []string
+	for _, n := range []string{as.s.Sandbox().Notice(), as.s.RecoveryNotice()} {
+		if n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // addDirectories makes the client's additional workspace roots readable for
