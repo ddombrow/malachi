@@ -116,23 +116,30 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 	default:
 		return fmt.Errorf("unknown streaming behavior %q (want %q or %q)", behavior, BehaviorSteer, BehaviorFollowUp)
 	}
+	// A queued /skill:<name> goes as the skill, as a prompt does (in run); a
+	// held prompt is expanded when it is sent, so an aborted compaction hands
+	// back what was typed. Expanded before taking runMu: it reads files.
+	var queued agent.Message
+	if behavior != "" {
+		expanded, _ := expandSkill(s.Skills().Skills, text)
+		queued = agent.NewUserText(expanded)
+	}
 	s.runMu.Lock()
 	switch {
 	case s.running:
-		s.runMu.Unlock()
-		// A queued /skill:<name> goes as the skill, as a prompt does (in
-		// run); a held prompt is expanded when it is sent, so an aborted
-		// compaction hands back what was typed.
-		expanded, _ := expandSkill(s.Skills().Skills, text)
-		msg := agent.NewUserText(expanded)
+		// Queued under runMu: the run settles under it too (endRunIfIdle),
+		// so the message goes either to this run or, if it has settled,
+		// starts a new one below. It cannot land in a queue nobody drains.
 		switch behavior {
 		case BehaviorSteer:
-			s.Harness.Steer(msg)
+			s.Harness.Steer(queued)
 		case BehaviorFollowUp:
-			s.Harness.FollowUp(msg)
+			s.Harness.FollowUp(queued)
 		default:
+			s.runMu.Unlock()
 			return ErrStreaming
 		}
+		s.runMu.Unlock()
 		s.emitQueue()
 		return nil
 	case s.compacting:
@@ -178,13 +185,9 @@ func (s *Session) startRunLocked(ctx context.Context) context.Context {
 // run does the work for one submitted prompt.
 func (s *Session) run(ctx context.Context, text string) {
 	defer func() {
-		s.runMu.Lock()
-		cancel := s.runCancel
-		s.running, s.runCancel = false, nil
-		s.runMu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
+		// An early return (aborted, or cancelled before it began) ends the
+		// run whatever is queued; Abort keeps the queue for the next prompt.
+		s.endRunIfIdle(ctx, true)
 		s.emit(AgentSettledEvent{})
 	}()
 
@@ -237,8 +240,42 @@ func (s *Session) run(ctx context.Context, text string) {
 				continue
 			}
 		}
-		break
+		if h := s.hooks; h != nil && h.beforeSettle != nil {
+			h.beforeSettle()
+		}
+		// Settle only if nothing was queued since the look above; checked
+		// and settled under runMu, which Submit queues under.
+		if s.endRunIfIdle(ctx, false) {
+			return
+		}
 	}
+}
+
+// endRunIfIdle marks the run over and reports true, unless force is false,
+// the run is still live and messages are queued for it. It holds runMu across
+// the check and the change, so Submit cannot queue in between.
+func (s *Session) endRunIfIdle(ctx context.Context, force bool) bool {
+	s.runMu.Lock()
+	if !force && ctx.Err() == nil {
+		if steer, follow := s.Harness.Queued(); len(steer)+len(follow) > 0 {
+			s.runMu.Unlock()
+			return false
+		}
+	}
+	cancel := s.runCancel
+	s.running, s.runCancel = false, nil
+	s.runMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return true
+}
+
+// runHooks are test-only callbacks inside the run lifecycle's windows.
+type runHooks struct {
+	// beforeSettle runs after a run's last look at its queue, just before it
+	// settles.
+	beforeSettle func()
 }
 
 // Compact replaces the conversation's prefix with a summary the model writes,

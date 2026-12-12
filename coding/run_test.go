@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -359,5 +360,30 @@ func TestCompactWithNothingToFoldReportsNoEvents(t *testing.T) {
 	s.emit(AgentSettledEvent{}) // a marker: everything before it has been delivered
 	if v := ev.next("anything", func(any) bool { return true }); v != (AgentSettledEvent{}) {
 		t.Fatalf("a refused compaction reported %T", v)
+	}
+}
+
+// A follow-up queued after the run's last look at its queue, as it was about
+// to settle, is still sent: the run does not settle over it.
+func TestFollowUpQueuedAsTheRunSettlesIsSent(t *testing.T) {
+	s := openRunSession(t, fake.New(fake.Text("first"), fake.Text("answer to late")))
+	var once sync.Once
+	submitErr := make(chan error, 1)
+	s.hooks = &runHooks{beforeSettle: func() {
+		once.Do(func() { submitErr <- s.Submit(context.Background(), "late", BehaviorFollowUp) })
+	}}
+	ev := watch(t, s)
+	if err := s.Submit(context.Background(), "start", ""); err != nil {
+		t.Fatal(err)
+	}
+	ev.settled()
+	if err := <-submitErr; err != nil {
+		t.Fatalf("follow-up refused: %v", err)
+	}
+	if got := userTexts(s.Harness.Messages()); strings.Join(got, "|") != "start|late" {
+		t.Fatalf("user turns: %v", got)
+	}
+	if st := s.State(); st.Running || st.FollowUp != 0 {
+		t.Fatalf("state after settling: %+v", st)
 	}
 }

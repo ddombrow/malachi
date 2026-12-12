@@ -171,8 +171,11 @@ type Session struct {
 	// bus delivers agent and session events to Subscribe listeners.
 	bus *eventBus
 
-	// Run state; see run.go. runMu guards these and nothing else, so it is
-	// never held across a call into the harness or a listener.
+	// Run state; see run.go. runMu guards these and nothing else. It is never
+	// held across a call to a listener or into the harness, except for the
+	// harness's queue methods (Steer, FollowUp, Queued), which take only the
+	// harness's own lock: queueing and settling decide under runMu so a
+	// message cannot be queued to a run that has just settled.
 	runMu      sync.Mutex
 	running    bool
 	compacting bool
@@ -193,6 +196,9 @@ type Session struct {
 	// as a prompt held through a compaction, ends with the session.
 	life       context.Context
 	lifeCancel context.CancelFunc
+	// hooks lets tests act inside the run lifecycle's windows; nil outside
+	// tests.
+	hooks *runHooks
 	// sessionID is the routing and prompt-cache hint the loop sends. Anything
 	// else calling the provider directly has to send it too: a gateway that
 	// requires the header answers 400 when it is missing.
