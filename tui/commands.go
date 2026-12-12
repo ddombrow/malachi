@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 const helpText = `Commands:
   /model [ref]        pick a model, or switch (e.g. /model gemini-4-argon, /model openai/gpt-5.1)
+  /provider [name]    pick a provider, then one of its models (e.g. /provider openrouter)
   /thinking [level]   pick or set the reasoning level
   /compact [note]    summarize the conversation with the agent
   /trim [bytes]      trim old tool output before the next request
@@ -113,6 +115,8 @@ func (m *model) command(line string) tea.Cmd {
 		})
 	case "model":
 		return m.modelCommand(arg)
+	case "provider":
+		return m.providerCommand(arg)
 	case "mcp":
 		return m.mcpCommand(arg)
 	case "thinking":
@@ -479,18 +483,63 @@ func (m *model) modelCommand(arg string) tea.Cmd {
 	if arg != "" {
 		return m.setModel(arg)
 	}
-	s := m.s
-	p := newPicker(s.Provider().Name+" model", s.Model(), nil, m.setModel)
+	return m.openModelPicker(m.s.Provider().Name+" model", m.s.Model(), m.s.Models, m.setModel)
+}
+
+// openModelPicker opens a picker that spins until list returns, fetched off
+// the UI goroutine.
+func (m *model) openModelPicker(title, current string, list func(context.Context) ([]string, error), choose func(string) tea.Cmd) tea.Cmd {
+	p := newPicker(title, current, nil, choose)
 	p.loading = true
 	m.picker = p
-	// Fetch off the UI goroutine; the picker spins until the list arrives.
 	fetch := func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		ids, err := s.Models(ctx)
+		ids, err := list(ctx)
 		return modelsMsg{p: p, ids: ids, err: err}
 	}
 	return tea.Batch(fetch, m.spin.Tick)
+}
+
+// providerCommand switches provider: bare, it opens a picker of providers;
+// either way the next step is a picker of the chosen provider's models, as
+// a provider has no model to switch to by itself.
+func (m *model) providerCommand(arg string) tea.Cmd {
+	if arg != "" {
+		return m.chooseProvider(arg)
+	}
+	var items []pickerItem
+	for _, c := range m.s.Providers() {
+		it := pickerItem{label: c.Name, detail: c.DisplayName, value: c.Name}
+		switch {
+		case c.MissingKey != "":
+			it.detail = "needs " + c.MissingKey
+		case c.Local != "":
+			it.detail = c.DisplayName + " · local, " + c.Local
+		}
+		items = append(items, it)
+	}
+	m.picker = newPicker("provider", m.s.Provider().Name, items, m.chooseProvider)
+	return nil
+}
+
+func (m *model) chooseProvider(name string) tea.Cmd {
+	i := slices.IndexFunc(m.s.Providers(), func(c coding.ProviderChoice) bool { return c.Name == name })
+	if i < 0 {
+		return m.printErr(fmt.Errorf("unknown provider %q (try /provider)", name))
+	}
+	if env := m.s.Providers()[i].MissingKey; env != "" {
+		return m.printErr(&coding.MissingKeyError{Env: env, Provider: name})
+	}
+	current := ""
+	if m.s.Provider().Name == name {
+		current = m.s.Model()
+	}
+	s := m.s
+	list := func(ctx context.Context) ([]string, error) { return s.ProviderModels(ctx, name) }
+	return m.openModelPicker(name+" model", current, list, func(id string) tea.Cmd {
+		return m.setModel(name + "/" + id)
+	})
 }
 
 // fillModels hands a fetched list to its picker, unless that picker has

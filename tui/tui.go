@@ -520,9 +520,9 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 
 	case tea.KeyPressMsg:
 		m.sel = selection{} // typing dismisses a finished selection
-		if m.picker != nil {
-			cmd, done := m.picker.key(msg)
-			if done {
+		if p := m.picker; p != nil {
+			cmd, done := p.key(msg)
+			if done && m.picker == p { // a choice may open the next picker
 				m.picker = nil
 			}
 			return cmd

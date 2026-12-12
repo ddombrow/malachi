@@ -340,3 +340,50 @@ func TestCodeModePickerAndArgument(t *testing.T) {
 		t.Fatalf("an unknown mode: %s", out)
 	}
 }
+
+// /provider lists every provider, says which lack a key, and leads to a
+// picker of the chosen provider's models; choosing one switches both.
+func TestProviderPickerSwitchesProviderAndModel(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "test") // the switch builds a real provider; it is never called
+	t.Setenv("OPENAI_API_KEY", "")
+	m := newTestModel(t)
+	run(m, m.command("/provider"))
+	view := screen(m)
+	if !strings.Contains(view, "openrouter") || !strings.Contains(view, "needs OPENAI_API_KEY") || !strings.Contains(view, "local, localhost:11434") {
+		t.Fatalf("the provider picker:\n%s", view)
+	}
+	press(m, "openrouter", "enter")
+	p := m.picker
+	if p == nil || !strings.Contains(screen(m), "openrouter model") {
+		t.Fatalf("choosing a provider must open its model picker:\n%s", screen(m))
+	}
+	m.Update(modelsMsg{p: p, ids: []string{"anthropic/claude-sonnet-5.5", "openai/gpt-6"}})
+	press(m, "sonnet", "enter")
+	if got := m.s.Provider().Name + " " + m.s.Model(); got != "openrouter anthropic/claude-sonnet-5.5" {
+		t.Fatalf("switched to %q:\n%s", got, screen(m))
+	}
+	if m.picker != nil {
+		t.Fatal("the model picker stayed open after a choice")
+	}
+}
+
+// A provider without its key, or one that does not exist, is refused with
+// the reason, and nothing changes.
+func TestProviderArgumentRefusals(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	m := newTestModel(t)
+	before := m.s.Provider().Name
+	for arg, want := range map[string]string{"openai": "OPENAI_API_KEY is not set", "nowhere": "unknown provider"} {
+		out := shown(m, func() tea.Cmd { return m.command("/provider " + arg) })
+		if !strings.Contains(out, want) {
+			t.Errorf("/provider %s: %q, want %q", arg, out, want)
+		}
+		if m.picker != nil {
+			t.Errorf("/provider %s opened a picker", arg)
+			m.picker = nil
+		}
+	}
+	if m.s.Provider().Name != before {
+		t.Fatal("a refused /provider switched provider")
+	}
+}

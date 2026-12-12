@@ -907,9 +907,12 @@ func (s *Session) SetThinkingLevel(level string) error {
 // fails, the preset list is returned along with the error so callers can
 // mention it.
 func (s *Session) Models(ctx context.Context) ([]string, error) {
-	s.mu.Lock()
-	pc := s.provider
-	s.mu.Unlock()
+	return chatModels(ctx, s.Provider())
+}
+
+// chatModels lists the models pc serves that can hold a session, falling
+// back to its built-in list when the endpoint lists none or fails.
+func chatModels(ctx context.Context, pc ProviderConfig) ([]string, error) {
 	infos, err := pc.FetchModelInfo(ctx)
 	var ids []string
 	for _, m := range infos {

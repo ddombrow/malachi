@@ -2,6 +2,7 @@ package coding
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -322,5 +323,59 @@ func TestResolveVersion(t *testing.T) {
 	}
 	if UserAgent != "malachi/"+Version || Version == "" {
 		t.Fatalf("UserAgent %q, Version %q", UserAgent, Version)
+	}
+}
+
+func TestProvidersReportMissingKeys(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "test")
+	t.Setenv("OPENAI_API_KEY", "")
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: &Settings{}, Provider: fake.New(), NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	got := map[string]string{}
+	for _, c := range s.Providers() {
+		got[c.Name] = c.MissingKey
+	}
+	if k, ok := got["openrouter"]; !ok || k != "" {
+		t.Errorf("openrouter: listed %v, missing %q", ok, k)
+	}
+	if got["openai"] != "OPENAI_API_KEY" {
+		t.Errorf("openai missing key = %q", got["openai"])
+	}
+	if got["ollama"] != "" {
+		t.Errorf("ollama needs no key, got %q", got["ollama"])
+	}
+	for _, c := range s.Providers() {
+		want := ""
+		if c.Name == "ollama" {
+			want = "localhost:11434"
+		}
+		if c.Local != want {
+			t.Errorf("%s: Local = %q, want %q", c.Name, c.Local, want)
+		}
+	}
+	var missing *MissingKeyError
+	if _, err := s.ProviderModels(context.Background(), "openai"); !errors.As(err, &missing) {
+		t.Errorf("ProviderModels without a key: %v", err)
+	}
+	if _, err := s.ProviderModels(context.Background(), "nowhere"); err == nil {
+		t.Error("an unknown provider listed models")
+	}
+}
+
+func TestLocalAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://localhost:11434/v1":    "localhost:11434",
+		"http://127.0.0.1:8080/v1":     "127.0.0.1:8080",
+		"http://[::1]:8080/v1":         "[::1]:8080",
+		"https://openrouter.ai/api/v1": "",
+		"http://10.0.0.5:11434/v1":     "",
+		"":                             "",
+	} {
+		if got := localAddress(in); got != want {
+			t.Errorf("localAddress(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
