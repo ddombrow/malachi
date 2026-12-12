@@ -606,3 +606,32 @@ func TestLoopTerminate(t *testing.T) {
 		t.Fatalf("follow-up after terminate: %d calls", p.Calls())
 	}
 }
+
+func TestLoopBudgetAnswersThenStops(t *testing.T) {
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "c1", Name: "read", Args: map[string]any{"path": "a"}}),
+		fake.ToolCalls("", fake.Call{ID: "c2", Name: "read", Args: map[string]any{"path": "b"}}),
+	)
+	calls := 0
+	cfg := agent.LoopConfig{Tools: []*agent.Tool{echoTool("read")}, Budget: func() agent.BudgetDecision {
+		calls++
+		switch calls {
+		case 1:
+			return agent.BudgetDecision{}
+		case 2:
+			return agent.BudgetDecision{AnswerOnly: true}
+		}
+		return agent.BudgetDecision{Stop: "Run stopped: out of budget"}
+	}}
+	_, out := run(t, p, cfg, "go")
+	if p.Requests[0].ToolChoice != agent.ToolChoiceAuto || p.Requests[1].ToolChoice != agent.ToolChoiceNone {
+		t.Fatalf("tool choice: %q, %q", p.Requests[0].ToolChoice, p.Requests[1].ToolChoice)
+	}
+	if p.Calls() != 2 {
+		t.Fatalf("provider called %d times after the budget stopped the run", p.Calls())
+	}
+	a := out[len(out)-1].(*agent.AssistantMessage)
+	if agent.Classify(a) != agent.ErrorRunLimit || a.ErrorMessage != "Run stopped: out of budget" {
+		t.Fatalf("last message %+v", a)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ddombrow/malachi/acp"
@@ -69,6 +70,10 @@ func run() int {
 		loopbackSet = flag.String("loopback", "", `"on" or "off": loopback access for sandboxed commands with the network off (default from settings: on; on macOS only when asked for, and shared with local services)`)
 		codeModeSet = flag.String("code-mode", "", `"off", "on" or "explore" (read, grep and glob only through scripts): the code mode sessions open in (default from settings: on)`)
 		sandboxSet  = flag.String("sandbox", "", `"on" or "off" for this run (default from settings: on). Off lets commands and file tools reach everything you can`)
+		maxTurns    = flag.Int("max-turns", 0, "with -p or -mode rpc: stop each run after this many model turns, the last sent without tools so the model answers (default from settings' limits; 0: none)")
+		maxTools    = flag.Int("max-tool-calls", 0, "with -p or -mode rpc: refuse tool calls past this many in a run, then give the model one turn to answer (default from settings' limits; 0: none)")
+		maxCost     = flag.Float64("max-cost", 0, "with -p or -mode rpc: stop a run once the cost its provider reports reaches this many USD; a provider that reports no cost is refused (default from settings' limits; 0: none)")
+		timeout     = flag.Duration("timeout", 0, "with -p or -mode rpc: stop a run after this long, such as 10m (default from settings' limits; 0: none)")
 	)
 	flag.BoolVar(cont, "continue", false, "same as -c")
 	flag.Usage = func() {
@@ -111,7 +116,41 @@ func run() int {
 		})
 	}
 
+	// Limits bound headless runs: settings' limits, then the flags given.
+	headless := *printMode || *mode == "rpc"
+	settings, err := coding.LoadSettings(coding.Home())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "malachi:", err)
+		return 1
+	}
+	var limits coding.RunLimits
+	if headless {
+		limits = settings.Limits.RunLimits()
+	}
+	limitFlag := false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "max-turns":
+			limits.MaxTurns = *maxTurns
+		case "max-tool-calls":
+			limits.MaxToolCalls = *maxTools
+		case "max-cost":
+			limits.MaxCostUSD = *maxCost
+		case "timeout":
+			limits.Timeout = *timeout
+		default:
+			return
+		}
+		limitFlag = true
+	})
+	if limitFlag && !headless {
+		fmt.Fprintln(os.Stderr, "malachi: -max-turns, -max-tool-calls, -max-cost and -timeout apply with -p or -mode rpc")
+		return 2
+	}
+
 	s, err := coding.Open(coding.Options{
+		Settings:      settings,
+		Limits:        limits,
 		Cwd:           *cwd,
 		Model:         *model,
 		ThinkingLevel: *thinking,
@@ -149,6 +188,12 @@ func run() int {
 		}
 		if notice := s.Sandbox().Notice(); notice != "" {
 			fmt.Fprintln(os.Stderr, notice)
+		}
+		if l := s.Limits(); l.MaxCostUSD > 0 && !*listModels {
+			if rc := s.Provider().ReportsCost; rc == nil || !*rc {
+				fmt.Fprintln(os.Stderr, "malachi:", coding.ErrCostNotReported)
+				return 2
+			}
 		}
 	}
 
@@ -195,10 +240,24 @@ func printRun(s *coding.Session, prompt, mode string) int {
 	defer stop()
 
 	var last *agent.AssistantMessage
+	var limit *coding.RunLimitReachedEvent
+	var encMu sync.Mutex // the run's events and the session's share stdout
 	enc := json.NewEncoder(os.Stdout)
+	encode := func(v any) {
+		encMu.Lock()
+		defer encMu.Unlock()
+		_ = enc.Encode(v)
+	}
 	s.Subscribe(func(e any) {
 		if gc, ok := e.(coding.GitHooksChangedEvent); ok {
 			fmt.Fprintln(os.Stderr, gc.Notice())
+		}
+		if rl, ok := e.(coding.RunLimitReachedEvent); ok {
+			limit = &rl
+			fmt.Fprintln(os.Stderr, "malachi:", rl.Notice())
+			if mode == "json" {
+				encode(rl)
+			}
 		}
 		if line := compactionNotice(e); line != "" {
 			fmt.Fprintln(os.Stderr, line)
@@ -211,7 +270,7 @@ func printRun(s *coding.Session, prompt, mode string) int {
 			}
 		}
 		if mode == "json" {
-			_ = enc.Encode(e)
+			encode(e)
 			return
 		}
 		switch ev := e.(type) {
@@ -240,12 +299,19 @@ func printRun(s *coding.Session, prompt, mode string) int {
 	if err := s.PersistError(); err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
 	}
+	if limit != nil {
+		return exitLimit // said on stderr as it happened
+	}
 	if last != nil && (last.StopReason == agent.StopError || last.StopReason == agent.StopAborted) {
 		fmt.Fprintf(os.Stderr, "malachi: %s: %s\n", last.StopReason, last.ErrorMessage)
 		return 1
 	}
 	return 0
 }
+
+// exitLimit is print mode's exit status for a run stopped or cut short at
+// one of its limits: the work may be unfinished, but nothing failed.
+const exitLimit = 3
 
 // compactionNotice is what print mode says on stderr about an automatic
 // compaction, which Prompt runs after a turn that leaves the conversation

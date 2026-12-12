@@ -325,7 +325,11 @@ func (s *Session) summarizeOnce(ctx context.Context, provider agent.Provider, mo
 			}
 		case *agent.AssistantDone:
 			usage, stop = e.Message.Usage, e.Message.StopReason
+			s.budget.Load().addUsage(usage) // a summary written in a run costs the run
 		case *agent.AssistantError:
+			if e.Error != nil {
+				s.budget.Load().addUsage(e.Error.Usage)
+			}
 			msg := "the provider failed"
 			if e.Error != nil && e.Error.ErrorMessage != "" {
 				msg = e.Error.ErrorMessage

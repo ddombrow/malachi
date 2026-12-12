@@ -23,6 +23,9 @@ const (
 	// DiagnosticMaxTurns marks the message the loop adds when a run reaches
 	// LoopConfig.MaxTurns. No provider was called for it.
 	DiagnosticMaxTurns = "max_turns"
+	// DiagnosticRunLimit marks the message the loop adds when
+	// LoopConfig.Budget stops a run. No provider was called for it.
+	DiagnosticRunLimit = "run_limit"
 
 	// DiagnosticNameTimeout marks a network error that was a timeout.
 	DiagnosticNameTimeout = "Timeout"
@@ -61,6 +64,9 @@ const (
 	// ErrorMaxTurns is a run stopped by LoopConfig.MaxTurns before the model
 	// finished. The model did nothing wrong; it needed more turns.
 	ErrorMaxTurns ErrorKind = "max_turns"
+	// ErrorRunLimit is a run stopped by LoopConfig.Budget: a limit the
+	// caller set on turns, tool calls, cost or time was reached.
+	ErrorRunLimit ErrorKind = "run_limit"
 	// ErrorUnknown is a failure with nothing to classify it by.
 	ErrorUnknown ErrorKind = "unknown"
 )
@@ -91,6 +97,9 @@ func Classify(m *AssistantMessage) ErrorKind {
 	for _, d := range m.Diagnostics {
 		if d.Type == DiagnosticMaxTurns {
 			return ErrorMaxTurns
+		}
+		if d.Type == DiagnosticRunLimit {
+			return ErrorRunLimit
 		}
 		if d.Error == nil {
 			continue

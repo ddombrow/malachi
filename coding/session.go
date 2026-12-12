@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
@@ -55,6 +56,9 @@ type Options struct {
 	// PlanMode, when set, opens the session in plan mode or out of it; nil
 	// uses Settings.PlanMode. See Session.SetPlanMode.
 	PlanMode *bool
+	// Limits bound each run of the session; see RunLimits. Frontends decide
+	// whether settings' limits apply: print and RPC modes use them.
+	Limits RunLimits
 
 	// Tools names the built-in tools to offer: read, grep, glob, bash,
 	// fetch, edit, write, jobs and git. Nil offers them all. The script tool
@@ -188,10 +192,14 @@ type Session struct {
 	compacting bool
 	// changing is set while a setter (SetPlanMode, SetCodeMode, ...) changes
 	// the session; no run or compaction starts meanwhile. See claimChange.
-	changing       bool
-	held           string
-	runCancel      context.CancelFunc
-	runCtx         context.Context // the run in progress, as startRunLocked made it
+	changing  bool
+	held      string
+	runCancel context.CancelFunc
+	runCtx    context.Context // the run in progress, as startRunLocked made it
+	limits    RunLimits
+	// budget tracks the run in progress against limits; nil when no run is
+	// in progress or no limit is set. Set and cleared under runMu.
+	budget         atomic.Pointer[runBudget]
 	compactCancel  context.CancelFunc
 	autoCompactOff bool
 	// autoCompactReserve is the reserve automatic compaction keeps below the
@@ -289,7 +297,10 @@ func Open(opts Options) (*Session, error) {
 			return nil, err
 		}
 	}
-	s := &Session{cwd: cwd, home: opts.Home, settings: opts.Settings, diag: NewDiagnostics(opts.Home)}
+	if err := opts.Limits.validate(); err != nil {
+		return nil, err
+	}
+	s := &Session{cwd: cwd, home: opts.Home, settings: opts.Settings, diag: NewDiagnostics(opts.Home), limits: opts.Limits}
 
 	// Pick the session file and replay it.
 	var state session.State
@@ -467,6 +478,10 @@ func Open(opts Options) (*Session, error) {
 		SessionID:       sessionID,
 		PrepareRequest:  s.preparer.prepare,
 		RecoverOverflow: s.recoverOverflow,
+		Budget:          func() agent.BudgetDecision { return s.budget.Load().decide() },
+		BeforeToolCall: func(ctx context.Context, c *agent.ToolCall) (bool, string) {
+			return s.budget.Load().allowTool(ctx, c)
+		},
 	}, state.Messages)
 	// Messages replayed from disk are already persisted. Recording their entry
 	// ids lets a compaction of a resumed session name where its retained tail
@@ -506,6 +521,14 @@ func Open(opts Options) (*Session, error) {
 	// preparer's byte count belongs to the request the usage describes.
 	s.ctxSampler = newCtxSampler()
 	s.Harness.Subscribe(s.observeContext)
+	// A run's budget counts what each reply reports it cost.
+	s.Harness.Subscribe(func(e agent.Event) {
+		if end, ok := e.(*agent.MessageEndEvent); ok {
+			if a, ok := end.Message.(*agent.AssistantMessage); ok {
+				s.budget.Load().addUsage(a.Usage)
+			}
+		}
+	})
 	// Frontends hear about agent events last, through the session's own
 	// queue, after persistence and measurement have run.
 	s.bus = newEventBus()
@@ -1054,6 +1077,7 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	opts.CodeMode = s.CodeMode().Mode
 	opts.Loopback = s.loopbackSet
 	s.sbMu.Unlock()
+	opts.Limits = s.limits
 	if resume == "" {
 		opts.Model = s.Provider().Name + "/" + s.Model()
 		opts.ThinkingLevel = s.ThinkingLevel()

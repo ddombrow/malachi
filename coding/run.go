@@ -124,6 +124,7 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 		expanded, _ := expandSkill(s.Skills().Skills, text)
 		queued = agent.NewUserText(expanded)
 	}
+	limitsErr := s.limitsUsable() // read before runMu: it takes mu
 	s.runMu.Lock()
 	switch {
 	case s.running:
@@ -154,6 +155,10 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 		s.runMu.Unlock()
 		return err
 	}
+	if limitsErr != nil {
+		s.runMu.Unlock()
+		return limitsErr
+	}
 	runCtx := s.startRunLocked(ctx)
 	s.runMu.Unlock()
 	go s.run(runCtx, text)
@@ -163,10 +168,15 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 // Prompt sends text and waits until all the work it started has finished. It
 // is Submit for callers that want to block, such as print mode.
 func (s *Session) Prompt(ctx context.Context, text string) error {
+	limitsErr := s.limitsUsable() // read before runMu: it takes mu
 	s.runMu.Lock()
 	if err := s.busyLocked(); err != nil {
 		s.runMu.Unlock()
 		return err
+	}
+	if limitsErr != nil {
+		s.runMu.Unlock()
+		return limitsErr
 	}
 	runCtx := s.startRunLocked(ctx)
 	s.runMu.Unlock()
@@ -178,16 +188,41 @@ func (s *Session) Prompt(ctx context.Context, text string) error {
 // Callers hold runMu.
 func (s *Session) startRunLocked(ctx context.Context) context.Context {
 	runCtx, cancel := context.WithCancel(ctx)
+	if d := s.limits.Timeout; d > 0 {
+		var stopTimer context.CancelFunc
+		runCtx, stopTimer = context.WithTimeoutCause(runCtx, d, errRunTimedOut)
+		cancelRun := cancel
+		cancel = func() { stopTimer(); cancelRun() }
+	}
 	s.running, s.runCancel, s.runCtx = true, cancel, runCtx
+	if !s.limits.IsZero() {
+		s.budget.Store(newRunBudget(s.limits))
+	}
 	return runCtx
+}
+
+// Limits are the limits each run of the session works within.
+func (s *Session) Limits() RunLimits { return s.limits }
+
+// limitsUsable refuses to start a run whose limits cannot be enforced: a
+// cost limit on a provider that does not report cost.
+func (s *Session) limitsUsable() error {
+	if s.limits.MaxCostUSD > 0 {
+		if rc := s.Provider().ReportsCost; rc == nil || !*rc {
+			return ErrCostNotReported
+		}
+	}
+	return nil
 }
 
 // run does the work for one submitted prompt.
 func (s *Session) run(ctx context.Context, text string) {
+	budget := s.budget.Load()
 	defer func() {
-		// An early return (aborted, or cancelled before it began) ends the
-		// run whatever is queued; Abort keeps the queue for the next prompt.
-		// After a run that settled on its own this does nothing.
+		// An early return (aborted, cancelled before it began, or stopped
+		// at a limit) ends the run whatever is queued; Abort keeps the
+		// queue for the next prompt. After a run that settled on its own
+		// this does nothing.
 		s.checkGit() // reported before the run is said to be over
 		s.endRunIfIdle(ctx, true)
 	}()
@@ -216,11 +251,17 @@ func (s *Session) run(ctx context.Context, text string) {
 		// A steer or follow-up queued as the run was finishing would
 		// otherwise wait for the next prompt. Keep going while anything is
 		// queued.
-		for ctx.Err() == nil {
+		for ctx.Err() == nil && !budget.stopped(ctx) {
 			if st := s.State(); st.Steering+st.FollowUp == 0 {
 				break
 			}
 			_ = s.Harness.Continue(ctx)
+		}
+		// A run stopped at a limit does nothing more: no reminder, no
+		// compaction, nothing queued. What is queued waits for the next
+		// prompt.
+		if budget.stopped(ctx) {
+			return
 		}
 		if reminders < AnswerReminders && s.remindToAnswer(ctx) {
 			continue
@@ -275,6 +316,12 @@ func (s *Session) endRunIfIdle(ctx context.Context, force bool) bool {
 	}
 	cancel := s.runCancel
 	s.running, s.runCancel, s.runCtx = false, nil, nil
+	// A limit is reported in the step that ends the run, before its
+	// settle, however late it was reached: a time limit can run out after
+	// the run's last look.
+	if ev, ok := s.budget.Swap(nil).report(ctx); ok {
+		s.emit(ev)
+	}
 	s.emit(AgentSettledEvent{})
 	s.runMu.Unlock()
 	if cancel != nil {

@@ -111,10 +111,12 @@ type Settings struct {
 	// AutoCompactReserveTokens is the headroom automatic compaction keeps
 	// below the context window, for the reply and what follows. 0 means the
 	// default: an eighth of the window, at least 16,000 tokens.
-	AutoCompactReserveTokens int                       `json:"autoCompactReserveTokens,omitempty"`
-	Sandbox                  SandboxSettings           `json:"sandbox,omitzero"`
-	ACP                      ACPSettings               `json:"acp,omitzero"`
-	Providers                map[string]ProviderConfig `json:"providers,omitempty"`
+	AutoCompactReserveTokens int             `json:"autoCompactReserveTokens,omitempty"`
+	Sandbox                  SandboxSettings `json:"sandbox,omitzero"`
+	// Limits bound each run in print and RPC modes; flags override them.
+	Limits    LimitSettings             `json:"limits,omitzero"`
+	ACP       ACPSettings               `json:"acp,omitzero"`
+	Providers map[string]ProviderConfig `json:"providers,omitempty"`
 }
 
 // ACPSettings configure the ACP agent mode (-mode acp).

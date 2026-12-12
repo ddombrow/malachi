@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ddombrow/malachi/ai/fake"
 	"github.com/ddombrow/malachi/coding"
 )
 
@@ -36,5 +37,18 @@ func TestCompactionNotice(t *testing.T) {
 				t.Errorf("%T: %q, want it to contain %q", tc.event, got, w)
 			}
 		}
+	}
+}
+
+// A run stopped at a limit exits with its own status, after saying why.
+func TestPrintRunExitsAtALimit(t *testing.T) {
+	p := fake.New(fake.ToolCalls("", fake.Call{ID: "c1", Name: "glob", Args: map[string]any{"pattern": "*"}}), fake.Text("partial"))
+	s, err := coding.Open(coding.Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: &coding.Settings{}, Provider: p, NoSession: true, Limits: coding.RunLimits{MaxTurns: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if code := printRun(s, "go", "text"); code != exitLimit {
+		t.Fatalf("exit %d, want %d", code, exitLimit)
 	}
 }

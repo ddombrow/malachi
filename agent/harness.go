@@ -30,11 +30,13 @@ type HarnessConfig struct {
 	// AnswerOnLastTurn: see LoopConfig.AnswerOnLastTurn.
 	AnswerOnLastTurn bool
 	MaxParallel      int
-	QueueMode        QueueMode
-	SessionID        string
-	BeforeToolCall   BeforeToolCall
-	AfterToolCall    AfterToolCall
-	PrepareRequest   RequestPreparer
+	// Budget: see LoopConfig.Budget.
+	Budget         func() BudgetDecision
+	QueueMode      QueueMode
+	SessionID      string
+	BeforeToolCall BeforeToolCall
+	AfterToolCall  AfterToolCall
+	PrepareRequest RequestPreparer
 	// RecoverOverflow rebuilds and retries a request that failed on context.
 	RecoverOverflow func(ctx context.Context, req Request, failed *AssistantMessage) (Request, []Message, bool)
 }
@@ -206,6 +208,7 @@ func (h *Harness) run(parent context.Context, prompts []Message) error {
 		MaxTurns:            cfg.MaxTurns,
 		AnswerOnLastTurn:    cfg.AnswerOnLastTurn,
 		MaxParallel:         cfg.MaxParallel,
+		Budget:              cfg.Budget,
 		GetSteeringMessages: func() []Message { return h.drain(&h.steering, cfg.QueueMode) },
 		GetFollowUpMessages: func() []Message { return h.drain(&h.followUp, cfg.QueueMode) },
 		BeforeToolCall:      cfg.BeforeToolCall,

@@ -89,6 +89,44 @@ For a single run, these flags override the settings:
 | `-sandbox` | `on` or `off`: `off` lets commands and file tools reach everything you can | `on` |
 | `-code-mode` | `off`, `on` or `explore` | `on` |
 
+### Run limits
+
+Headless runs (`-p` and `-mode rpc`) can be given a budget, so an unattended
+agent stops instead of running on:
+
+```sh
+malachi -p -max-turns 25 -timeout 10m -max-cost 2.00 "Investigate and fix the failing tests"
+```
+
+| Flag | Stops a run |
+| --- | --- |
+| `-max-turns N` | after N model turns. The last is sent without tools, so the model answers with what it has |
+| `-max-tool-calls N` | at N tool calls: later calls are refused with a result saying so, and the model gets one turn without tools to answer |
+| `-max-cost USD` | once the cost the provider reports reaches USD. It is checked before each call, so the call that crosses it is the last |
+| `-timeout D` | after D (such as `90s` or `10m`), cancelling whatever is in progress |
+
+Defaults come from `"limits"` in `~/.malachi/settings.json`, which a flag
+overrides (`0` for none):
+
+```json
+{ "limits": { "maxTurns": 50, "maxToolCalls": 200, "maxCostUSD": 5, "timeoutSeconds": 1800 } }
+```
+
+A limit covers the whole run: everything one prompt starts until the agent
+settles, including follow-ups and steers sent during it, automatic compaction
+and its summaries (which cost money but are not turns), and recovery from a
+request rejected for size. Only cost a provider reports counts, as OpenCode
+and OpenRouter do (`reportsCost` in a provider's settings): malachi has no
+price list and does not estimate. A cost limit on a provider that reports no
+cost is refused rather than left unenforced, and a reply that used tokens but
+reported no cost is counted separately, not as free.
+
+When a limit is reached, `-p` says which on stderr with what was used (turns,
+tool calls, cost and time), and exits with status 3. `-mode json` also prints
+a `run_limit_reached` event; RPC mode sends it before `agent_settled`.
+Messages still queued wait for the next prompt. The interactive TUI and ACP
+take no limits.
+
 The TUI is full-screen: a scrollable transcript above a pinned input and status
 bar. Each item gets an icon (❯ you, 💬 reply, 💭 thinking, 👀 read, 🔍 grep,
 📂 glob, 🔨 edit, 📝 write, >_ bash, ❌ error); set `"icons": "dots"` in
@@ -191,7 +229,9 @@ changed its tools or went stale; carries `mcp` as `get_state` does),
 `get_state` does), `code_mode_changed` (carries `codeMode` as `get_state`
 does), `plan_mode_changed` (carries `planMode`), `git_hooks_changed` (a
 command changed what git runs outside the sandbox; carries `repo` and
-`changes`) and `agent_settled` (all work for a prompt is done).
+`changes`), `run_limit_reached` (a run stopped at one of its
+[limits](#run-limits); carries `limit`, `message`, `limits` and `spent`) and
+`agent_settled` (all work for a prompt is done).
 
 Differences from tau, checked by `rpc/golden_test.go`: `compact` and
 `get_available_models` are answered from a goroutine, so their responses can

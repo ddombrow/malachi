@@ -30,6 +30,10 @@ type LoopConfig struct {
 	// tools anyway, they run and the run stops with max_turns as usual.
 	AnswerOnLastTurn bool
 	MaxParallel      int // 0 means unlimited
+	// Budget, when set, is asked before every turn's provider call, after
+	// MaxTurns: it may stop the run there or send the call without tools.
+	// It is how a caller bounds work that spans several runs of the loop.
+	Budget func() BudgetDecision
 
 	// GetSteeringMessages is polled before every turn after the first; its
 	// messages are injected before the next provider call.
@@ -51,6 +55,16 @@ type LoopConfig struct {
 	// It is called only for an errored attempt and only while the run is not
 	// already cancelled, so a cancelled run is never revived here.
 	RecoverOverflow func(ctx context.Context, req Request, failed *AssistantMessage) (retry Request, history []Message, ok bool)
+}
+
+// BudgetDecision is what LoopConfig.Budget says about the next provider call.
+type BudgetDecision struct {
+	// Stop, when non-empty, ends the run before the call with an error
+	// message saying it, marked DiagnosticRunLimit. No provider is called.
+	Stop string
+	// AnswerOnly sends the call with ToolChoiceNone, so the model answers
+	// with what it has. If it calls tools anyway, they run.
+	AnswerOnly bool
 }
 
 // Run executes the provider/tool loop and reports progress through emit,
@@ -125,6 +139,18 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 				return finish()
 			}
 
+			var budget BudgetDecision
+			if cfg.Budget != nil {
+				budget = cfg.Budget()
+			}
+			if budget.Stop != "" {
+				e := errorMessage(cfg.Model, budget.Stop)
+				e.Diagnostics = []Diagnostic{{Type: DiagnosticRunLimit, Timestamp: e.Timestamp}}
+				add(e)
+				emit(&TurnEndEvent{Message: e})
+				return finish()
+			}
+
 			req := Request{
 				Model:         cfg.Model,
 				System:        cfg.System,
@@ -133,7 +159,7 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 				ThinkingLevel: cfg.ThinkingLevel,
 				SessionID:     cfg.SessionID,
 			}
-			if cfg.AnswerOnLastTurn && cfg.MaxTurns > 0 && turn == cfg.MaxTurns {
+			if budget.AnswerOnly || cfg.AnswerOnLastTurn && cfg.MaxTurns > 0 && turn == cfg.MaxTurns {
 				req.ToolChoice = ToolChoiceNone
 			}
 			if cfg.PrepareRequest != nil {
