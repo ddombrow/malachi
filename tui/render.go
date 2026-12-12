@@ -277,7 +277,15 @@ func (r *renderer) history(msgs []agent.Message) []string {
 		out = append(out, s)
 		lastWasUser = isUser
 	}
+	// Reads of one job fold into one entry, as they do live.
+	var watch *jobWatch
+	watchAt := 0
 	for _, m := range msgs {
+		if a, ok := m.(*agent.AssistantMessage); !ok || !quietTurn(a) {
+			if _, ok := m.(*agent.ToolResultMessage); !ok {
+				watch = nil
+			}
+		}
 		switch v := m.(type) {
 		case *agent.UserMessage:
 			appendEntry(r.userMessage(v.Content.String()), true)
@@ -294,7 +302,20 @@ func (r *renderer) history(msgs []agent.Message) []string {
 				args = c.Arguments
 			}
 			res := agent.ToolResult{Content: v.Content, Details: v.Details}
-			appendEntry(r.toolResult(v.ToolName, args, res, v.IsError), false)
+			id, read := jobRead(v.ToolName, args)
+			if !read || v.IsError {
+				watch = nil
+				appendEntry(r.toolResult(v.ToolName, args, res, v.IsError), false)
+				break
+			}
+			if watch != nil && watch.id == id {
+				out = out[:watchAt]
+			} else {
+				watch = &jobWatch{id: id}
+			}
+			watch.add(res)
+			watchAt = len(out)
+			appendEntry(r.jobWatch(watch), false)
 		case *agent.CompactionSummaryMessage:
 			appendEntry(item(r.gutter(iconCompacted, r.st.dim, r.st.dim.Render("earlier conversation compacted"))), false)
 		default:

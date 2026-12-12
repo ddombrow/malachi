@@ -704,7 +704,12 @@ func (m *model) handleEvent(e any) tea.Cmd {
 				m.thinkEnd = time.Now() // reasoned, then stopped without answering
 			}
 			thought := m.thought()
-			return m.print(func(r *renderer) string { return r.assistantMessage(msg, thought) })
+			draw := func(r *renderer) string { return r.assistantMessage(msg, thought) }
+			if quietTurn(msg) {
+				m.tr.addQuiet(draw) // may fold away between reads of a job
+				return nil
+			}
+			return m.print(draw)
 		case *agent.ToolResultMessage:
 			// Synthetic interruption results (no execution events) still
 			// deserve a line in the transcript.
@@ -739,6 +744,10 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		}
 		args := m.toolArgs[ev.ToolCallID]
 		m.last = &lastTool{name: ev.ToolName, args: args, result: ev.Result, isError: ev.IsError}
+		if id, ok := jobRead(ev.ToolName, args); ok && !ev.IsError {
+			m.tr.addJobRead(id, ev.Result)
+			return nil
+		}
 		return m.print(func(r *renderer) string { return r.toolResult(ev.ToolName, args, ev.Result, ev.IsError) })
 	}
 	return nil
