@@ -167,7 +167,8 @@ cost is refused rather than left unenforced, and a reply that used tokens but
 reported no cost is counted separately, not as free.
 
 When a limit is reached, `-p` says which on stderr with what was used (turns,
-tool calls, cost and time), and exits with status 3. `-mode json` also prints
+tool calls, cost and time), and exits with status 3 (with `-answer-schema`,
+0 or 4: see [Structured answers](#structured-answers)). `-mode json` also prints
 a `run_limit_reached` event; RPC mode sends it before `agent_settled`.
 Messages still queued wait for the next prompt. The interactive TUI and ACP
 take no limits.
@@ -322,8 +323,10 @@ through a compaction cannot ask for an answer: they do not start a run.
 In print mode, `-answer-schema FILE` asks for one: the file is a JSON Schema
 (its `description`, if any, describes the tool) or `{"schema", "tool",
 "description"}`. stdout then holds only the answer, as one line of JSON (the
-agent's text goes to stderr), and `-p` exits with status 4 when the run gives
-none. In `-mode json` the answer is an `answer` event like RPC's.
+agent's text goes to stderr). The exit status then says whether there is an
+answer: 0 with one, even when the run reached a limit on the way, and 4
+without one, whatever the reason (a limit, an error, an agent that would not
+give one), which goes to stderr. In `-mode json` the answer is an `answer` event like RPC's.
 
 ```sh
 malachi -p -answer-schema verdict.json "Do the tests cover the parser's error paths?" | jq .verdict

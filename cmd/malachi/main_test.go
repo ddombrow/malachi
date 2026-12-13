@@ -116,4 +116,26 @@ func TestPrintRunAnswers(t *testing.T) {
 	if code != exitNoAnswer || out != "" {
 		t.Fatalf("no answer: exit %d, stdout %q", code, out)
 	}
+
+	// With an answer asked for, the status says whether there is one, a
+	// limit or not: 4 for none at a limit, 0 for one given on the last turn.
+	limited := func(scripts ...fake.Script) *coding.Session {
+		s, err := coding.Open(coding.Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: &coding.Settings{}, Provider: fake.New(scripts...), NoSession: true,
+			Limits: coding.RunLimits{MaxTurns: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		return s
+	}
+	s = limited(fake.Text("pass"))
+	out = stdoutOf(t, func() { code = printRun(s, "judge", "text", spec) })
+	if code != exitNoAnswer || out != "" {
+		t.Fatalf("no answer at a limit: exit %d, stdout %q", code, out)
+	}
+	s = limited(fake.ToolCalls("", fake.Call{ID: "a", Name: "answer", Args: map[string]any{"verdict": "fail"}}))
+	out = stdoutOf(t, func() { code = printRun(s, "judge", "text", spec) })
+	if code != 0 || out != `{"verdict":"fail"}`+"\n" {
+		t.Fatalf("answer at a limit: exit %d, stdout %q", code, out)
+	}
 }

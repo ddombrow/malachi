@@ -422,8 +422,22 @@ func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec)
 	if err := s.PersistError(); err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
 	}
-	if answered != nil && answered.Answer != nil && mode != "json" {
-		fmt.Println(string(answered.Answer))
+	// Asked for an answer, the status says whether there is one, whatever
+	// else happened: a limit reached on the way is said on stderr, and so
+	// is why there is none.
+	if answer != nil {
+		switch {
+		case answered != nil && answered.Answer != nil:
+			if mode != "json" {
+				fmt.Println(string(answered.Answer))
+			}
+			return 0
+		case answered != nil:
+			fmt.Fprintln(os.Stderr, "malachi:", answered.Error)
+		default:
+			fmt.Fprintln(os.Stderr, "malachi: no answer")
+		}
+		return exitNoAnswer
 	}
 	if limit != nil {
 		return exitLimit // said on stderr as it happened
@@ -431,10 +445,6 @@ func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec)
 	if last != nil && (last.StopReason == agent.StopError || last.StopReason == agent.StopAborted) {
 		fmt.Fprintf(os.Stderr, "malachi: %s: %s\n", last.StopReason, last.ErrorMessage)
 		return 1
-	}
-	if answered != nil && answered.Answer == nil {
-		fmt.Fprintln(os.Stderr, "malachi:", answered.Error)
-		return exitNoAnswer
 	}
 	return 0
 }
@@ -444,7 +454,9 @@ func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec)
 const exitLimit = 3
 
 // exitNoAnswer is print mode's exit status for a run that was asked for an
-// answer (-answer-schema) and settled without one.
+// answer (-answer-schema) and settled without one, for whatever reason: a
+// limit, an error, an agent that would not give one. With an answer the
+// status is 0, even when a limit was reached.
 const exitNoAnswer = 4
 
 // compactionNotice is what print mode says on stderr about an automatic
