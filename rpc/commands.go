@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
@@ -403,28 +406,48 @@ func (sv *Server) setTrust(s *coding.Session, id any, typ string, cmd map[string
 	sv.ok(id, typ, trustOf(s.TrustState()))
 }
 
-// availableModels lists the current provider's live models, then the preset
-// models of every other provider that has a usable key.
+// availableModels lists the current provider's models, then those of every
+// other provider that has a usable key, in name order. Each list is the
+// provider's live one where its endpoint answers in time, else its preset
+// models: OpenRouter has no presets, so it shows up only through its live
+// list. The lists are fetched together, under one timeout.
 func availableModels(ctx context.Context, s *coding.Session) []modelWire {
-	out := []modelWire{}
 	current := s.Provider()
+	configs := s.Settings().ProviderConfigs()
+	var others []coding.ProviderConfig
+	for _, name := range slices.Sorted(maps.Keys(configs)) {
+		pc := configs[name]
+		if name == current.Name || pc.APIKeyEnv == "" && pc.APIKey == "" {
+			continue // local providers are left out: nothing says they are running
+		}
+		if _, err := pc.ResolveAPIKey(); err != nil {
+			continue
+		}
+		others = append(others, pc)
+	}
+
 	lctx, cancel := context.WithTimeout(ctx, modelListTimeout)
+	defer cancel()
+	lists := make([][]string, len(others))
+	var wg sync.WaitGroup
+	for i, pc := range others {
+		wg.Go(func() {
+			// On failure ProviderModels gives the presets with its error.
+			lists[i], _ = s.ProviderModels(lctx, pc.Name)
+		})
+	}
 	ids, _ := s.Models(lctx)
-	cancel()
+	wg.Wait()
+
+	out := []modelWire{}
 	if len(ids) == 0 {
 		ids = []string{s.Model()}
 	}
 	for _, m := range ids {
 		out = append(out, modelOf(current, m))
 	}
-	for name, pc := range s.Settings().ProviderConfigs() {
-		if name == current.Name || pc.APIKeyEnv == "" && pc.APIKey == "" {
-			continue
-		}
-		if _, err := pc.ResolveAPIKey(); err != nil {
-			continue
-		}
-		for _, m := range pc.Models {
+	for i, pc := range others {
+		for _, m := range lists[i] {
 			out = append(out, modelOf(pc, m))
 		}
 	}
