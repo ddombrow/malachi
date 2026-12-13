@@ -80,7 +80,7 @@ func run() int {
 		answerFile  = flag.String("answer-schema", "", `with -p: a JSON Schema file (an object schema) for the run's result; the agent answers through a tool, and the answer, which fits the schema, is printed on stdout as JSON. The file may instead hold {"schema": ..., "tool": ..., "description": ...}`)
 	)
 	var readable, envNames stringList
-	execMode := flag.Bool("exec", false, "run the command after -- under malachi's sandbox, without a model, and exit with its status (124: timed out, 125: could not run it, 128+n: killed by signal n). Takes -cwd, -network, -loopback, -readable, -env and -timeout (default 10m)")
+	execMode := flag.Bool("exec", false, "run the command after -- under malachi's sandbox, without a model, and exit with its status (124: timed out, 125: could not run it, 126: could not start it, 128+n: killed by signal n, 130: interrupted). It gets a private TMPDIR; the shared temp directories are read-only to it. Takes -cwd, -network, -loopback, -readable, -env and -timeout (default 10m)")
 	flag.Var(&readable, "readable", "with -exec: a directory the command may read besides the default ones; repeatable")
 	flag.Var(&envNames, "env", "with -exec: an environment variable to pass to the command besides the default ones (API keys never pass); repeatable")
 	flag.BoolVar(cont, "continue", false, "same as -c")
@@ -107,8 +107,16 @@ func run() int {
 	}
 
 	if *execMode {
-		if *printMode || *mode != "text" || *cont || *resume != "" || *noSession || *model != "" {
-			fmt.Fprintln(os.Stderr, "malachi: -exec runs a command, not an agent: it takes no -p, -mode, -c, -resume, -no-session or -model")
+		var agentOnly []string
+		flag.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout":
+			default:
+				agentOnly = append(agentOnly, "-"+f.Name)
+			}
+		})
+		if len(agentOnly) > 0 {
+			fmt.Fprintf(os.Stderr, "malachi: -exec runs a command, not an agent: it takes only -cwd, -sandbox, -network, -loopback, -readable, -env and -timeout, not %s\n", strings.Join(agentOnly, ", "))
 			return exitExecCannotRun
 		}
 		return execRun(execOptions{

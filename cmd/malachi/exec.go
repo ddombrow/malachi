@@ -17,7 +17,9 @@ import (
 // what the command returned in all but the rarest cases.
 const (
 	exitExecTimedOut  = 124 // the command ran past -timeout and was killed
-	exitExecCannotRun = 125 // malachi could not run it: bad flags, no sandbox here, would not start
+	exitExecCannotRun = 125 // malachi could not run it: bad flags, no sandbox here
+	// 126, the command could not be started (not found, say), comes from
+	// the sandbox helper as the command's own status.
 	exitExecSignal    = 128 // plus the signal that killed it
 	exitExecInterrupt = 130 // malachi itself was interrupted
 )
@@ -39,7 +41,9 @@ type execOptions struct {
 
 // execRun runs one command under the sandbox a session in o.cwd would
 // have (coding.RunCommand), without a model, and returns its exit status.
-// stdout and stderr pass through as they arrive, each to its own.
+// stdout and stderr pass through as they arrive, each to its own. It gets a
+// temp directory of its own in place of the shared ones, removed when it
+// ends, so commands run one after another do not see each other's files.
 func execRun(o execOptions, argv []string) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(os.Stderr, "malachi: -exec: "+format+"\n", a...)
@@ -65,15 +69,16 @@ func execRun(o execOptions, argv []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	res, err := coding.RunCommand(ctx, coding.CommandOptions{
-		Cwd:      cwd,
-		Sandbox:  "on",
-		Network:  o.network,
-		Loopback: o.loopback,
-		Readable: o.readable,
-		Env:      o.env,
-		Timeout:  o.timeout,
-		Output:   os.Stdout,
-		Stderr:   os.Stderr,
+		Cwd:        cwd,
+		Sandbox:    "on",
+		Network:    o.network,
+		Loopback:   o.loopback,
+		Readable:   o.readable,
+		Env:        o.env,
+		Timeout:    o.timeout,
+		Output:     os.Stdout,
+		Stderr:     os.Stderr,
+		PrivateTmp: true,
 	}, argv[0], argv[1:]...)
 	switch {
 	case ctx.Err() != nil:

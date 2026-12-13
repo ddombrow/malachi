@@ -116,12 +116,16 @@ malachi -exec -cwd ~/src/proj -network off -readable ~/src/shared -env GOFLAGS -
 ```
 
 The command goes after `--`. It runs in `-cwd` (default the current
-directory) with your settings' sandbox: it writes only there, in the temp
-directories and in build caches, reads your home only under readable roots
+directory) with your settings' sandbox: it writes only there, in build
+caches and in a temp directory of its own, which `TMPDIR` (and `TMP`, `TEMP`)
+points at and which is removed when it ends. The shared temp directories
+(`/tmp`) are read-only to it, so checks run one after another do not see each
+other's files. It reads your home only under readable roots
 (settings' and each `-readable DIR`), and gets the default environment plus
 each `-env NAME` (API keys never pass). `-network` and `-loopback` override
 the settings; `-timeout` defaults to 10 minutes. The sandbox cannot be
-turned off here, whatever the settings say: `-sandbox off` is refused. stdin
+turned off here, whatever the settings say: `-sandbox off` is refused, as is
+any flag for an agent (`-p`, `-model`, `-role`, `-max-turns` and the rest). stdin
 is closed; stdout and stderr pass through as they arrive, each to its own.
 
 malachi exits with the command's status, or with its own where the command
@@ -515,7 +519,8 @@ A program that runs commands for the agent outside a session, such as a
 project's tests or quality gate, can run them with `coding.RunCommand`. That
 uses the sandbox a session in the same directory would have: built from your
 settings, with the same on/off overrides, extra readable directories, the
-filtered environment (API keys never pass) and a timeout. A program that
+filtered environment (API keys never pass) and a timeout; `PrivateTmp` gives
+the command a temp directory of its own in place of the shared ones. A program that
 runs malachi as a process does the same with [`malachi -exec`](#running-a-command-under-the-sandbox).
 
 `coding.LookupModel(ctx, settings, ref)` tells a program about a model before

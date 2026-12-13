@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"slices"
 	"time"
 
 	"github.com/ddombrow/malachi/sandbox"
@@ -37,6 +39,12 @@ type CommandOptions struct {
 	Output io.Writer
 	// Stderr, when set with Output, receives stderr apart from stdout.
 	Stderr io.Writer
+	// PrivateTmp gives the command a temp directory of its own, which
+	// TMPDIR, TMP and TEMP point at and which is removed when it ends, in
+	// place of the shared ones (/tmp and the system's), which it may then
+	// not write. Commands run one after another do not see each other's
+	// leftovers there. The tools' caches stay shared.
+	PrivateTmp bool
 }
 
 // CommandResult is how a command ended. A non-zero exit is a result, not an
@@ -80,10 +88,20 @@ func RunCommand(ctx context.Context, o CommandOptions, name string, args ...stri
 	if timeout <= 0 {
 		timeout = DefaultBashTimeout
 	}
+	pol := sandbox.Build(cfg)
+	var tmpEnv []string
+	if o.PrivateTmp {
+		tmp, err := privateTmp(&pol, cwd)
+		if err != nil {
+			return res, err
+		}
+		defer os.RemoveAll(tmp)
+		tmpEnv = []string{"TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp}
+	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd, err := sandbox.Command(runCtx, sandbox.Build(cfg), name, args...)
+	cmd, err := sandbox.Command(runCtx, pol, name, args...)
 	if err != nil {
 		return res, err
 	}
@@ -99,7 +117,7 @@ func RunCommand(ctx context.Context, o CommandOptions, name string, args ...stri
 	if o.Output != nil && o.Stderr != nil {
 		cmd.Stderr = o.Stderr
 	}
-	cmd.Env = commandEnv(append(tools.AllowEnv, o.Env...), tools.HideEnv)
+	cmd.Env = append(commandEnv(append(tools.AllowEnv, o.Env...), tools.HideEnv), tmpEnv...)
 	configureProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	err = cmd.Start()
@@ -125,6 +143,25 @@ func RunCommand(ctx context.Context, o CommandOptions, name string, args ...stri
 		return res, nil // it ran; its exit code says how it went
 	}
 	return res, fmt.Errorf("run %s: %w", name, err)
+}
+
+// privateTmp makes a temp directory for one command and makes it pol's
+// writable temp directory in place of the shared ones, unless one of those
+// is the command's working directory. It returns the directory, which the
+// caller removes.
+func privateTmp(pol *sandbox.Policy, cwd string) (string, error) {
+	tmp, err := os.MkdirTemp("", "malachi-exec-")
+	if err != nil {
+		return "", fmt.Errorf("cannot make a temp directory: %w", err)
+	}
+	tmp = sandbox.Canonical(tmp)
+	shared := []string{sandbox.Canonical("/tmp"), sandbox.Canonical(os.TempDir())}
+	cwd = sandbox.Canonical(cwd)
+	pol.Writable = slices.DeleteFunc(pol.Writable, func(w string) bool {
+		return w != cwd && slices.Contains(shared, w)
+	})
+	pol.Writable = append(pol.Writable, tmp)
+	return tmp, nil
 }
 
 // applySandboxOverrides applies "on"/"off" overrides of the sandbox, its

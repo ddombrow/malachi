@@ -2,6 +2,7 @@ package coding
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,5 +118,42 @@ func TestRunCommand(t *testing.T) {
 	cancel()
 	if _, err := RunCommand(cancelled, opts, "true"); err == nil {
 		t.Fatal("a cancelled context ran the command")
+	}
+}
+
+// A command given a private temp directory writes there, not to the shared
+// ones, and the directory goes when it ends.
+func TestRunCommandPrivateTmp(t *testing.T) {
+	if err := sandbox.Available(); err != nil {
+		t.Skip("no sandbox here:", err)
+	}
+	// The shared temp directory is writable only when neither the user's
+	// home (the tests' is a temp directory) nor malachi's, which is hidden,
+	// lies under it, as for most users.
+	t.Setenv("HOME", "/nonexistent/malachi-test-user")
+	project, home := t.TempDir(), "/nonexistent/malachi-test-home"
+	shared := filepath.Join(os.TempDir(), fmt.Sprintf("malachi-shared-probe-%d", os.Getpid()))
+	t.Cleanup(func() { os.Remove(shared) })
+	res, err := RunCommand(context.Background(), CommandOptions{Cwd: project, Home: home, Settings: &Settings{}, PrivateTmp: true},
+		"sh", "-c", `echo "$TMPDIR"; touch "$TMPDIR/x" && echo private-ok; touch `+shared+` && echo shared-ok`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Output)
+	tmp, _, _ := strings.Cut(out, "\n")
+	if tmp == "" || sandbox.Canonical(tmp) == sandbox.Canonical(os.TempDir()) || !strings.Contains(out, "private-ok") {
+		t.Fatalf("no private temp directory: %q", out)
+	}
+	if strings.Contains(out, "shared-ok") {
+		t.Fatalf("wrote to the shared temp directory: %q", out)
+	}
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("private temp directory %s left behind: %v", tmp, err)
+	}
+	// Without it, the shared one stays writable, as for the agent's commands.
+	res, err = RunCommand(context.Background(), CommandOptions{Cwd: project, Home: home, Settings: &Settings{}},
+		"sh", "-c", `touch `+shared+` && echo shared-ok`)
+	if err != nil || !strings.Contains(string(res.Output), "shared-ok") {
+		t.Fatalf("shared temp directory not writable: %q, %v", res.Output, err)
 	}
 }
