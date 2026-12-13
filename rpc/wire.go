@@ -107,7 +107,8 @@ func trustOf(t coding.TrustState) trustWire {
 }
 
 // stateWire is get_state: tau's twelve keys plus projectTrust, sandbox,
-// codeMode, mcp, jobs, autoCompactReserve and autoCompactThreshold.
+// codeMode, mcp, jobs, autoCompactReserve, autoCompactThreshold, tools and
+// role.
 type stateWire struct {
 	Model                 modelWire `json:"model"`
 	ThinkingLevel         string    `json:"thinkingLevel"`
@@ -128,6 +129,10 @@ type stateWire struct {
 	PlanMode            bool         `json:"planMode"`
 	MCP                 mcpWire      `json:"mcp"`
 	Jobs                []jobWire    `json:"jobs"`
+	// Tools are the tools offered to the model now (-tools picks the
+	// built-ins); Role the text opening the system prompt (-role), or "".
+	Tools []string `json:"tools"`
+	Role  string   `json:"role"`
 }
 
 // jobWire is a malachi extension to get_state and the jobs_changed event:
@@ -298,6 +303,8 @@ func stateOf(s *coding.Session) stateWire {
 		CodeMode:              codeModeOf(s.CodeMode()),
 		MCP:                   mcpOf(s.MCPState()),
 		Jobs:                  jobsOf(s.Jobs()),
+		Tools:                 s.ToolNames(),
+		Role:                  s.Role(),
 	}
 }
 

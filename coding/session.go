@@ -595,6 +595,22 @@ func (s *Session) RecoveryNotice() string {
 		"It will be kept in %s when the session continues.", size, savedAs)
 }
 
+// Role is Options.Role: the text that opens the system prompt in place of
+// the coding assistant's, or "".
+func (s *Session) Role() string { return s.role }
+
+// ToolNames names the tools offered to the model now: the built-ins the
+// session was given (Options.Tools), the script tool, MCP servers' tools
+// and the answer tool, as the next request sends them.
+func (s *Session) ToolNames() []string {
+	tools := s.currentTools()
+	names := make([]string, len(tools))
+	for i, t := range tools {
+		names[i] = t.Name
+	}
+	return names
+}
+
 func (s *Session) buildPrompt(tools []*agent.Tool) string {
 	return BuildSystemPrompt(PromptOptions{
 		Cwd:          s.cwd,

@@ -74,6 +74,8 @@ func run() int {
 		maxTools    = flag.Int("max-tool-calls", 0, "with -p or -mode rpc: refuse tool calls past this many in a run, then give the model one turn to answer (default from settings' limits; 0: none)")
 		maxCost     = flag.Float64("max-cost", 0, "with -p or -mode rpc: stop a run once the cost its provider reports reaches this many USD; a provider that reports no cost is refused (default from settings' limits; 0: none)")
 		timeout     = flag.Duration("timeout", 0, "with -p or -mode rpc: stop a run after this long, such as 10m (default from settings' limits; 0: none)")
+		roleFile    = flag.String("role", "", "a file whose text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it")
+		toolList    = flag.String("tools", "", `comma-separated built-in tools to offer: read, grep, glob, bash, fetch, edit, write, jobs, git (default: all; "" for none). Code mode's script tool and MCP servers' tools are decided as usual, and a script can call only the tools offered`)
 		answerFile  = flag.String("answer-schema", "", `with -p: a JSON Schema file (an object schema) for the run's result; the agent answers through a tool, and the answer, which fits the schema, is printed on stdout as JSON. The file may instead hold {"schema": ..., "tool": ..., "description": ...}`)
 	)
 	flag.BoolVar(cont, "continue", false, "same as -c")
@@ -106,7 +108,14 @@ func run() int {
 			fmt.Fprintln(os.Stderr, "malachi: -mode acp takes no prompt, -p, -c, -resume or -no-session: the editor opens and resumes sessions")
 			return 2
 		}
+		role, tools, err := roleAndTools(*roleFile, *toolList)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "malachi:", err)
+			return 2
+		}
 		return acpRun(coding.Options{
+			Role:          role,
+			Tools:         tools,
 			Model:         *model,
 			ThinkingLevel: *thinking,
 			Trust:         *trustFlag,
@@ -149,6 +158,11 @@ func run() int {
 		return 2
 	}
 
+	role, tools, err := roleAndTools(*roleFile, *toolList)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "malachi:", err)
+		return 2
+	}
 	var answer *coding.AnswerSpec
 	if *answerFile != "" {
 		if !*printMode {
@@ -175,6 +189,8 @@ func run() int {
 		Network:       *networkSet,
 		Loopback:      *loopbackSet,
 		CodeMode:      *codeModeSet,
+		Role:          role,
+		Tools:         tools,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
@@ -245,6 +261,31 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// roleAndTools reads -role's file and splits -tools. Tools is nil (all)
+// unless -tools was given; given empty, it offers no built-in tool.
+func roleAndTools(roleFile, toolList string) (role string, tools []string, err error) {
+	if roleFile != "" {
+		data, err := os.ReadFile(roleFile)
+		if err != nil {
+			return "", nil, fmt.Errorf("-role: %w", err)
+		}
+		if role = strings.TrimSpace(string(data)); role == "" {
+			return "", nil, fmt.Errorf("-role: %s is empty", roleFile)
+		}
+	}
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "tools" {
+			tools = []string{}
+		}
+	})
+	for _, name := range strings.Split(toolList, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			tools = append(tools, name)
+		}
+	}
+	return role, tools, nil
 }
 
 // loadAnswerSpec reads -answer-schema's file: a JSON Schema, whose

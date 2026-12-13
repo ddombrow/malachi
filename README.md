@@ -89,6 +89,20 @@ For a single run, these flags override the settings:
 | `-sandbox` | `on` or `off`: `off` lets commands and file tools reach everything you can | `on` |
 | `-code-mode` | `off`, `on` or `explore` | `on` |
 
+A program that runs malachi as one of several agents can give each its own
+role and tools:
+
+| Flag | Effect |
+| --- | --- |
+| `-role FILE` | FILE's text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it |
+| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
+
+`malachi -mode rpc -tools read,grep,glob -role scout.md` makes an agent that
+can look but not change anything or run commands. RPC's `get_state` reports
+`role` and `tools`: the tools the model is offered, which in code mode means
+`script` (and `view` in `explore` mode) standing for the built-ins it reaches;
+add `-code-mode off` to offer them directly.
+
 ### Run limits
 
 Headless runs (`-p` and `-mode rpc`) can be given a budget, so an unattended
@@ -198,7 +212,7 @@ which follows Pi's, so clients written for those should work here.
 | --- | --- |
 | `prompt` (`message`, `streamingBehavior?`, `answer?`), `steer`, `follow_up` | — |
 | `abort` | — |
-| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `planMode`, `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
+| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `planMode`, `tools` (the tools offered to the model) and `role` (`-role`'s text, or `""`), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
 | `get_answer` | the latest run's [answer](#structured-answers) (`answer`, or `null`) and its `tool` |
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions |
@@ -240,7 +254,7 @@ Differences from tau, checked by `rpc/golden_test.go`: `compact` and
 come after later ones (correlate by `id`; this keeps `abort` working during a
 long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
 `mcp_restart`, code mode, plan mode, `set_auto_compact_reserve`, `autoCompactReserve`,
-`autoCompactThreshold`, a prompt's `answer`, `get_answer` and the `answer`
+`autoCompactThreshold`, `tools`, `role`, a prompt's `answer`, `get_answer` and the `answer`
 event are Malachi extensions, covered by recordings of malachi in
 `rpc/testdata/malachi` (`go test ./rpc -run TestGoldenExtensions -update`
 rewrites them). Trust and instruction files
