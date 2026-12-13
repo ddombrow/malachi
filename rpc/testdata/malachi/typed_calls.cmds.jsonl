@@ -1,0 +1,8 @@
+{"id": "e1", "type": "embed", "model": "p/vec", "input": ["hello"], "dimensions": 2}
+{"__wait": 0.2}
+{"id": "d1", "type": "decide", "model": "p/judge", "state": {"title": "Add a flag"}, "questions": {"area": {"type": "choice", "instructions": "Where?", "options": {"api": "the API", "cli": "the CLI"}}}}
+{"__wait": 0.2}
+{"id": "e2", "type": "embed", "model": "p/judge", "input": "x"}
+{"__wait": 0.2}
+{"id": "d2", "type": "decide", "model": "p/judge", "state": "s", "questions": {"q": {"type": "yesNo", "options": {"a": "", "b": ""}}}}
+{"__wait": 0.2}

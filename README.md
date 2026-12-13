@@ -78,6 +78,8 @@ bin/malachi -resume 2026-11      # resume a session by file path or name prefix
 bin/malachi -p "..." -no-session # don't save this run's session to disk
 bin/malachi -cwd ~/src/other     # work in another directory
 bin/malachi -exec -- make check  # run a command under the sandbox, no model
+bin/malachi -embed -model opencode-go/gemini-embedding-2 "text"         # vectors as JSON
+bin/malachi -decide -model opencode-go/jev-1.14 -questions q.json "..." # typed answers as JSON
 ```
 
 For a single run, these flags override the settings:
@@ -253,6 +255,8 @@ which follows Pi's, so clients written for those should work here.
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
 | `get_answer` | the latest run's [answer](#structured-answers) (`answer`, or `null`) and its `tool` |
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions: the current provider's models, then those of every other provider with a key set, each its live list (its built-in models when the endpoint does not answer) |
+| `embed` (`model`, `input`: a text or an array of texts, `dimensions?`) | an [embedding model's](#embeddings-and-decisions) `vectors`, in `input`'s order, with `model` and `usage` |
+| `decide` (`model`, `state`: a text or any JSON value, `questions`) | a [decision model's](#embeddings-and-decisions) `answers`, keyed like the questions, with `model` and `usage` |
 | `get_available_thinking_levels`, `set_thinking_level` (`level`) | `levels` |
 | `add_writable_root` (`path`), `add_readable_root` (`path`) | canonical path and updated sandbox state |
 | `set_network` (`enabled`) | updated sandbox state |
@@ -286,13 +290,13 @@ command changed what git runs outside the sandbox; carries `repo` and
 `answer` (the [answer](#structured-answers) of a run that asked for one, or
 why there is none) and `agent_settled` (all work for a prompt is done).
 
-Differences from tau, checked by `rpc/golden_test.go`: `compact` and
-`get_available_models` are answered from a goroutine, so their responses can
+Differences from tau, checked by `rpc/golden_test.go`: `compact`,
+`get_available_models`, `embed` and `decide` are answered from a goroutine, so their responses can
 come after later ones (correlate by `id`; this keeps `abort` working during a
 long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
 `mcp_restart`, code mode, plan mode, `set_auto_compact_reserve`, `autoCompactReserve`,
-`autoCompactThreshold`, `tools`, `role`, a prompt's `answer`, `get_answer` and the `answer`
-event are Malachi extensions, covered by recordings of malachi in
+`autoCompactThreshold`, `tools`, `role`, a prompt's `answer`, `get_answer`, the `answer`
+event, `embed` and `decide` are Malachi extensions, covered by recordings of malachi in
 `rpc/testdata/malachi` (`go test ./rpc -run TestGoldenExtensions -update`
 rewrites them). Trust and instruction files
 are withheld until a client decides, as in `-p`. Malformed or oversized
@@ -336,6 +340,59 @@ give one), which goes to stderr. In `-mode json` the answer is an `answer` event
 ```sh
 malachi -p -answer-schema verdict.json "Do the tests cover the parser's error paths?" | jq .verdict
 ```
+
+### Embeddings and decisions
+
+Embedding and decision models are called on their own, outside any run, from
+RPC (`embed`, `decide`) and the command line (`-embed`, `-decide`), which
+print the same JSON. They take a model as `provider/model`; see
+[Configuration](#configuration) for the providers that serve them. A call
+does not count against a run's limits.
+
+An embedding model turns texts into vectors:
+
+```sh
+malachi -embed -model opencode-go/gemini-embedding-2 -dimensions 256 "fix the parser" "add a flag"
+# {"model":"gemini-embedding-2","vectors":[[...],[...]],"usage":{...}}
+```
+
+Each argument is one text; with none, stdin is one. `-dimensions` shortens
+the vectors, on models that support it.
+
+A decision model answers typed questions about a state with probabilities,
+not prose. Questions are named, and each is a `yesNo` (optionally saying
+what `yes` and `no` mean), a `choice` among two or more `options` (each
+named, with what it means), or a `score` on two or more `levels`, lowest
+first:
+
+```json
+{"ui":   {"type": "yesNo", "instructions": "Does this change touch the user interface?"},
+ "area": {"type": "choice", "instructions": "Which part does it change?",
+          "options": {"cli": "command-line flags", "rpc": "the RPC protocol", "docs": "documentation only"}},
+ "risk": {"type": "score", "instructions": "How risky is it to ship?", "levels": ["trivial", "moderate", "high"]}}
+```
+
+```sh
+git diff | malachi -decide -model opencode-go/jev-1.14 -questions questions.json
+# {"model":"jev-1.14","answers":{
+#   "ui":   {"type":"yesNo","yes":0.79},
+#   "area": {"type":"choice","choice":"cli","probabilities":{"cli":1,"docs":0,"rpc":0},"confidence":1},
+#   "risk": {"type":"score","score":0.07,"levelProbabilities":[0.94,0.06,0],"confidence":0.91}},
+#  "usage":{...}}
+```
+
+The state is the arguments joined, or stdin; a JSON object or array goes to
+the model as JSON, anything else as text. A `yesNo` answer has `yes`, the
+probability that the answer is yes; a `choice`, the likeliest `choice` and
+each option's probability; a `score`, the probability-weighted mean level
+(counting the first as 0, so it can fall between levels) and each level's
+probability. `confidence`, from 0 to 1, is left out when the model gives
+none. In RPC, `decide` takes the questions as `questions` and the state as
+`state`.
+
+Both exit 0 with the JSON on stdout, 1 when the call fails (the reason on
+stderr) and 2 for a bad request. They take `-timeout` (default 2 minutes) and
+refuse an agent's flags.
 
 ## Editors (ACP)
 
@@ -516,6 +573,11 @@ and `decisionsBaseUrl`. The OpenCode Go preset sets all four, for
 you use in the OpenCode console. A model the endpoint's list types as
 `embedding` or `decision` is refused for chat and left out of the model picker
 too.
+
+From the command line and RPC, the same models are reached through
+[`-embed`, `-decide`, `embed` and `decide`](#embeddings-and-decisions); a
+program can also use `Settings.Embed` and `Settings.Decide`, which take and
+give those calls' JSON shapes.
 
 A program that embeds malachi can have a session's agent hand back its
 result as data instead of prose: `coding.Options.Answer` takes a JSON Schema

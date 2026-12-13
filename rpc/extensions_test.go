@@ -33,6 +33,10 @@ var extensionValues = map[string]bool{
 	"response:follow_up:false":  true,
 	"response:steer:false":      true,
 	"response:get_answer:false": true,
+	"response:embed:true":       true,
+	"response:embed:false":      true,
+	"response:decide:true":      true,
+	"response:decide:false":     true,
 }
 
 var verdictSchema = map[string]any{
@@ -64,6 +68,9 @@ func extensionScenarios() map[string]func(t *testing.T) *coding.Session {
 		"answer_missing": plain(fake.Text("It passes."), fake.Text("Really."), fake.Text("Truly.")),
 		// Answers asked for where they cannot apply, and malformed specs.
 		"answer_refused": plain(slowText("working", 600*time.Millisecond)),
+		// Embedding and decision models called outside any run, and
+		// requests refused.
+		"typed_calls": func(t *testing.T) *coding.Session { return typedSession(t, nil) },
 	}
 }
 

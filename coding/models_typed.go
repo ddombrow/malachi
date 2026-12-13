@@ -3,6 +3,7 @@ package coding
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/ai/openai"
@@ -87,7 +88,26 @@ func (pc ProviderConfig) NewDecider() (agent.Decider, error) {
 // embedder for it, with the model id to put in its requests. It refuses a
 // model known to be for something else.
 func NewEmbedder(home, ref string) (agent.Embedder, string, error) {
-	pc, model, err := resolveTyped(home, ref, openai.ModelEmbedding)
+	settings, err := loadTypedSettings(home)
+	if err != nil {
+		return nil, "", err
+	}
+	return settings.NewEmbedder(ref)
+}
+
+// NewDecider is NewEmbedder for decision models.
+func NewDecider(home, ref string) (agent.Decider, string, error) {
+	settings, err := loadTypedSettings(home)
+	if err != nil {
+		return nil, "", err
+	}
+	return settings.NewDecider(ref)
+}
+
+// NewEmbedder is the package's NewEmbedder with these settings, as a
+// session's (Session.Settings).
+func (s *Settings) NewEmbedder(ref string) (agent.Embedder, string, error) {
+	pc, model, err := s.resolveTyped(ref, openai.ModelEmbedding)
 	if err != nil {
 		return nil, "", err
 	}
@@ -95,9 +115,9 @@ func NewEmbedder(home, ref string) (agent.Embedder, string, error) {
 	return e, model, err
 }
 
-// NewDecider is NewEmbedder for decision models.
-func NewDecider(home, ref string) (agent.Decider, string, error) {
-	pc, model, err := resolveTyped(home, ref, openai.ModelDecision)
+// NewDecider is the package's NewDecider with these settings.
+func (s *Settings) NewDecider(ref string) (agent.Decider, string, error) {
+	pc, model, err := s.resolveTyped(ref, openai.ModelDecision)
 	if err != nil {
 		return nil, "", err
 	}
@@ -105,23 +125,23 @@ func NewDecider(home, ref string) (agent.Decider, string, error) {
 	return d, model, err
 }
 
-func resolveTyped(home, ref, want string) (ProviderConfig, string, error) {
+func loadTypedSettings(home string) (*Settings, error) {
 	if home == "" {
 		home = Home()
 	}
+	return LoadSettings(home)
+}
+
+func (s *Settings) resolveTyped(ref, want string) (ProviderConfig, string, error) {
 	if ref == "" {
 		return ProviderConfig{}, "", fmt.Errorf("no %s model given", want)
 	}
-	settings, err := LoadSettings(home)
-	if err != nil {
-		return ProviderConfig{}, "", err
-	}
-	pc, model, err := settings.ResolveModel(ref)
+	pc, model, err := s.ResolveModel(ref)
 	if err != nil {
 		return pc, model, err
 	}
 	if got := pc.ModelType(model); got != "" && got != want {
-		return pc, model, fmt.Errorf("%s/%s is a %s model, but a %s model is wanted", pc.Name, model, got, want)
+		return pc, model, fmt.Errorf("%s/%s is %s model, but %s model is wanted", pc.Name, model, withArticle(got), withArticle(want))
 	}
 	return pc, model, nil
 }
@@ -138,4 +158,12 @@ func (pc ProviderConfig) takesImages(model string) bool {
 		}
 	}
 	return false
+}
+
+// withArticle is a model type with "a" or "an" before it.
+func withArticle(typ string) string {
+	if strings.ContainsAny(typ[:min(1, len(typ))], "aeiou") {
+		return "an " + typ
+	}
+	return "a " + typ
 }

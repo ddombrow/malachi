@@ -82,6 +82,10 @@ func run() int {
 	)
 	var readable, envNames stringList
 	execMode := flag.Bool("exec", false, "run the command after -- under malachi's sandbox, without a model, and exit with its status (124: timed out, 125: could not run it, 126: could not start it, 128+n: killed by signal n, 130: interrupted). It gets a private TMPDIR; the shared temp directories are read-only to it. Takes -cwd, -network, -loopback, -readable, -env and -timeout (default 10m)")
+	embedMode := flag.Bool("embed", false, "print an embedding model's vectors (-model) for each argument, or for stdin as one text, as JSON: RPC's embed reply. Takes -model, -dimensions and -timeout (default 2m)")
+	dimensions := flag.Int("dimensions", 0, "with -embed: shorten the vectors to this many dimensions, on models that support it")
+	decideMode := flag.Bool("decide", false, "print a decision model's answers (-model) to -questions' questions about the state given as arguments or on stdin (sent as JSON when it is a JSON object or array), as JSON: RPC's decide reply. Takes -model, -questions and -timeout (default 2m)")
+	questionsFile := flag.String("questions", "", `with -decide: a JSON file of named questions, such as {"ui": {"type": "yesNo", "instructions": "Does it change the UI?"}}; types are yesNo, choice (with options) and score (with levels)`)
 	flag.Var(&readable, "readable", "with -exec: a directory the command may read besides the default ones; repeatable")
 	flag.Var(&envNames, "env", "with -exec: an environment variable to pass to the command besides the default ones (API keys never pass); repeatable")
 	flag.BoolVar(cont, "continue", false, "same as -c")
@@ -108,15 +112,7 @@ func run() int {
 	}
 
 	if *execMode {
-		var agentOnly []string
-		flag.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout":
-			default:
-				agentOnly = append(agentOnly, "-"+f.Name)
-			}
-		})
-		if len(agentOnly) > 0 {
+		if agentOnly := otherFlags("exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout"); len(agentOnly) > 0 {
 			fmt.Fprintf(os.Stderr, "malachi: -exec runs a command, not an agent: it takes only -cwd, -sandbox, -network, -loopback, -readable, -env and -timeout, not %s\n", strings.Join(agentOnly, ", "))
 			return exitExecCannotRun
 		}
@@ -124,6 +120,31 @@ func run() int {
 			cwd: *cwd, sandbox: *sandboxSet, network: *networkSet, loopback: *loopbackSet,
 			readable: readable, env: envNames, timeout: *timeout,
 		}, positional)
+	}
+	if *embedMode || *decideMode {
+		name, allowed := "-embed", []string{"embed", "model", "dimensions", "timeout"}
+		if *decideMode {
+			name, allowed = "-decide", []string{"decide", "model", "questions", "timeout"}
+		}
+		if other := otherFlags(allowed...); len(other) > 0 {
+			fmt.Fprintf(os.Stderr, "malachi: %s calls one model, not an agent: it takes only %s, not %s\n",
+				name, "-"+strings.Join(allowed[1:], ", -"), strings.Join(other, ", "))
+			return 2
+		}
+		settings, err := coding.LoadSettings(coding.Home())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "malachi:", err)
+			return 1
+		}
+		o := typedOptions{model: *model, dimensions: *dimensions, questions: *questionsFile, timeout: *timeout, stdin: os.Stdin, stdout: os.Stdout}
+		if *decideMode {
+			return decideRun(settings, o, positional)
+		}
+		return embedRun(settings, o, positional)
+	}
+	if *dimensions != 0 || *questionsFile != "" {
+		fmt.Fprintln(os.Stderr, "malachi: -dimensions applies with -embed, -questions with -decide")
+		return 2
 	}
 	if len(readable) > 0 || len(envNames) > 0 {
 		fmt.Fprintln(os.Stderr, "malachi: -readable and -env apply with -exec")

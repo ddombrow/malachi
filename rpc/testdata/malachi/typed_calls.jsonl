@@ -1,0 +1,4 @@
+{"command":"embed","data":{"model":"vec","usage":{"cacheRead":0,"cacheWrite":0,"cost":{"cacheRead":0,"cacheWrite":0,"input":0,"output":0,"total":0},"input":3,"output":0,"totalTokens":3},"vectors":[[0.5,0.25]]},"id":"e1","success":true,"type":"response"}
+{"command":"decide","data":{"answers":{"area":{"choice":"api","confidence":0.8,"probabilities":{"api":0.9,"cli":0.1},"type":"choice"}},"model":"judge","usage":{"cacheRead":0,"cacheWrite":0,"cost":{"cacheRead":0,"cacheWrite":0,"input":0,"output":0,"total":0},"input":5,"output":0,"totalTokens":5}},"id":"d1","success":true,"type":"response"}
+{"command":"embed","error":"p/judge is a decision model, but an embedding model is wanted","id":"e2","success":false,"type":"response"}
+{"command":"decide","error":"question \"q\": a yesNo question takes yes and no, not options or levels","id":"d2","success":false,"type":"response"}

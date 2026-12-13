@@ -17,6 +17,9 @@ import (
 // modelListTimeout bounds the network call behind get_available_models.
 const modelListTimeout = 15 * time.Second
 
+// typedCallTimeout bounds an embed or decide call.
+const typedCallTimeout = 2 * time.Minute
+
 // dispatch runs one command. Commands that wait on the network or a model
 // (compact, get_available_models) answer from a goroutine, so abort and
 // get_state stay responsive while they run.
@@ -55,6 +58,20 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			answer = raw
 		}
 		sv.ok(id, typ, map[string]any{"tool": s.AnswerTool(), "answer": answer})
+	case "embed":
+		// A malachi extension: an embedding model's vectors for texts,
+		// outside any run.
+		sv.background(func() {
+			data, err := embedOf(sv.ctx, s, cmd)
+			sv.reply(id, typ, data, err)
+		})
+	case "decide":
+		// A malachi extension: a decision model's answers to typed
+		// questions about a state, outside any run.
+		sv.background(func() {
+			data, err := decideOf(sv.ctx, s, cmd)
+			sv.reply(id, typ, data, err)
+		})
 	case "get_available_models":
 		sv.background(func() { sv.ok(id, typ, map[string]any{"models": availableModels(sv.ctx, s)}) })
 	case "set_model":
@@ -404,6 +421,66 @@ func (sv *Server) setTrust(s *coding.Session, id any, typ string, cmd map[string
 		return
 	}
 	sv.ok(id, typ, trustOf(s.TrustState()))
+}
+
+// embedOf runs an embed command: model ("provider/model"), input (a text
+// or an array of texts) and dimensions (optional).
+func embedOf(ctx context.Context, s *coding.Session, cmd map[string]any) (*coding.EmbedReply, error) {
+	model, err := requiredString(cmd, "model")
+	if err != nil {
+		return nil, err
+	}
+	var input []string
+	switch v := cmd["input"].(type) {
+	case string:
+		input = []string{v}
+	case []any:
+		for i, t := range v {
+			text, ok := t.(string)
+			if !ok {
+				return nil, fmt.Errorf("input[%d] must be a string", i)
+			}
+			input = append(input, text)
+		}
+	default:
+		return nil, errors.New("input must be a string or an array of strings")
+	}
+	dims := 0
+	if v, ok := cmd["dimensions"]; ok && v != nil {
+		n, ok := v.(json.Number)
+		d, err := n.Int64()
+		if !ok || err != nil || d <= 0 {
+			return nil, errors.New("dimensions must be a positive integer")
+		}
+		dims = int(d)
+	}
+	ctx, cancel := context.WithTimeout(ctx, typedCallTimeout)
+	defer cancel()
+	return s.Settings().Embed(ctx, model, input, dims)
+}
+
+// decideOf runs a decide command: model, state (a text or any JSON value)
+// and questions (see coding.ParseQuestions).
+func decideOf(ctx context.Context, s *coding.Session, cmd map[string]any) (*coding.DecideReply, error) {
+	model, err := requiredString(cmd, "model")
+	if err != nil {
+		return nil, err
+	}
+	state, ok := cmd["state"]
+	if !ok || state == nil {
+		return nil, errors.New("state is required: the text or JSON value to judge")
+	}
+	raw, err := json.Marshal(cmd["questions"])
+	if err != nil {
+		return nil, err
+	}
+	questions, err := coding.ParseQuestions(raw)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, typedCallTimeout)
+	defer cancel()
+	return s.Settings().Decide(ctx, model, state, questions)
 }
 
 // availableModels lists the current provider's models, then those of every
