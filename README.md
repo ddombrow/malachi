@@ -772,9 +772,18 @@ unconfined). Commands, background jobs, scripts, git and MCP servers can read
 what they could before, plus the project and its repository, and write only
 to a private scratch directory that `TMPDIR`, `TMP` and `TEMP` point at: not
 the project, `.git`, the shared temp directory, caches or any granted root.
+The caches tools write as they work point into the scratch directory too
+(`XDG_CACHE_HOME`, `GOCACHE`, `PYTHONPYCACHEPREFIX`), so builds and tests
+still run, from a cold cache. A tool that writes into the project itself,
+such as `cargo`'s `target`, does not.
 Background jobs running when it turns on are stopped, and `/allow-write` is
 refused. `write` and `edit` are left out, and the system prompt says plan
-mode is on, so the model does not try. MCP tools are offered only where their
+mode is on, so the model does not try.
+
+Plan mode is also how to make an agent that must not change what it judges,
+such as a reviewer or a verifier: give it a [role](#usage) (`-role`) and turn
+plan mode on. With a role, the prompt says only that the workspace is
+read-only, not that the task is a plan: the role says what the task is. MCP tools are offered only where their
 server marks them `readOnlyHint`; that is the server's own claim, confined
 by the sandbox around the server process but not checked by malachi.
 Turning plan mode off gives back the normal sandbox and tools.

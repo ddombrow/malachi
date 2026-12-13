@@ -480,6 +480,12 @@ func TestPlanModeSandboxStopsWrites(t *testing.T) {
 	if err != nil || !strings.Contains(r.Text(), "done") {
 		t.Errorf("a write to $TMPDIR failed in plan mode: %v %s", err, r.Text())
 	}
+	// The caches tools write as they work (a verifier's go test) move there
+	// too, where they can be written.
+	r, err = bash(`for d in "$XDG_CACHE_HOME" "$GOCACHE" "$PYTHONPYCACHEPREFIX"; do case "$d" in "$TMPDIR"/*) mkdir -p "$d" && touch "$d/x" || exit 1;; *) echo "outside: $d"; exit 1;; esac; done && echo done`, false)
+	if err != nil || !strings.Contains(r.Text(), "done") {
+		t.Errorf("plan mode's caches: %v %s", err, r.Text())
+	}
 
 	// The denied touch may fail the script; only the file matters here.
 	_, _ = runScriptTool(t, tool(t, s, "script"), `await tools.bash({command: "touch scripted.txt", description: "script"}); return "ran"`)
@@ -645,5 +651,22 @@ func TestPlanModeMCPReadOnlyTools(t *testing.T) {
 	}
 	if names, _ := run(); !slices.Contains(names, "mcp__direct__poke") {
 		t.Errorf("after plan mode, poke is not offered: %v", names)
+	}
+}
+
+// Plan mode frames the task as a plan, unless the session has a role,
+// which says what the task is: then it states only that the workspace is
+// read-only.
+func TestPlanModeNoticeUnderARole(t *testing.T) {
+	plain := BuildSystemPrompt(PromptOptions{Cwd: "/p", PlanMode: true})
+	if !strings.Contains(plain, "propose a plan") || !strings.Contains(plain, "$TMPDIR") {
+		t.Fatalf("plan mode without a role:\n%s", plain)
+	}
+	reviewer := BuildSystemPrompt(PromptOptions{Cwd: "/p", PlanMode: true, Role: "You review a change against its acceptance criteria."})
+	if strings.Contains(reviewer, "plan") || !strings.Contains(reviewer, "The workspace is read-only") || !strings.Contains(reviewer, "$TMPDIR") {
+		t.Fatalf("plan mode under a role:\n%s", reviewer)
+	}
+	if strings.Contains(BuildSystemPrompt(PromptOptions{Cwd: "/p", Role: "r"}), "read-only") {
+		t.Fatal("a role without plan mode is told the workspace is read-only")
 	}
 }

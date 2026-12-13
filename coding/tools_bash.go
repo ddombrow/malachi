@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -81,8 +82,8 @@ func (o ToolOptions) policy() sandbox.Policy {
 }
 
 // env is the environment a command gets: the minimal one with allow added,
-// and the temp directory variables pointing at the plan mode temp directory
-// while plan mode is on.
+// and, while plan mode is on, the temp and cache directories pointing into
+// plan mode's temp directory (planEnv).
 func (o ToolOptions) env(allow []string) []string {
 	env := commandEnv(allow, o.HideEnv)
 	tmp := ""
@@ -92,11 +93,31 @@ func (o ToolOptions) env(allow []string) []string {
 	if tmp == "" {
 		return env
 	}
+	moved := planEnv(tmp)
 	env = slices.DeleteFunc(env, func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains([]string{"TMPDIR", "TMP", "TEMP"}, strings.ToUpper(name))
+		return slices.ContainsFunc(moved, func(m string) bool { return strings.HasPrefix(m, strings.ToUpper(name)+"=") })
 	})
-	return append(env, "TMPDIR="+tmp, "TMP="+tmp, "TEMP="+tmp)
+	return append(env, moved...)
+}
+
+// planEnv moves what commands write outside the workspace into plan mode's
+// temp directory tmp, the only place they can write: the temp directory,
+// and the caches tools write as they work, which plan mode's sandbox does
+// not leave writable. Without them a verifier's go test failed (Go could
+// not write its build cache, and said "package testing is not in std").
+// XDG_CACHE_HOME moves the user cache directory on Linux (Go, uv, pip and
+// more follow it); GOCACHE moves Go's where XDG does not reach (macOS);
+// PYTHONPYCACHEPREFIX gives Python's bytecode somewhere to go besides the
+// read-only project.
+func planEnv(tmp string) []string {
+	cache := filepath.Join(tmp, "cache")
+	return []string{
+		"TMPDIR=" + tmp, "TMP=" + tmp, "TEMP=" + tmp,
+		"XDG_CACHE_HOME=" + cache,
+		"GOCACHE=" + filepath.Join(cache, "go-build"),
+		"PYTHONPYCACHEPREFIX=" + filepath.Join(cache, "pycache"),
+	}
 }
 
 // command returns a command confined by pol, in the namespace the session's

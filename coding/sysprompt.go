@@ -108,11 +108,16 @@ type PromptOptions struct {
 }
 
 // planModeNotice tells the model it is in plan mode. The sandbox, not this
-// text, is what stops writes.
-const planModeNotice = "Plan mode is on. Investigate the code and propose a plan; do not change the workspace. " +
-	"write and edit are not offered, and the sandbox refuses writes to the project, its git directory and the " +
-	"shared temp directory: commands can write only to $TMPDIR, a private scratch directory. MCP tools are offered " +
-	"only where their server marks them read-only, which is the server's own claim."
+// text, is what stops writes. A session with a Role is told only what
+// readOnlyNotice says: its role says what the task is, so the notice must
+// not make it a plan (a reviewer in plan mode is still reviewing).
+const planModeNotice = "Plan mode is on. Investigate the code and propose a plan; do not change the workspace. " + readOnlyNotice
+
+// readOnlyNotice is how plan mode confines the work.
+const readOnlyNotice = "write and edit are not offered, and the sandbox refuses writes to the project, its git directory and the " +
+	"shared temp directory: commands can write only to $TMPDIR, a private scratch directory, where the caches tools " +
+	"write as they work (XDG_CACHE_HOME, GOCACHE, PYTHONPYCACHEPREFIX) also point, so builds and tests still run. " +
+	"MCP tools are offered only where their server marks them read-only, which is the server's own claim."
 
 // BuildSystemPrompt assembles a Pi-style coding agent system prompt.
 // Port of tau_coding/system_prompt.py.
@@ -149,7 +154,11 @@ func BuildSystemPrompt(o PromptOptions) string {
 		b.Reset()
 		b.WriteString(s)
 	}
-	if o.PlanMode {
+	switch {
+	case o.PlanMode && o.Role != "":
+		b.WriteString("\n\nThe workspace is read-only: do not change it. ")
+		b.WriteString(readOnlyNotice)
+	case o.PlanMode:
 		b.WriteString("\n\n")
 		b.WriteString(planModeNotice)
 	}
