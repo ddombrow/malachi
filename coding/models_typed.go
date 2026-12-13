@@ -125,3 +125,17 @@ func resolveTyped(home, ref, want string) (ProviderConfig, string, error) {
 	}
 	return pc, model, nil
 }
+
+// takesImages reports whether model accepts images: the provider's
+// visionModels lists it, or the endpoint's model list (once fetched) says so.
+func (pc ProviderConfig) takesImages(model string) bool {
+	if slices.Contains(pc.VisionModels, model) {
+		return true
+	}
+	if infos, ok := cachedModelInfo(pc); ok {
+		if i := slices.IndexFunc(infos, func(m openai.ModelInfo) bool { return m.ID == model }); i >= 0 {
+			return slices.Contains(infos[i].Input, "image")
+		}
+	}
+	return false
+}

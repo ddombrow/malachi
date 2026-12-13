@@ -147,6 +147,37 @@ func TestOpenCodeGoTypedModels(t *testing.T) {
 	}
 }
 
+// OpenCode Console's preset serves GPT over /responses, Gemini over Google's
+// API and the rest over chat, on the same key as Go, and knows its typed
+// models.
+func TestOpenCodeConsolePreset(t *testing.T) {
+	pc := (&Settings{}).ProviderConfigs()["opencode"]
+	if pc.APIKeyEnv != "OPENCODE_API_KEY" || !strings.HasPrefix(pc.BaseURL, "https://opencode.ai/inference/") || pc.ReportsCost == nil || !*pc.ReportsCost {
+		t.Fatalf("preset: %+v", pc)
+	}
+	pc.APIKey = "k"
+	for model, want := range map[string]string{"gemini-4-neon": "*google.Provider", "claude-sonnet-5-5": "*openai.Provider", "gpt-6.1-sol": "*openai.Provider"} {
+		p, err := pc.NewProvider(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%T", p); got != want {
+			t.Errorf("%s: %s, want %s", model, got, want)
+		}
+	}
+	if !slices.Contains(pc.ResponsesModels, "gpt-6.1-sol") || slices.Contains(pc.ResponsesModels, "claude-sonnet-5-5") {
+		t.Errorf("responses models: %v", pc.ResponsesModels)
+	}
+	for model, want := range map[string]string{"text-embedding-3-small": "embedding", "jev-1.14": "decision", "claude-opus-5-5": "chat"} {
+		if got := pc.ModelType(model); got != want {
+			t.Errorf("%s: type %q, want %q", model, got, want)
+		}
+	}
+	if !pc.takesImages("claude-sonnet-5-5") || pc.takesImages("deepseek-v4-pro") {
+		t.Error("vision presets")
+	}
+}
+
 // TestLiveOpenCodeGo calls the real endpoints, for `go tool task live`. It
 // needs MALACHI_LIVE=1 and OPENCODE_API_KEY, and models enabled in the
 // OpenCode console: MALACHI_LIVE_EMBEDDING and MALACHI_LIVE_DECISION choose

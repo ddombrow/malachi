@@ -301,13 +301,15 @@ func TestListModels(t *testing.T) {
 // Gateways describe models in their own shapes: OpenCode (and models.dev)
 // with limit.context and modalities.input, OpenRouter with context_length
 // and architecture.input_modalities, and plain OpenAI-compatible endpoints
-// (Bedrock Mantle among them) with ids only.
+// (Bedrock Mantle among them) with ids only. OpenCode Console gives media
+// types, which come back as their kinds.
 func TestListModelInfo(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"object":"list","data":[
 			{"id":"opencode","limit":{"context":1000000,"output":128000},"modalities":{"input":["text","image"],"output":["text"]}},
 			{"id":"openrouter","context_length":262144,"architecture":{"input_modalities":["text"]}},
-			{"id":"plain","object":"model","owned_by":"aws"}]}`)
+			{"id":"plain","object":"model","owned_by":"aws"},
+			{"id":"console","type":"chat","modalities":{"input":["text","image/jpeg","image/png","application/pdf"]}}]}`)
 	}))
 	defer srv.Close()
 	infos, err := New(Config{BaseURL: srv.URL}).ListModelInfo(context.Background())
@@ -315,6 +317,7 @@ func TestListModelInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []ModelInfo{
+		{ID: "console", Type: "chat", Input: []string{"text", "image", "application"}},
 		{ID: "opencode", ContextWindow: 1000000, Input: []string{"text", "image"}},
 		{ID: "openrouter", ContextWindow: 262144, Input: []string{"text"}},
 		{ID: "plain"},

@@ -210,6 +210,50 @@ func BuiltinProviders() map[string]ProviderConfig {
 			ThinkingLevels:  standardThinking,
 			DefaultThinking: "medium",
 		},
+		"opencode": {
+			// OpenCode Console (formerly Zen): pay-as-you-go from a prepaid
+			// balance, on the same OPENCODE_API_KEY as Go.
+			// https://opencode.ai/docs/zen/
+			DisplayName:   "OpenCode Console",
+			API:           openai.API,
+			BaseURL:       "https://opencode.ai/inference/openai/v1",
+			APIKeyEnv:     "OPENCODE_API_KEY",
+			SessionHeader: "x-opencode-session",
+			ReportsCost:   &yes,
+			// GPT, Grok and Muse are served only over /responses. A newer
+			// one missing here moves there on the gateway's refusal.
+			ResponsesModels: []string{
+				"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna",
+				"gpt-5.5", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.3-codex",
+				"grok-4.7", "grok-build-0.1", "muse-wonder-1.0", "muse-spark-1.3", "muse-ember-1.0",
+			},
+			// Claude and some Qwen models are listed for Anthropic's API;
+			// the gateway serves them on /chat/completions too.
+			Models: []string{
+				"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5",
+				"deepseek-v4-pro", "deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "kimi-k3", "kimi-k3.1-pro",
+				"minimax-m3", "mistral-large-4", "qwen3.8-max", "qwen3.8-flash",
+				"gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash",
+			},
+			DefaultModel:  "claude-sonnet-5-5",
+			GoogleModels:  []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"},
+			GoogleBaseURL: "https://opencode.ai/inference/google/v1beta",
+			EmbeddingModels: []string{"text-embedding-3-small", "text-embedding-3-large", "gemini-embedding-2",
+				"qwen3-embedding-8b", "voyage-4", "voyage-code-4"},
+			DecisionModels:   []string{"jev-1.14", "gemini-decision-1", "gpt-6-luna-decision"},
+			DecisionsBaseURL: "https://opencode.ai/inference/systemone/v1",
+			// Every preset but deepseek-v4-pro and glm-5.3; a model the
+			// endpoint's list says takes images is taken to as well.
+			VisionModels: []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5",
+				"deepseek-v4.1-flash", "glm-5.3-flash", "kimi-k3", "kimi-k3.1-pro", "minimax-m3", "mistral-large-4",
+				"qwen3.8-max", "qwen3.8-flash", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon",
+				"gemini-3.8-flash", "gemini-3.5-flash-lite",
+				"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna", "gpt-5.5", "gpt-5.4-mini",
+				"gpt-5.4-nano", "gpt-5.3-codex", "grok-4.7", "grok-build-0.1", "muse-wonder-1.0", "muse-spark-1.3", "muse-ember-1.0"},
+			ThinkingFormat:  openai.ThinkingOpenAI,
+			ThinkingLevels:  standardThinking,
+			DefaultThinking: "medium",
+		},
 		"amazon-bedrock": {
 			DisplayName: "Amazon Bedrock",
 			API:         bedrock.API,
@@ -625,7 +669,7 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 			WireAPI:         pc.WireAPI,
 			ThinkingFormat:  pc.ThinkingFormat,
 			MaxTokens:       pc.MaxTokens,
-			SupportsImages:  slices.Contains(pc.VisionModels, model),
+			SupportsImages:  pc.takesImages(model),
 		}), nil
 	}
 	return nil, fmt.Errorf("provider %s: unsupported api %q", pc.Name, pc.API)
@@ -658,7 +702,7 @@ func (pc ProviderConfig) googleProvider(baseURL, key, model string) agent.Provid
 		SessionHeader:  pc.SessionHeader,
 		UserAgent:      UserAgent,
 		MaxTokens:      pc.MaxTokens,
-		SupportsImages: slices.Contains(pc.VisionModels, model),
+		SupportsImages: pc.takesImages(model),
 	})
 }
 

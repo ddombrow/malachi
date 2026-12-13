@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -37,6 +38,23 @@ const (
 // Chat reports whether the model can hold a conversation: its type is chat,
 // or the endpoint did not say.
 func (m ModelInfo) Chat() bool { return m.Type == "" || m.Type == ModelChat }
+
+// modalityKinds reduces media types to their kinds, as OpenCode Console
+// lists "image/png" and "image/jpeg" where others list "image": each kind
+// once, in the order first seen. Nil stays nil.
+func modalityKinds(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, m := range in {
+		kind, _, _ := strings.Cut(m, "/")
+		if !slices.Contains(out, kind) {
+			out = append(out, kind)
+		}
+	}
+	return out
+}
 
 // ListModels fetches the model ids served by the endpoint (GET /models).
 func (p *Provider) ListModels(ctx context.Context) ([]string, error) {
@@ -110,6 +128,7 @@ func (p *Provider) ListModelInfo(ctx context.Context) ([]ModelInfo, error) {
 		if info.Input == nil {
 			info.Input = m.Architecture.InputModalities
 		}
+		info.Input = modalityKinds(info.Input)
 		out = append(out, info)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

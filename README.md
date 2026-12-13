@@ -405,7 +405,13 @@ file is read, never a `.env` in the project directory, so a repo's own secrets
 don't leak into the agent's shell commands.
 
 `~/.malachi/settings.json` (or `$MALACHI_HOME/settings.json`) overrides or adds
-providers. Built-in providers are `opencode-go`, `amazon-bedrock`, `openai`, `openrouter`, and `ollama`.
+providers. Built-in providers are `opencode-go`, `opencode`, `amazon-bedrock`, `openai`, `openrouter`, and `ollama`.
+
+`opencode-go` and `opencode` share `OPENCODE_API_KEY` but bill differently:
+`opencode-go` is the OpenCode Go subscription, within its usage limits;
+`opencode` is OpenCode Console (formerly Zen), pay-as-you-go from your
+prepaid balance, with more models (Claude Sonnet and Opus, GPT 6.x, the
+Gemini 4 family). A model picked as `opencode/<model>` spends that balance.
 
 ```json
 {
@@ -454,8 +460,8 @@ published figures: a window that is too large will not warn you before the
 provider rejects a request.
 
 Some models are served only over the OpenAI Responses API (`/responses`)
-rather than `/chat/completions`; on OpenCode Go that is the GPT, Grok and Muse
-models, which the built-in preset routes there. A provider's
+rather than `/chat/completions`; on OpenCode Go and Console that is the GPT,
+Grok and Muse models, which the built-in presets route there. A provider's
 `responsesModels` lists them. A model the gateway refuses on chat with "does
 not support this protocol" is moved to `/responses` automatically for the rest
 of the session, so newly added models work before they are listed.
@@ -542,12 +548,12 @@ Each reply's usage records what it cost, in USD, when the gateway reports it:
 OpenCode's list price (which on a Go plan is what the request is worth, not
 what it was charged), and OpenRouter's charge (with your own provider key, its
 fee plus the provider's charge). Other endpoints leave it at zero. A
-provider's `reportsCost` says which do; it is set for OpenCode Go and
-OpenRouter.
+provider's `reportsCost` says which do; it is set for OpenCode Go, OpenCode
+Console and OpenRouter.
 
 Requests carry `User-Agent: malachi/<version>`. A provider's `sessionHeader`
 sends the session id (stable across `-c`/resume) on every request; OpenCode Go
-requires `x-opencode-session`, which the built-in preset sets.
+requires `x-opencode-session`, which the built-in presets set.
 
 Project instructions come from `AGENTS.md` (or `CLAUDE.md`) in `~/.malachi`
 and in every directory from `/` down to the working directory — but only
