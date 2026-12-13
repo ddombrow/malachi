@@ -76,7 +76,8 @@ func run() int {
 		maxCost     = flag.Float64("max-cost", 0, "with -p or -mode rpc: stop a run once the cost its provider reports reaches this many USD; a provider that reports no cost is refused (default from settings' limits; 0: none)")
 		timeout     = flag.Duration("timeout", 0, "with -p or -mode rpc: stop a run after this long, such as 10m (default from settings' limits; 0: none)")
 		roleFile    = flag.String("role", "", "a file whose text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it")
-		toolList    = flag.String("tools", "", `comma-separated built-in tools to offer: read, grep, glob, bash, fetch, edit, write, jobs, git (default: all; "" for none). Code mode's script tool and MCP servers' tools are decided as usual, and a script can call only the tools offered`)
+		toolList    = flag.String("tools", "", `comma-separated built-in tools to offer: read, grep, glob, bash, fetch, edit, write, jobs, git (default: all; "" for none). Code mode's script tool and MCP servers' tools are decided as usual (see -no-mcp), and a script can call only the tools offered`)
+		noMCP       = flag.Bool("no-mcp", false, "start no MCP servers (mcp.json is not read), so the tools offered are only the built-in ones")
 		answerFile  = flag.String("answer-schema", "", `with -p: a JSON Schema file (an object schema) for the run's result; the agent answers through a tool, and the answer, which fits the schema, is printed on stdout as JSON. The file may instead hold {"schema": ..., "tool": ..., "description": ...}`)
 	)
 	var readable, envNames stringList
@@ -144,6 +145,7 @@ func run() int {
 		return acpRun(coding.Options{
 			Role:          role,
 			Tools:         tools,
+			NoMCP:         *noMCP,
 			Model:         *model,
 			ThinkingLevel: *thinking,
 			Trust:         *trustFlag,
@@ -219,6 +221,7 @@ func run() int {
 		CodeMode:      *codeModeSet,
 		Role:          role,
 		Tools:         tools,
+		NoMCP:         *noMCP,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)

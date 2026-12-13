@@ -97,12 +97,17 @@ role and tools:
 | --- | --- |
 | `-role FILE` | FILE's text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it |
 | `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
+| `-no-mcp` | start no [MCP servers](#mcp-servers): `mcp.json` is not read, so only the built-in tools `-tools` names are offered |
 
-`malachi -mode rpc -tools read,grep,glob -role scout.md` makes an agent that
-can look but not change anything or run commands. RPC's `get_state` reports
-`role` and `tools`: the tools the model is offered, which in code mode means
-`script` (and `view` in `explore` mode) standing for the built-ins it reaches;
-add `-code-mode off` to offer them directly.
+`malachi -mode rpc -tools read,grep,glob -no-mcp -role scout.md` makes an
+agent that can look but not change anything or run commands. `-tools` limits
+only the built-in tools: without `-no-mcp`, the tools of the servers in
+`mcp.json` are offered too. RPC's `get_state` reports `role` and `tools`: the
+tools the model is offered, which in code mode means `script` (and `view` in
+`explore` mode) standing for the built-ins it reaches; add `-code-mode off` to
+offer them directly. MCP servers start in the background, so an MCP tool is
+listed once its server is ready (an `mcp_changed` event says so); a prompt
+waits for them, so the first run sees their tools.
 
 ### Running a command under the sandbox
 

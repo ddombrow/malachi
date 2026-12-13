@@ -368,3 +368,25 @@ func TestExtraMCPServersFollowMCPJSONRules(t *testing.T) {
 		t.Errorf("ID %q does not name the session file %q", s.ID(), s.Path())
 	}
 }
+
+// NoMCP starts no servers, from mcp.json or the embedder.
+func TestNoMCP(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	write(t, home, MCPConfigFile, `{"mcpServers":{"fake":{"command":"`+os.Args[0]+`","env":{"`+fakeMCPEnv+`":"1"}}}}`)
+	opts := testOpts(t, home, cwd, fake.New(fake.Text("ok")))
+	opts.ExtraMCPServers = map[string]MCPServerConfig{"extra": {Command: os.Args[0]}}
+	opts.NoMCP = true
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if st := s.MCPState(); len(st.Servers) != 0 || st.LoadError != "" {
+		t.Fatalf("servers with NoMCP: %+v", st)
+	}
+	for _, name := range s.ToolNames() {
+		if strings.HasPrefix(name, "mcp__") {
+			t.Fatalf("MCP tool offered with NoMCP: %v", s.ToolNames())
+		}
+	}
+}

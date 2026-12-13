@@ -81,6 +81,11 @@ type Options struct {
 	// commands, so the model can read it.
 	Skills func(found []Skill) []Skill
 
+	// NoMCP starts no MCP servers: mcp.json is not read and
+	// ExtraMCPServers are ignored, so the tools offered are only the
+	// built-ins Tools names (and code mode's script tool). A manager handed
+	// over by Reopen keeps its own.
+	NoMCP bool
 	// ExtraMCPServers are servers added to mcp.json's for this session, such
 	// as the ones an ACP client passes. They get mcp.json's rules; on a name
 	// clash mcp.json wins. A manager handed over by Reopen keeps its own.
@@ -458,8 +463,12 @@ func Open(opts Options) (*Session, error) {
 	freshMCP := opts.mcp == nil
 	s.mcp = opts.mcp
 	if freshMCP {
-		cfg, err := LoadMCPConfig(s.home)
-		cfg = cfg.with(opts.ExtraMCPServers)
+		var cfg MCPConfig
+		var err error
+		if !opts.NoMCP {
+			cfg, err = LoadMCPConfig(s.home)
+			cfg = cfg.with(opts.ExtraMCPServers)
+		}
 		s.mcp = newMCPManager(cfg, err, cwd, toolOpts, s.sandboxPolicy, s.diag)
 	}
 	s.mcp.bind(s.sandboxPolicy, nil, codeMode)
