@@ -100,8 +100,8 @@ malachi -p -max-turns 25 -timeout 10m -max-cost 2.00 "Investigate and fix the fa
 
 | Flag | Stops a run |
 | --- | --- |
-| `-max-turns N` | after N model turns. The last is sent without tools, so the model answers with what it has |
-| `-max-tool-calls N` | at N tool calls: later calls are refused with a result saying so, and the model gets one turn without tools to answer |
+| `-max-turns N` | after N model turns. The last is sent without tools, with a note that it is the last, so the model answers with what it has |
+| `-max-tool-calls N` | at N tool calls: later calls are refused with a result saying so, and the model gets one turn without tools, with the same note, to answer |
 | `-max-cost USD` | once the cost the provider reports reaches USD. It is checked before each call, so the call that crosses it is the last |
 | `-timeout D` | after D (such as `90s` or `10m`), cancelling whatever is in progress |
 

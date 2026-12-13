@@ -182,7 +182,14 @@ type runBudget struct {
 	limits RunLimits
 	start  time.Time
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// answerTool is the run's answer tool (see AnswerSpec), or "". It is
+	// not counted as a tool call, and stays callable on the last turn, so
+	// a run cut short can still hand back its result.
+	answerTool string
+	// final is set once the last turn is sent to a run expecting an answer:
+	// from then on only the answer tool runs.
+	final    bool
 	spent    RunSpend
 	answered bool     // the tool-less turn past the tool call limit was sent
 	reached  RunLimit // the first limit reached, or ""
@@ -231,20 +238,51 @@ func (b *runBudget) decide() agent.BudgetDecision {
 			b.reached = LimitToolCalls
 		}
 	}
-	return agent.BudgetDecision{AnswerOnly: answer}
+	if !answer {
+		return agent.BudgetDecision{}
+	}
+	// The last turn: a run expecting an answer keeps its answer tool (the
+	// others are refused), any other answers in text.
+	ev := RunLimitReachedEvent{Limit: b.reached, Limits: b.limits}
+	if b.answerTool != "" {
+		b.final = true
+		return agent.BudgetDecision{Note: fmt.Sprintf("This run has reached %s, so this is your last turn. "+
+			"Call %s now with your result, from what you have found so far; no other tool will run.", ev.Reason(), b.answerTool)}
+	}
+	return agent.BudgetDecision{AnswerOnly: true, Note: fmt.Sprintf("This run has reached %s, so this is your last turn and no tool will run. "+
+		"Answer now, in text, with what you have found so far: say what you did, what you found, and what is left undone.", ev.Reason())}
+}
+
+// setAnswerTool names the run's answer tool.
+func (b *runBudget) setAnswerTool(name string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answerTool = name
 }
 
 // allowTool is the harness's BeforeToolCall: it counts the call, or refuses
 // it once the tool call limit is spent.
-func (b *runBudget) allowTool(_ context.Context, _ *agent.ToolCall) (bool, string) {
+func (b *runBudget) allowTool(_ context.Context, c *agent.ToolCall) (bool, string) {
 	if b == nil {
 		return false, ""
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.answerTool != "" && c.Name == b.answerTool {
+		return false, ""
+	}
+	if b.final {
+		return true, fmt.Sprintf("Not run: this is the run's last turn. Call %s with what you have.", b.answerTool)
+	}
 	if n := b.limits.MaxToolCalls; n > 0 && b.spent.ToolCalls >= n {
 		if b.reached == "" {
 			b.reached = LimitToolCalls
+		}
+		if b.answerTool != "" {
+			return true, fmt.Sprintf("Not run: this run's tool call limit (%d) is spent. Call %s with what you have.", n, b.answerTool)
 		}
 		return true, fmt.Sprintf("Not run: this run's tool call limit (%d) is spent. Answer with what you have.", n)
 	}

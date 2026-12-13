@@ -65,6 +65,11 @@ type BudgetDecision struct {
 	// AnswerOnly sends the call with ToolChoiceNone, so the model answers
 	// with what it has. If it calls tools anyway, they run.
 	AnswerOnly bool
+	// Note, when non-empty, is added to the transcript as a user message
+	// before the call: why this turn is different, such as being the last.
+	// Without it, a model whose history ends in tool results may have
+	// nothing to say on a turn without tools, and reply with nothing.
+	Note string
 }
 
 // Run executes the provider/tool loop and reports progress through emit,
@@ -149,6 +154,9 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 				add(e)
 				emit(&TurnEndEvent{Message: e})
 				return finish()
+			}
+			if budget.Note != "" {
+				add(NewUserText(budget.Note))
 			}
 
 			req := Request{

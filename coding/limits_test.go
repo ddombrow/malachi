@@ -109,10 +109,13 @@ func TestTurnLimitCoversFollowUps(t *testing.T) {
 	if p.Calls() != 2 {
 		t.Fatalf("provider called %d times; the follow-ups share the run's two turns", p.Calls())
 	}
-	// The third went into the transcript as the loop took it, and stays
-	// there unanswered for the next prompt to pick up.
-	if texts := userTexts(s.Harness.Messages()); strings.Join(texts, ",") != "first,second,third" {
-		t.Fatalf("user messages %v", texts)
+	// The last turn's note says why it is the last. The third went into the
+	// transcript as the loop took it, and stays there unanswered for the
+	// next prompt to pick up.
+	texts := userTexts(s.Harness.Messages())
+	if len(texts) != 4 || strings.Join([]string{texts[0], texts[1], texts[3]}, ",") != "first,second,third" ||
+		!strings.HasPrefix(texts[2], "This run has reached the turn limit (2)") {
+		t.Fatalf("user messages %q", texts)
 	}
 }
 
@@ -289,5 +292,80 @@ func TestTimeLimitInTheSettleWindowComesBeforeTheSettle(t *testing.T) {
 	ev := limitThenSettle(t, s, "go")
 	if ev.Limit != LimitTime {
 		t.Fatalf("event %+v", ev)
+	}
+}
+
+// reticent replies with nothing unless the request ends in a user message
+// saying it is the last turn, as claude-haiku-5-5 did when a run's last
+// turn, sent without tools after tool results, carried no instruction.
+func reticent(text string) fake.Script {
+	return func(_ context.Context, req agent.Request, b *ai.Builder) {
+		if u, ok := req.Messages[len(req.Messages)-1].(*agent.UserMessage); ok && strings.Contains(u.Content.String(), "last turn") {
+			b.Text(text)
+		}
+		b.Done(agent.StopStop)
+	}
+}
+
+// The last turn of a limited run tells the model why, so a model with
+// nothing to add after a tool result still answers.
+func TestLimitedRunsLastTurnAsksForAnAnswer(t *testing.T) {
+	for name, l := range map[string]RunLimits{
+		"turns":      {MaxTurns: 2},
+		"tool calls": {MaxToolCalls: 1, MaxTurns: 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := fake.New(fake.ToolCalls("", globCall("c1")), reticent("what I found"))
+			s := openLimitedSession(t, p, l, false)
+			limitThenSettle(t, s, "look around")
+			if a := lastAssistant(s); a.Text() != "what I found" {
+				t.Fatalf("last reply %q, want the answer", a.Text())
+			}
+			if p.Requests[1].ToolChoice != agent.ToolChoiceNone {
+				t.Fatalf("last turn sent with tool choice %q", p.Requests[1].ToolChoice)
+			}
+		})
+	}
+}
+
+// A run expecting an answer keeps its answer tool on the last turn, and
+// refuses every other tool there; the answer is not a tool call.
+func TestLimitedRunCanStillAnswer(t *testing.T) {
+	answer := fake.ToolCalls("", fake.Call{ID: "a", Name: "answer", Args: map[string]any{"verdict": "pass", "summary": "ok"}})
+	p := fake.New(
+		fake.ToolCalls("", globCall("c1")),
+		fake.ToolCalls("", globCall("c2")), // the last turn: refused
+		fake.ToolCalls("", globCall("c3")), // the second run
+		answer,
+	)
+	reportsCost := false
+	settings := &Settings{Providers: map[string]ProviderConfig{"test": {Name: "test", DefaultModel: "m", ReportsCost: &reportsCost}}}
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Model: "test/m", Provider: p, NoSession: true,
+		Limits: RunLimits{MaxTurns: 3, MaxToolCalls: 1}, Answer: &AnswerSpec{Schema: verdictSchema}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	ev := limitThenSettle(t, s, "judge")
+	if ev.Limit != LimitToolCalls || ev.Spent.ToolCalls != 1 {
+		t.Fatalf("event %+v", ev)
+	}
+	if p.Requests[1].ToolChoice != agent.ToolChoiceAuto {
+		t.Fatalf("last turn sent with tool choice %q; the answer tool must stay callable", p.Requests[1].ToolChoice)
+	}
+	if got := userTexts(p.Requests[1].Messages); len(got) != 2 || !strings.Contains(got[1], "Call answer now") {
+		t.Fatalf("last turn's user messages %q", got)
+	}
+	if p.Calls() != 2 {
+		t.Fatalf("provider called %d times, want the last turn to be the last", p.Calls())
+	}
+	if _, ok := s.Answer(); ok {
+		t.Fatal("an answer, though the last turn called another tool")
+	}
+
+	// Answering on the last turn ends the run with the answer.
+	limitThenSettle(t, s, "judge again")
+	if got, ok := s.Answer(); !ok || !strings.Contains(string(got), `"pass"`) {
+		t.Fatalf("answer %s %v", got, ok)
 	}
 }

@@ -241,6 +241,7 @@ func (s *Session) run(ctx context.Context, text string) {
 	s.diag.NewRun()
 	if s.answer != nil {
 		s.setAnswer(nil) // each prompt asks for its own answer
+		budget.setAnswerTool(s.answer.tool.Name)
 	}
 	// /skill:<name> brings the skill's text in; a skill whose file cannot
 	// be read leaves the prompt as typed, which says so to the model.
