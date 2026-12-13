@@ -1,9 +1,43 @@
 package ai
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 )
+
+// Transient failures are retried, waiting what Retry-After asks; one that
+// asks for longer than MaxRetryDelay fails at once.
+func TestJSONClientRetryAfter(t *testing.T) {
+	for wait, wantHits := range map[string]int32{"0": 2, "3226": 1} {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				w.Header().Set("Retry-After", wait)
+				w.WriteHeader(429)
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		var out struct{}
+		err := JSONClient{BaseURL: srv.URL, MaxRetryDelay: time.Second}.Post(context.Background(), "/x", map[string]any{}, &out)
+		srv.Close()
+		var herr *HTTPError
+		switch {
+		case hits.Load() != wantHits:
+			t.Errorf("Retry-After %s: %d requests, want %d", wait, hits.Load(), wantHits)
+		case wantHits == 1 && (!errors.As(err, &herr) || herr.Status != 429):
+			t.Errorf("Retry-After %s: err = %v, want the 429", wait, err)
+		case wantHits == 2 && err != nil:
+			t.Errorf("Retry-After %s: %v", wait, err)
+		}
+	}
+}
 
 func TestErrorText(t *testing.T) {
 	for body, want := range map[string]string{

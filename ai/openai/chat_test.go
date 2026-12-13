@@ -186,6 +186,24 @@ func TestRetriesTransientStatus(t *testing.T) {
 	}
 }
 
+// A 429 asking for a longer wait than the client would make, as a plan's
+// usage limit does, fails at once with the server's message.
+func TestLongRetryAfterFailsAtOnce(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Retry-After", "3226")
+		w.WriteHeader(429)
+		_, _ = io.WriteString(w, `{"error":{"message":"usage limit reached (weekly, resets in 55m)"}}`)
+	}))
+	defer srv.Close()
+	p := New(Config{BaseURL: srv.URL + "/v1", MaxRetryDelay: time.Second})
+	m := final(t, collect(p, agent.Request{Model: "m"}))
+	if hits.Load() != 1 || m.StopReason != agent.StopError || !strings.Contains(m.ErrorMessage, "resets in 55m") {
+		t.Fatalf("hits=%d message=%+v", hits.Load(), m)
+	}
+}
+
 func TestTruncatedStreamIsError(t *testing.T) {
 	srv := server(t, 200, sseBody(`{"choices":[{"delta":{"content":"par"}}]}`), nil)
 	m := final(t, collect(New(Config{BaseURL: srv.URL + "/v1"}), agent.Request{Model: "m"}))

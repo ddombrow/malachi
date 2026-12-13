@@ -283,6 +283,11 @@ func (p *Provider) post(ctx context.Context, path string, body []byte, sessionID
 			if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
 				retryAfter = time.Duration(s) * time.Second
 			}
+			// A longer wait than we would make, as a plan's usage limit
+			// asks for, would only be refused again: fail now.
+			if retryAfter > p.cfg.MaxRetryDelay {
+				return nil, herr
+			}
 		default:
 			return resp, nil
 		}

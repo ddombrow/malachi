@@ -109,6 +109,12 @@ func (c JSONClient) Open(ctx context.Context, path string, in any, header http.H
 			if s, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil {
 				retryAfter = time.Duration(s) * time.Second
 			}
+			// A server that asks for a longer wait than we would make, as
+			// a plan's usage limit does ("resets in 55m"), will refuse
+			// every retry before then: say so now.
+			if retryAfter > maxDelay {
+				return nil, herr
+			}
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
