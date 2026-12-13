@@ -276,7 +276,7 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 		// queue for the next prompt. After a run that settled on its own
 		// this does nothing.
 		s.checkGit() // reported before the run is said to be over
-		s.endRunIfIdle(ctx, true, s.noAnswerReason(ctx))
+		s.endRunIfIdle(ctx, true)
 	}()
 
 	if ctx.Err() != nil {
@@ -340,7 +340,7 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 		}
 		// Settle only if nothing was queued since the look above; checked
 		// and settled under runMu, which Submit queues under.
-		if s.endRunIfIdle(ctx, false, s.noAnswerReason(ctx)) {
+		if s.endRunIfIdle(ctx, false) {
 			return
 		}
 	}
@@ -356,7 +356,7 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 // session idle (State) and then flushes its events receives the settle; so
 // is its AnswerEvent, if it asked for an answer, which says why there is
 // none with noAnswer unless a limit says it.
-func (s *Session) endRunIfIdle(ctx context.Context, force bool, noAnswer string) bool {
+func (s *Session) endRunIfIdle(ctx context.Context, force bool) bool {
 	s.runMu.Lock()
 	if s.runCtx != ctx {
 		s.runMu.Unlock()
@@ -378,7 +378,7 @@ func (s *Session) endRunIfIdle(ctx context.Context, force bool, noAnswer string)
 		limit = &ev
 		s.emit(ev)
 	}
-	if ev, ok := s.answerEvent(limit, noAnswer); ok {
+	if ev, ok := s.answerEvent(ctx, limit); ok {
 		s.emit(ev)
 	}
 	s.emit(AgentSettledEvent{})

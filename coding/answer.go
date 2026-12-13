@@ -237,23 +237,22 @@ func (s *Session) noAnswerReason(ctx context.Context) string {
 }
 
 // answerEvent is the AnswerEvent for the run ending, if it asked for an
-// answer; limit is the limit it reached, if any, and why the reason
-// noAnswerReason gave.
-func (s *Session) answerEvent(limit *RunLimitReachedEvent, why string) (AnswerEvent, bool) {
+// answer; limit is the limit it reached, if any. Why there is no answer is
+// worked out only here, as the run settles.
+func (s *Session) answerEvent(ctx context.Context, limit *RunLimitReachedEvent) (AnswerEvent, bool) {
 	s.answerMu.Lock()
-	defer s.answerMu.Unlock()
-	if s.answer == nil {
+	st, val := s.answer, s.answerVal
+	s.answerMu.Unlock()
+	if st == nil {
 		return AnswerEvent{}, false
 	}
-	ev := AnswerEvent{Tool: s.answer.tool.Name, Answer: s.answerVal}
+	ev := AnswerEvent{Tool: st.tool.Name, Answer: val}
 	switch {
 	case ev.Answer != nil:
 	case limit != nil:
 		ev.Error = "no answer: the run stopped at " + limit.Reason()
-	case why != "":
-		ev.Error = why
 	default:
-		ev.Error = "no answer: the run ended without one"
+		ev.Error = s.noAnswerReason(ctx)
 	}
 	return ev, true
 }
