@@ -2,8 +2,13 @@
 
 package coding
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
 
 func newSession(*exec.Cmd) {}
 
 func configureProcessGroup(*exec.Cmd) {}
+
+func exitSignal(*os.ProcessState) int { return 0 }

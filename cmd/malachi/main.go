@@ -3,6 +3,7 @@
 //	malachi                      interactive TUI
 //	malachi -p "fix the tests"   print mode: run one prompt and exit
 //	echo "..." | malachi -p      prompt from stdin
+//	malachi -exec -- make check  run a command under the sandbox, no model
 package main
 
 import (
@@ -78,6 +79,10 @@ func run() int {
 		toolList    = flag.String("tools", "", `comma-separated built-in tools to offer: read, grep, glob, bash, fetch, edit, write, jobs, git (default: all; "" for none). Code mode's script tool and MCP servers' tools are decided as usual, and a script can call only the tools offered`)
 		answerFile  = flag.String("answer-schema", "", `with -p: a JSON Schema file (an object schema) for the run's result; the agent answers through a tool, and the answer, which fits the schema, is printed on stdout as JSON. The file may instead hold {"schema": ..., "tool": ..., "description": ...}`)
 	)
+	var readable, envNames stringList
+	execMode := flag.Bool("exec", false, "run the command after -- under malachi's sandbox, without a model, and exit with its status (124: timed out, 125: could not run it, 128+n: killed by signal n). Takes -cwd, -network, -loopback, -readable, -env and -timeout (default 10m)")
+	flag.Var(&readable, "readable", "with -exec: a directory the command may read besides the default ones; repeatable")
+	flag.Var(&envNames, "env", "with -exec: an environment variable to pass to the command besides the default ones (API keys never pass); repeatable")
 	flag.BoolVar(cont, "continue", false, "same as -c")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: malachi [flags] [prompt]\n\n")
@@ -99,6 +104,21 @@ func run() int {
 	if err := coding.LoadDotEnv(filepath.Join(coding.Home(), ".env")); err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
 		return 1
+	}
+
+	if *execMode {
+		if *printMode || *mode != "text" || *cont || *resume != "" || *noSession || *model != "" {
+			fmt.Fprintln(os.Stderr, "malachi: -exec runs a command, not an agent: it takes no -p, -mode, -c, -resume, -no-session or -model")
+			return exitExecCannotRun
+		}
+		return execRun(execOptions{
+			cwd: *cwd, sandbox: *sandboxSet, network: *networkSet, loopback: *loopbackSet,
+			readable: readable, env: envNames, timeout: *timeout,
+		}, positional)
+	}
+	if len(readable) > 0 || len(envNames) > 0 {
+		fmt.Fprintln(os.Stderr, "malachi: -readable and -env apply with -exec")
+		return 2
 	}
 
 	if *mode == "acp" {

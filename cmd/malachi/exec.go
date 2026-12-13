@@ -1,0 +1,95 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"time"
+
+	"github.com/ddombrow/malachi/coding"
+)
+
+// Exit statuses of -exec when the command's own cannot be given, chosen as
+// timeout(1) and env(1) choose theirs, so a caller can tell them apart from
+// what the command returned in all but the rarest cases.
+const (
+	exitExecTimedOut  = 124 // the command ran past -timeout and was killed
+	exitExecCannotRun = 125 // malachi could not run it: bad flags, no sandbox here, would not start
+	exitExecSignal    = 128 // plus the signal that killed it
+	exitExecInterrupt = 130 // malachi itself was interrupted
+)
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
+
+// execOptions are -exec's flags.
+type execOptions struct {
+	cwd               string
+	sandbox           string
+	network, loopback string
+	readable, env     []string
+	timeout           time.Duration
+}
+
+// execRun runs one command under the sandbox a session in o.cwd would
+// have (coding.RunCommand), without a model, and returns its exit status.
+// stdout and stderr pass through as they arrive, each to its own.
+func execRun(o execOptions, argv []string) int {
+	fail := func(format string, a ...any) int {
+		fmt.Fprintf(os.Stderr, "malachi: -exec: "+format+"\n", a...)
+		return exitExecCannotRun
+	}
+	if len(argv) == 0 {
+		return fail("no command: put it after --, as in malachi -exec -- make check")
+	}
+	// The point of -exec is confinement: it never runs a command without
+	// the sandbox, whatever the settings say.
+	switch o.sandbox {
+	case "", "on":
+	default:
+		return fail("the sandbox cannot be turned off: run the command directly instead")
+	}
+	cwd := o.cwd
+	if cwd == "" {
+		var err error
+		if cwd, err = os.Getwd(); err != nil {
+			return fail("%v", err)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	res, err := coding.RunCommand(ctx, coding.CommandOptions{
+		Cwd:      cwd,
+		Sandbox:  "on",
+		Network:  o.network,
+		Loopback: o.loopback,
+		Readable: o.readable,
+		Env:      o.env,
+		Timeout:  o.timeout,
+		Output:   os.Stdout,
+		Stderr:   os.Stderr,
+	}, argv[0], argv[1:]...)
+	switch {
+	case ctx.Err() != nil:
+		fmt.Fprintln(os.Stderr, "malachi: -exec: interrupted")
+		return exitExecInterrupt
+	case err != nil && errors.Is(err, context.Canceled):
+		return exitExecInterrupt
+	case err != nil:
+		return fail("%v", err)
+	case res.TimedOut:
+		fmt.Fprintf(os.Stderr, "malachi: -exec: %s timed out\n", argv[0])
+		return exitExecTimedOut
+	case res.Signal != 0:
+		return exitExecSignal + res.Signal
+	case res.ExitCode < 0:
+		return fail("%s ended without an exit status", argv[0])
+	}
+	return res.ExitCode
+}

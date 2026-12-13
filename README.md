@@ -77,6 +77,7 @@ bin/malachi -mode acp            # serve an editor over ACP (see Editors)
 bin/malachi -resume 2026-11      # resume a session by file path or name prefix
 bin/malachi -p "..." -no-session # don't save this run's session to disk
 bin/malachi -cwd ~/src/other     # work in another directory
+bin/malachi -exec -- make check  # run a command under the sandbox, no model
 ```
 
 For a single run, these flags override the settings:
@@ -102,6 +103,32 @@ can look but not change anything or run commands. RPC's `get_state` reports
 `role` and `tools`: the tools the model is offered, which in code mode means
 `script` (and `view` in `explore` mode) standing for the built-ins it reaches;
 add `-code-mode off` to offer them directly.
+
+### Running a command under the sandbox
+
+`malachi -exec` runs one command under the [sandbox](#sandbox) an agent in
+the same directory would have, without a model: for a program that checks an
+agent's work (its tests, a quality gate) with the same confinement as the
+agent's own commands.
+
+```sh
+malachi -exec -cwd ~/src/proj -network off -readable ~/src/shared -env GOFLAGS -timeout 10m -- bash .checks/check.sh
+```
+
+The command goes after `--`. It runs in `-cwd` (default the current
+directory) with your settings' sandbox: it writes only there, in the temp
+directories and in build caches, reads your home only under readable roots
+(settings' and each `-readable DIR`), and gets the default environment plus
+each `-env NAME` (API keys never pass). `-network` and `-loopback` override
+the settings; `-timeout` defaults to 10 minutes. The sandbox cannot be
+turned off here, whatever the settings say: `-sandbox off` is refused. stdin
+is closed; stdout and stderr pass through as they arrive, each to its own.
+
+malachi exits with the command's status, or with its own where the command
+has none to give: 124 when it ran past `-timeout` and was killed, 125 when
+malachi could not run it (bad flags, no sandbox on this machine), 126 when it
+could not be started (not found, not executable), 128+n when signal n killed
+it, and 130 when malachi was interrupted.
 
 ### Run limits
 
@@ -488,7 +515,8 @@ A program that runs commands for the agent outside a session, such as a
 project's tests or quality gate, can run them with `coding.RunCommand`. That
 uses the sandbox a session in the same directory would have: built from your
 settings, with the same on/off overrides, extra readable directories, the
-filtered environment (API keys never pass) and a timeout.
+filtered environment (API keys never pass) and a timeout. A program that
+runs malachi as a process does the same with [`malachi -exec`](#running-a-command-under-the-sandbox).
 
 `coding.LookupModel(ctx, settings, ref)` tells a program about a model before
 it runs one: the provider it resolves to, its type (chat, embedding or

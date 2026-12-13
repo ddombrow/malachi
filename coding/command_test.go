@@ -97,6 +97,17 @@ func TestRunCommand(t *testing.T) {
 		t.Fatalf("streamed: %q, collected %q", b.String(), res.Output)
 	}
 
+	// Stderr can go apart; a signal that kills the command is reported.
+	var out, errOut strings.Builder
+	split := opts
+	split.Output, split.Stderr = &out, &errOut
+	if res := sh(split, "echo out; echo err >&2"); out.String() != "out\n" || errOut.String() != "err\n" || res.ExitCode != 0 {
+		t.Fatalf("split: stdout %q, stderr %q, %+v", out.String(), errOut.String(), res)
+	}
+	if res := sh(opts, "kill -TERM $$"); res.ExitCode != -1 || res.Signal != 15 {
+		t.Fatalf("killed: %+v", res)
+	}
+
 	bad := opts
 	bad.Network = "maybe"
 	if _, err := RunCommand(ctx, bad, "true"); err == nil {

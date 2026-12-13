@@ -35,12 +35,15 @@ type CommandOptions struct {
 	// Output receives stdout and stderr as they arrive. Nil collects them
 	// into CommandResult.Output.
 	Output io.Writer
+	// Stderr, when set with Output, receives stderr apart from stdout.
+	Stderr io.Writer
 }
 
 // CommandResult is how a command ended. A non-zero exit is a result, not an
 // error.
 type CommandResult struct {
 	ExitCode int    // -1 when it was killed
+	Signal   int    // the signal that killed it, where the OS says
 	Output   []byte // stdout and stderr, when CommandOptions.Output is nil
 	TimedOut bool
 }
@@ -93,6 +96,9 @@ func RunCommand(ctx context.Context, o CommandOptions, name string, args ...stri
 	cmd.Dir = cwd
 	cmd.Stdin = nil
 	cmd.Stdout, cmd.Stderr = out, out
+	if o.Output != nil && o.Stderr != nil {
+		cmd.Stderr = o.Stderr
+	}
 	cmd.Env = commandEnv(append(tools.AllowEnv, o.Env...), tools.HideEnv)
 	configureProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second
@@ -107,6 +113,7 @@ func RunCommand(ctx context.Context, o CommandOptions, name string, args ...stri
 	res.ExitCode = -1
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
+		res.Signal = exitSignal(cmd.ProcessState)
 	}
 	switch {
 	case ctx.Err() != nil:

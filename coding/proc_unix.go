@@ -3,6 +3,7 @@
 package coding
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -35,4 +36,12 @@ func configureProcessGroup(cmd *exec.Cmd) {
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
+}
+
+// exitSignal is the signal that killed a process, or 0.
+func exitSignal(ps *os.ProcessState) int {
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return int(ws.Signal())
+	}
+	return 0
 }
