@@ -1,0 +1,6 @@
+{"id": "p1", "type": "prompt", "message": "judge the work", "answer": {"schema": {"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"summary":{"type":"string"}},"required":["verdict","summary"],"additionalProperties":false}, "tool": "verdict", "description": "Your verdict on the work."}}
+{"__wait": 0.5}
+{"id": "a1", "type": "get_answer"}
+{"id": "p2", "type": "prompt", "message": "thanks"}
+{"__wait": 0.5}
+{"id": "a2", "type": "get_answer"}

@@ -1,0 +1,3 @@
+{"id": "p1", "type": "prompt", "message": "judge the work", "answer": {"schema": {"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"summary":{"type":"string"}},"required":["verdict","summary"],"additionalProperties":false}}}
+{"__wait": 0.5}
+{"id": "a1", "type": "get_answer"}

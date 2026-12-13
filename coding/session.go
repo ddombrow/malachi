@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/agent/session"
-	"github.com/ddombrow/malachi/codemode"
 	"github.com/ddombrow/malachi/sandbox"
 )
 
@@ -160,8 +160,15 @@ type Session struct {
 	// session that replaces this one (Reopen) offers the same.
 	toolNames []string
 	role      string
-	// answer is Options.Answer's tool and the answer given, if any.
-	answer *answerState
+	// baseAnswer is Options.Answer's tool: what a run asks for unless its
+	// RunOptions say otherwise.
+	baseAnswer *answerState
+	// answerMu guards answer, the spec in force for the latest run (or the
+	// next, before any), and answerVal, the answer that run gave. It is
+	// taken last, after any other lock.
+	answerMu  sync.Mutex
+	answer    *answerState
+	answerVal json.RawMessage
 	// skills are the session's skills, skillFilter Options.Skills, and
 	// skillRoots the readable roots added for them (and only for them).
 	skills      SkillsState
@@ -429,12 +436,10 @@ func Open(opts Options) (*Session, error) {
 		return nil, err
 	}
 	s.toolNames, s.role = slices.Clone(opts.Tools), opts.Role
-	if s.answer, err = newAnswerState(opts.Answer, append(slices.Clone(BuiltinToolNames), codemode.ToolName)); err != nil {
+	if s.baseAnswer, err = s.newAnswer(opts.Answer); err != nil {
 		return nil, err
 	}
-	if s.answer != nil {
-		s.answer.tool.Execute = s.answer.execute(s.setAnswer)
-	}
+	s.answer = s.baseAnswer
 	// MCP servers carry over from the session this one replaces, so a /new
 	// or resume does not restart them; otherwise they start once the
 	// session is ready, in the background.
@@ -1064,8 +1069,8 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	opts.Trust = s.TrustOverride
 	opts.Tools, opts.Role = s.toolNames, s.role
 	opts.Skills = s.skillFilter
-	if s.answer != nil {
-		opts.Answer = &s.answer.spec
+	if s.baseAnswer != nil {
+		opts.Answer = &s.baseAnswer.spec
 	}
 	opts.Sandbox = s.sandboxSet
 	s.sbMu.Lock()

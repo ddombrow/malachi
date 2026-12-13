@@ -1,6 +1,9 @@
 package main
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -48,7 +51,69 @@ func TestPrintRunExitsAtALimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if code := printRun(s, "go", "text"); code != exitLimit {
+	if code := printRun(s, "go", "text", nil); code != exitLimit {
 		t.Fatalf("exit %d, want %d", code, exitLimit)
+	}
+}
+
+// stdoutOf runs f with os.Stdout captured, returning what it wrote.
+func stdoutOf(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdout
+	os.Stdout = w
+	done := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	defer func() { os.Stdout = saved }()
+	f()
+	w.Close()
+	return <-done
+}
+
+// With -answer-schema, stdout holds the answer alone, as JSON; a run that
+// gives none exits with its own status.
+func TestPrintRunAnswers(t *testing.T) {
+	dir := t.TempDir()
+	schemaFile := filepath.Join(dir, "verdict.json")
+	if err := os.WriteFile(schemaFile, []byte(`{"type":"object","description":"The verdict.","properties":{"verdict":{"enum":["pass","fail"]}},"required":["verdict"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := loadAnswerSpec(schemaFile)
+	if err != nil || spec.Description != "The verdict." || spec.Tool != "" {
+		t.Fatalf("spec %+v, %v", spec, err)
+	}
+	specFile := filepath.Join(dir, "spec.json")
+	if err := os.WriteFile(specFile, []byte(`{"tool":"verdict","schema":{"type":"object"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s2, err := loadAnswerSpec(specFile); err != nil || s2.Tool != "verdict" || s2.Schema["type"] != "object" {
+		t.Fatalf("spec form: %+v, %v", s2, err)
+	}
+
+	open := func(scripts ...fake.Script) *coding.Session {
+		s, err := coding.Open(coding.Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: &coding.Settings{}, Provider: fake.New(scripts...), NoSession: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		return s
+	}
+	s := open(fake.ToolCalls("Judging.", fake.Call{ID: "a", Name: "answer", Args: map[string]any{"verdict": "pass"}}))
+	var code int
+	out := stdoutOf(t, func() { code = printRun(s, "judge", "text", spec) })
+	if code != 0 || out != `{"verdict":"pass"}`+"\n" {
+		t.Fatalf("exit %d, stdout %q", code, out)
+	}
+
+	s = open(fake.Text("pass"), fake.Text("pass"), fake.Text("pass"))
+	out = stdoutOf(t, func() { code = printRun(s, "judge", "text", spec) })
+	if code != exitNoAnswer || out != "" {
+		t.Fatalf("no answer: exit %d, stdout %q", code, out)
 	}
 }

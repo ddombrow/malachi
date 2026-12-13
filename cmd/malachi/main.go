@@ -74,6 +74,7 @@ func run() int {
 		maxTools    = flag.Int("max-tool-calls", 0, "with -p or -mode rpc: refuse tool calls past this many in a run, then give the model one turn to answer (default from settings' limits; 0: none)")
 		maxCost     = flag.Float64("max-cost", 0, "with -p or -mode rpc: stop a run once the cost its provider reports reaches this many USD; a provider that reports no cost is refused (default from settings' limits; 0: none)")
 		timeout     = flag.Duration("timeout", 0, "with -p or -mode rpc: stop a run after this long, such as 10m (default from settings' limits; 0: none)")
+		answerFile  = flag.String("answer-schema", "", `with -p: a JSON Schema file (an object schema) for the run's result; the agent answers through a tool, and the answer, which fits the schema, is printed on stdout as JSON. The file may instead hold {"schema": ..., "tool": ..., "description": ...}`)
 	)
 	flag.BoolVar(cont, "continue", false, "same as -c")
 	flag.Usage = func() {
@@ -146,6 +147,18 @@ func run() int {
 	if limitFlag && !headless {
 		fmt.Fprintln(os.Stderr, "malachi: -max-turns, -max-tool-calls, -max-cost and -timeout apply with -p or -mode rpc")
 		return 2
+	}
+
+	var answer *coding.AnswerSpec
+	if *answerFile != "" {
+		if !*printMode {
+			fmt.Fprintln(os.Stderr, "malachi: -answer-schema applies with -p; in RPC mode a prompt carries its own answer")
+			return 2
+		}
+		if answer, err = loadAnswerSpec(*answerFile); err != nil {
+			fmt.Fprintln(os.Stderr, "malachi:", err)
+			return 2
+		}
 	}
 
 	s, err := coding.Open(coding.Options{
@@ -224,7 +237,7 @@ func run() int {
 			fmt.Fprintln(os.Stderr, "malachi: -p needs a prompt argument or stdin")
 			return 2
 		}
-		return printRun(s, prompt, *mode)
+		return printRun(s, prompt, *mode, answer)
 	}
 
 	if err := tui.Run(s, prompt); err != nil {
@@ -234,13 +247,48 @@ func run() int {
 	return 0
 }
 
+// loadAnswerSpec reads -answer-schema's file: a JSON Schema, whose
+// description, if any, describes the answer tool, or an AnswerSpec as JSON
+// ({"schema", "tool", "description"}).
+func loadAnswerSpec(path string) (*coding.AnswerSpec, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("%s: not a JSON object", path)
+	}
+	if _, isSpec := obj["schema"].(map[string]any); isSpec && obj["type"] == nil {
+		var spec struct {
+			Schema      map[string]any `json:"schema"`
+			Tool        string         `json:"tool"`
+			Description string         `json:"description"`
+		}
+		if err := json.Unmarshal(data, &spec); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		return &coding.AnswerSpec{Schema: spec.Schema, Tool: spec.Tool, Description: spec.Description}, nil
+	}
+	desc, _ := obj["description"].(string)
+	return &coding.AnswerSpec{Schema: obj, Description: desc}, nil
+}
+
 // printRun streams assistant text to stdout and tool activity to stderr.
-func printRun(s *coding.Session, prompt, mode string) int {
+// With an answer spec, stdout holds only the answer, as JSON (in text
+// mode; JSON mode has it as an answer event), and the agent's text goes to
+// stderr.
+func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
 	var last *agent.AssistantMessage
 	var limit *coding.RunLimitReachedEvent
+	var answered *coding.AnswerEvent
+	text := io.Writer(os.Stdout)
+	if answer != nil {
+		text = os.Stderr
+	}
 	var encMu sync.Mutex // the run's events and the session's share stdout
 	enc := json.NewEncoder(os.Stdout)
 	encode := func(v any) {
@@ -257,6 +305,12 @@ func printRun(s *coding.Session, prompt, mode string) int {
 			fmt.Fprintln(os.Stderr, "malachi:", rl.Notice())
 			if mode == "json" {
 				encode(rl)
+			}
+		}
+		if ae, ok := e.(coding.AnswerEvent); ok {
+			answered = &ae
+			if mode == "json" {
+				encode(ae)
 			}
 		}
 		if line := compactionNotice(e); line != "" {
@@ -276,11 +330,11 @@ func printRun(s *coding.Session, prompt, mode string) int {
 		switch ev := e.(type) {
 		case *agent.MessageUpdateEvent:
 			if d, ok := ev.AssistantMessageEvent.(*agent.TextDelta); ok {
-				fmt.Print(d.Delta)
+				fmt.Fprint(text, d.Delta)
 			}
 		case *agent.MessageEndEvent:
 			if a, ok := ev.Message.(*agent.AssistantMessage); ok && a.Text() != "" {
-				fmt.Println()
+				fmt.Fprintln(text)
 			}
 		case *agent.ToolExecutionStartEvent:
 			fmt.Fprintf(os.Stderr, "→ %s\n", coding.SummarizeToolCall(ev.ToolName, ev.Args))
@@ -291,13 +345,16 @@ func printRun(s *coding.Session, prompt, mode string) int {
 		}
 	})
 
-	if err := s.Prompt(ctx, prompt); err != nil {
+	if err := s.PromptRun(ctx, prompt, coding.RunOptions{Answer: answer}); err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
 		return 1
 	}
-	s.Flush() // the session's last events: a compaction's end, a git hooks warning
+	s.Flush() // the session's last events: a compaction's end, a git hooks warning, the answer
 	if err := s.PersistError(); err != nil {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
+	}
+	if answered != nil && answered.Answer != nil && mode != "json" {
+		fmt.Println(string(answered.Answer))
 	}
 	if limit != nil {
 		return exitLimit // said on stderr as it happened
@@ -306,12 +363,20 @@ func printRun(s *coding.Session, prompt, mode string) int {
 		fmt.Fprintf(os.Stderr, "malachi: %s: %s\n", last.StopReason, last.ErrorMessage)
 		return 1
 	}
+	if answered != nil && answered.Answer == nil {
+		fmt.Fprintln(os.Stderr, "malachi:", answered.Error)
+		return exitNoAnswer
+	}
 	return 0
 }
 
 // exitLimit is print mode's exit status for a run stopped or cut short at
 // one of its limits: the work may be unfinished, but nothing failed.
 const exitLimit = 3
+
+// exitNoAnswer is print mode's exit status for a run that was asked for an
+// answer (-answer-schema) and settled without one.
+const exitNoAnswer = 4
 
 // compactionNotice is what print mode says on stderr about an automatic
 // compaction, which Prompt runs after a turn that leaves the conversation

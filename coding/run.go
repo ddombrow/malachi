@@ -98,6 +98,19 @@ func (s *Session) AutoCompactionEnabled() bool {
 	return !s.autoCompactOff
 }
 
+// RunOptions ask more of one run than its prompt.
+type RunOptions struct {
+	// Answer asks the run for its result as data, as Options.Answer asks
+	// every run, in its place for this run only. Nil leaves Options.Answer
+	// in force.
+	Answer *AnswerSpec
+}
+
+// ErrAnswerNeedsRun refuses an AnswerSpec sent with a message that would
+// not start a run of its own: a steer, a follow-up, or a prompt held
+// through a compaction.
+var ErrAnswerNeedsRun = errors.New("an answer can be asked for only by a prompt that starts a run, not a steer, a follow-up or a prompt held through a compaction")
+
 // Submit sends text to the agent and returns without waiting for it.
 //
 //   - Idle: a run starts and compacts after the response if the conversation
@@ -111,10 +124,20 @@ func (s *Session) AutoCompactionEnabled() bool {
 //
 // ctx bounds the run's lifetime; Abort also stops it.
 func (s *Session) Submit(ctx context.Context, text, behavior string) error {
+	return s.SubmitRun(ctx, text, behavior, RunOptions{})
+}
+
+// SubmitRun is Submit with RunOptions for the run it starts. Options that
+// cannot apply, such as an answer asked for by a steer, are refused.
+func (s *Session) SubmitRun(ctx context.Context, text, behavior string, opts RunOptions) error {
 	switch behavior {
 	case "", BehaviorSteer, BehaviorFollowUp:
 	default:
 		return fmt.Errorf("unknown streaming behavior %q (want %q or %q)", behavior, BehaviorSteer, BehaviorFollowUp)
+	}
+	ans, err := s.runAnswer(opts)
+	if err != nil {
+		return err
 	}
 	// A queued /skill:<name> goes as the skill, as a prompt does (in run); a
 	// held prompt is expanded when it is sent, so an aborted compaction hands
@@ -128,6 +151,10 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 	s.runMu.Lock()
 	switch {
 	case s.running:
+		if opts.Answer != nil {
+			s.runMu.Unlock()
+			return ErrAnswerNeedsRun
+		}
 		// Queued under runMu: the run settles under it too (endRunIfIdle),
 		// so the message goes either to this run or, if it has settled,
 		// starts a new one below. It cannot land in a queue nobody drains.
@@ -145,6 +172,9 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 		return nil
 	case s.compacting:
 		defer s.runMu.Unlock()
+		if opts.Answer != nil {
+			return fmt.Errorf("%w: %w", ErrBusy, ErrAnswerNeedsRun)
+		}
 		if s.held != "" {
 			return fmt.Errorf("%w: a prompt is already waiting for the compaction", ErrBusy)
 		}
@@ -161,13 +191,30 @@ func (s *Session) Submit(ctx context.Context, text, behavior string) error {
 	}
 	runCtx := s.startRunLocked(ctx)
 	s.runMu.Unlock()
-	go s.run(runCtx, text)
+	go s.run(runCtx, text, ans)
 	return nil
+}
+
+// runAnswer is the answer spec a run with opts asks for, checked.
+func (s *Session) runAnswer(opts RunOptions) (*answerState, error) {
+	if opts.Answer == nil {
+		return s.baseAnswer, nil
+	}
+	return s.newAnswer(opts.Answer)
 }
 
 // Prompt sends text and waits until all the work it started has finished. It
 // is Submit for callers that want to block, such as print mode.
 func (s *Session) Prompt(ctx context.Context, text string) error {
+	return s.PromptRun(ctx, text, RunOptions{})
+}
+
+// PromptRun is Prompt with RunOptions for the run.
+func (s *Session) PromptRun(ctx context.Context, text string, opts RunOptions) error {
+	ans, err := s.runAnswer(opts)
+	if err != nil {
+		return err
+	}
 	limitsErr := s.limitsUsable() // read before runMu: it takes mu
 	s.runMu.Lock()
 	if err := s.busyLocked(); err != nil {
@@ -180,7 +227,7 @@ func (s *Session) Prompt(ctx context.Context, text string) error {
 	}
 	runCtx := s.startRunLocked(ctx)
 	s.runMu.Unlock()
-	s.run(runCtx, text)
+	s.run(runCtx, text, ans)
 	return nil
 }
 
@@ -215,16 +262,21 @@ func (s *Session) limitsUsable() error {
 	return nil
 }
 
-// run does the work for one submitted prompt.
-func (s *Session) run(ctx context.Context, text string) {
+// run does the work for one submitted prompt; ans is the answer it asks
+// for, or nil.
+func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 	budget := s.budget.Load()
+	// The answer spec goes in force (and the last run's answer is
+	// forgotten) whatever happens, so a run that ends early still reports
+	// that it gave none.
+	s.useAnswer(ans)
 	defer func() {
 		// An early return (aborted, cancelled before it began, or stopped
 		// at a limit) ends the run whatever is queued; Abort keeps the
 		// queue for the next prompt. After a run that settled on its own
 		// this does nothing.
 		s.checkGit() // reported before the run is said to be over
-		s.endRunIfIdle(ctx, true)
+		s.endRunIfIdle(ctx, true, s.noAnswerReason(ctx))
 	}()
 
 	if ctx.Err() != nil {
@@ -239,9 +291,8 @@ func (s *Session) run(ctx context.Context, text string) {
 		return
 	}
 	s.diag.NewRun()
-	if s.answer != nil {
-		s.setAnswer(nil) // each prompt asks for its own answer
-		budget.setAnswerTool(s.answer.tool.Name)
+	if ans != nil {
+		budget.setAnswerTool(ans.tool.Name)
 	}
 	// /skill:<name> brings the skill's text in; a skill whose file cannot
 	// be read leaves the prompt as typed, which says so to the model.
@@ -289,7 +340,7 @@ func (s *Session) run(ctx context.Context, text string) {
 		}
 		// Settle only if nothing was queued since the look above; checked
 		// and settled under runMu, which Submit queues under.
-		if s.endRunIfIdle(ctx, false) {
+		if s.endRunIfIdle(ctx, false, s.noAnswerReason(ctx)) {
 			return
 		}
 	}
@@ -302,8 +353,10 @@ func (s *Session) run(ctx context.Context, text string) {
 // It ends only the run whose context ctx is: once that run has ended, a call
 // for it does nothing, even if another run has started since. The run's
 // AgentSettledEvent is published in the same step, so anyone who finds the
-// session idle (State) and then flushes its events receives the settle.
-func (s *Session) endRunIfIdle(ctx context.Context, force bool) bool {
+// session idle (State) and then flushes its events receives the settle; so
+// is its AnswerEvent, if it asked for an answer, which says why there is
+// none with noAnswer unless a limit says it.
+func (s *Session) endRunIfIdle(ctx context.Context, force bool, noAnswer string) bool {
 	s.runMu.Lock()
 	if s.runCtx != ctx {
 		s.runMu.Unlock()
@@ -320,7 +373,12 @@ func (s *Session) endRunIfIdle(ctx context.Context, force bool) bool {
 	// A limit is reported in the step that ends the run, before its
 	// settle, however late it was reached: a time limit can run out after
 	// the run's last look.
+	var limit *RunLimitReachedEvent
 	if ev, ok := s.budget.Swap(nil).report(ctx); ok {
+		limit = &ev
+		s.emit(ev)
+	}
+	if ev, ok := s.answerEvent(limit, noAnswer); ok {
 		s.emit(ev)
 	}
 	s.emit(AgentSettledEvent{})
@@ -429,7 +487,7 @@ func (s *Session) finishCompaction(ctx context.Context, reason CompactionReason,
 	}
 	s.emit(end)
 	if heldCtx != nil {
-		go s.run(heldCtx, held)
+		go s.run(heldCtx, held, s.baseAnswer)
 	}
 	return res, aborted, err
 }

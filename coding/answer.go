@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/codemode"
 )
 
 // AnswerSpec asks a session's agent for its result as data rather than
@@ -44,12 +46,10 @@ func (a *AnswerSpec) toolName() string {
 	return a.Tool
 }
 
-// answerState is what a session keeps for its AnswerSpec.
+// answerState is an AnswerSpec checked and made into a tool.
 type answerState struct {
 	spec AnswerSpec
 	tool *agent.Tool
-	// answer is the latest valid answer of the current or last run.
-	answer json.RawMessage
 }
 
 // newAnswerState checks spec and builds its tool; taken names the tools it
@@ -94,6 +94,16 @@ func newAnswerState(spec *AnswerSpec, taken []string) (*answerState, error) {
 	return st, nil
 }
 
+// newAnswer checks spec and builds its tool, which records answers in s.
+// A nil spec is no answer.
+func (s *Session) newAnswer(spec *AnswerSpec) (*answerState, error) {
+	st, err := newAnswerState(spec, append(slices.Clone(BuiltinToolNames), codemode.ToolName))
+	if st != nil {
+		st.tool.Execute = st.execute(s.setAnswer)
+	}
+	return st, err
+}
+
 // execute is the answer tool's executor: it records a fitting answer and
 // ends the run, or reports what does not fit. record stores the answer.
 func (st *answerState) execute(record func(json.RawMessage)) agent.ToolExecutor {
@@ -123,27 +133,136 @@ func answerReminder(tool string) string {
 }
 
 // Answer returns the answer the agent gave in the session's latest run,
-// as JSON matching AnswerSpec.Schema; ok is false when it gave none (or the
-// session has no AnswerSpec).
+// as JSON matching the AnswerSpec it was given; ok is false when it gave
+// none, or the run asked for none.
 func (s *Session) Answer() (answer json.RawMessage, ok bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.answer == nil || s.answer.answer == nil {
-		return nil, false
+	s.answerMu.Lock()
+	defer s.answerMu.Unlock()
+	return s.answerVal, s.answerVal != nil
+}
+
+// AnswerTool names the answer tool of the session's latest run (or of the
+// next, before any run), or "" when it asks for no answer.
+func (s *Session) AnswerTool() string {
+	if st := s.answerSpec(); st != nil {
+		return st.tool.Name
 	}
-	return s.answer.answer, true
+	return ""
+}
+
+func (s *Session) answerSpec() *answerState {
+	s.answerMu.Lock()
+	defer s.answerMu.Unlock()
+	return s.answer
 }
 
 func (s *Session) setAnswer(raw json.RawMessage) {
+	s.answerMu.Lock()
+	defer s.answerMu.Unlock()
+	s.answerVal = raw
+}
+
+// useAnswer puts st in force for the run starting (nil asks for no answer)
+// and forgets the last run's answer. A different spec changes the tools
+// offered and the system prompt, which describes the answer tool. Only a
+// run calls it, before its first request, so no setter can be changing
+// the tools meanwhile.
+func (s *Session) useAnswer(st *answerState) {
+	s.answerMu.Lock()
+	same := s.answer == st
+	s.answer, s.answerVal = st, nil
+	s.answerMu.Unlock()
+	if same {
+		return
+	}
+	tools := s.toolsFor(s.CodeMode().Mode)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.answer.answer = raw
+	s.baseTools = tools
+	s.system = s.buildPrompt(tools)
+	system := s.system
+	s.mu.Unlock()
+	s.Harness.Update(func(c *agent.HarnessConfig) { c.System = system })
+	s.syncMCPTools()
+}
+
+// AnswerEvent reports how a run that asked for an answer (AnswerSpec) ended:
+// with the answer, which fits the schema, or without one, saying why. It
+// comes once per such run, after its RunLimitReachedEvent and before its
+// AgentSettledEvent.
+type AnswerEvent struct {
+	Tool   string
+	Answer json.RawMessage // nil when there is none
+	Error  string          // why there is none
+}
+
+// MarshalJSON is the event on the wire, in RPC mode and print mode's JSON
+// output, a malachi extension: {"type":"answer","tool":...} with "answer"
+// or "error".
+func (e AnswerEvent) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Type   string          `json:"type"`
+		Tool   string          `json:"tool"`
+		Answer json.RawMessage `json:"answer,omitempty"`
+		Error  string          `json:"error,omitempty"`
+	}{"answer", e.Tool, e.Answer, e.Error})
+}
+
+// noAnswerReason says why a run ending now has no answer, from its
+// transcript; a limit reached, which endRunIfIdle knows, says it better.
+func (s *Session) noAnswerReason(ctx context.Context) string {
+	st := s.answerSpec()
+	if st == nil {
+		return ""
+	}
+	if ctx.Err() != nil {
+		return "no answer: the run was aborted"
+	}
+	msgs := s.Harness.Messages()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		a, ok := msgs[i].(*agent.AssistantMessage)
+		if !ok {
+			continue
+		}
+		switch a.StopReason {
+		case agent.StopError:
+			return "no answer: the run ended in an error: " + a.ErrorMessage
+		case agent.StopAborted:
+			return "no answer: the run was aborted"
+		case agent.StopStop:
+			return fmt.Sprintf("no answer: the agent stopped without calling %s, after %d reminders", st.tool.Name, AnswerReminders)
+		}
+		break
+	}
+	return "no answer: the run ended without one"
+}
+
+// answerEvent is the AnswerEvent for the run ending, if it asked for an
+// answer; limit is the limit it reached, if any, and why the reason
+// noAnswerReason gave.
+func (s *Session) answerEvent(limit *RunLimitReachedEvent, why string) (AnswerEvent, bool) {
+	s.answerMu.Lock()
+	defer s.answerMu.Unlock()
+	if s.answer == nil {
+		return AnswerEvent{}, false
+	}
+	ev := AnswerEvent{Tool: s.answer.tool.Name, Answer: s.answerVal}
+	switch {
+	case ev.Answer != nil:
+	case limit != nil:
+		ev.Error = "no answer: the run stopped at " + limit.Reason()
+	case why != "":
+		ev.Error = why
+	default:
+		ev.Error = "no answer: the run ended without one"
+	}
+	return ev, true
 }
 
 // remindToAnswer prompts once more when the run ended without an answer
 // but normally: the model chose to stop. It reports whether it prompted.
 func (s *Session) remindToAnswer(ctx context.Context) bool {
-	if s.answer == nil || ctx.Err() != nil {
+	st := s.answerSpec()
+	if st == nil || ctx.Err() != nil {
 		return false
 	}
 	if _, ok := s.Answer(); ok {
@@ -157,6 +276,6 @@ func (s *Session) remindToAnswer(ctx context.Context) bool {
 	if !ok || last.StopReason != agent.StopStop {
 		return false
 	}
-	_ = s.Harness.Prompt(ctx, agent.NewUserText(answerReminder(s.answer.tool.Name)))
+	_ = s.Harness.Prompt(ctx, agent.NewUserText(answerReminder(st.tool.Name)))
 	return true
 }

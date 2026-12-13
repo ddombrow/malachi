@@ -196,10 +196,11 @@ which follows Pi's, so clients written for those should work here.
 
 | Command | Data in the response |
 | --- | --- |
-| `prompt` (`message`, `streamingBehavior?`), `steer`, `follow_up` | — |
+| `prompt` (`message`, `streamingBehavior?`, `answer?`), `steer`, `follow_up` | — |
 | `abort` | — |
 | `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `planMode`, `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
+| `get_answer` | the latest run's [answer](#structured-answers) (`answer`, or `null`) and its `tool` |
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions |
 | `get_available_thinking_levels`, `set_thinking_level` (`level`) | `levels` |
 | `add_writable_root` (`path`), `add_readable_root` (`path`) | canonical path and updated sandbox state |
@@ -230,18 +231,58 @@ changed its tools or went stale; carries `mcp` as `get_state` does),
 does), `plan_mode_changed` (carries `planMode`), `git_hooks_changed` (a
 command changed what git runs outside the sandbox; carries `repo` and
 `changes`), `run_limit_reached` (a run stopped at one of its
-[limits](#run-limits); carries `limit`, `message`, `limits` and `spent`) and
-`agent_settled` (all work for a prompt is done).
+[limits](#run-limits); carries `limit`, `message`, `limits` and `spent`),
+`answer` (the [answer](#structured-answers) of a run that asked for one, or
+why there is none) and `agent_settled` (all work for a prompt is done).
 
 Differences from tau, checked by `rpc/golden_test.go`: `compact` and
 `get_available_models` are answered from a goroutine, so their responses can
 come after later ones (correlate by `id`; this keeps `abort` working during a
 long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
-`mcp_restart`, code mode, plan mode, `set_auto_compact_reserve`, `autoCompactReserve` and
-`autoCompactThreshold` are Malachi extensions. Trust and instruction files
+`mcp_restart`, code mode, plan mode, `set_auto_compact_reserve`, `autoCompactReserve`,
+`autoCompactThreshold`, a prompt's `answer`, `get_answer` and the `answer`
+event are Malachi extensions, covered by recordings of malachi in
+`rpc/testdata/malachi` (`go test ./rpc -run TestGoldenExtensions -update`
+rewrites them). Trust and instruction files
 are withheld until a client decides, as in `-p`. Malformed or oversized
 records (over 16 MiB) are answered with `"command":"parse"` and reading
 continues.
+
+### Structured answers
+
+A run can hand back its result as data that fits a JSON Schema, instead of
+prose for the caller to parse. In RPC mode a prompt carries `answer`, for the
+run it starts only:
+
+```text
+→ {"id":1,"type":"prompt","message":"Review the change","answer":{"schema":{"type":"object","properties":{"verdict":{"enum":["pass","fail"]},"findings":{"type":"array","items":{"type":"string"}}},"required":["verdict"]},"tool":"verdict","description":"Your verdict on the change."}}
+…
+← {"type":"answer","tool":"verdict","answer":{"verdict":"fail","findings":["parse.go: the error is dropped"]}}
+← {"type":"agent_settled"}
+```
+
+The run offers a tool (`tool`, default `answer`; `description` says what the
+answer is for) whose parameters are `schema`, an object schema. A call that
+does not fit comes back to the model as an error listing what is wrong; one
+that fits ends the run. A model that stops without answering is reminded,
+twice at most. Every such run ends with exactly one `answer` event, before
+`agent_settled` (and after `run_limit_reached`): `answer` when it gave one,
+otherwise `error`, saying why (`no answer: the agent stopped without calling
+verdict, after 2 reminders`, `no answer: the run stopped at the turn limit
+(25)`, `no answer: the run was aborted`). On a limited run's last turn the
+answer tool stays callable and every other tool is refused. `get_answer`
+returns the latest run's answer again. A steer, a follow-up or a prompt held
+through a compaction cannot ask for an answer: they do not start a run.
+
+In print mode, `-answer-schema FILE` asks for one: the file is a JSON Schema
+(its `description`, if any, describes the tool) or `{"schema", "tool",
+"description"}`. stdout then holds only the answer, as one line of JSON (the
+agent's text goes to stderr), and `-p` exits with status 4 when the run gives
+none. In `-mode json` the answer is an `answer` event like RPC's.
+
+```sh
+malachi -p -answer-schema verdict.json "Do the tests cover the parser's error paths?" | jq .verdict
+```
 
 ## Editors (ACP)
 
@@ -423,7 +464,9 @@ result as data instead of prose: `coding.Options.Answer` takes a JSON Schema
 The session checks each call against the schema; one that does not fit comes
 back to the model as an error listing what is wrong, and one that fits ends
 the run. `Session.Answer()` returns it as JSON. An agent that stops without
-answering is reminded, twice at most. The check covers `type`, `enum`,
+answering is reminded, twice at most. `RunOptions.Answer`, with
+`Session.PromptRun` or `SubmitRun`, asks one run for an answer instead, and
+such runs report it as an `AnswerEvent`. The check covers `type`, `enum`,
 `const`, `properties`, `required`, `additionalProperties`, `items`, the
 length and size limits, `anyOf` and `oneOf`.
 

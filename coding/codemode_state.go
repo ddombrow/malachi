@@ -95,8 +95,8 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 	}
 	// The answer tool is called directly, never from a script: its result
 	// is what ends the run.
-	if s.answer != nil {
-		tools = append(slices.Clip(tools), s.answer.tool)
+	if st := s.answerSpec(); st != nil {
+		tools = append(slices.Clip(tools), st.tool)
 	}
 	return tools
 }

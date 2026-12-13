@@ -1,0 +1,10 @@
+{"id": "bad1", "type": "prompt", "message": "x", "answer": "verdict"}
+{"id": "bad2", "type": "prompt", "message": "x", "answer": {"schema": {"type": "string"}}}
+{"id": "bad3", "type": "prompt", "message": "x", "answer": {"schema": {"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"summary":{"type":"string"}},"required":["verdict","summary"],"additionalProperties":false}, "tool": "bash"}}
+{"id": "bad4", "type": "prompt", "message": "x", "answer": {"schema": {"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"summary":{"type":"string"}},"required":["verdict","summary"],"additionalProperties":false}, "format": "json"}}
+{"id": "p1", "type": "prompt", "message": "work"}
+{"__wait": 0.2}
+{"id": "s1", "type": "steer", "message": "and answer", "answer": {"schema": {"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"summary":{"type":"string"}},"required":["verdict","summary"],"additionalProperties":false}}}
+{"id": "f1", "type": "prompt", "message": "and answer", "streamingBehavior": "followUp", "answer": {"schema": {"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"summary":{"type":"string"}},"required":["verdict","summary"],"additionalProperties":false}}}
+{"__wait": 1.0}
+{"id": "a1", "type": "get_answer"}

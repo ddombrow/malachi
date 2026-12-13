@@ -3,6 +3,7 @@ package coding
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -190,4 +191,112 @@ func TestSchemaErrorsKeywords(t *testing.T) {
 	if errs := schemaErrors("v", schema, map[string]any{"n": 9.0}); len(errs) != 1 || !strings.Contains(errs[0], "9 is more than 5") {
 		t.Errorf("maximum: %v", errs)
 	}
+}
+
+// answerEvents runs prompt with opts and returns the session events it
+// reported, in order.
+func answerEvents(t *testing.T, s *Session, prompt string, opts RunOptions) (order []string, answers []AnswerEvent) {
+	t.Helper()
+	unsub := s.Subscribe(func(e any) {
+		switch v := e.(type) {
+		case AnswerEvent:
+			order, answers = append(order, "answer"), append(answers, v)
+		case RunLimitReachedEvent:
+			order = append(order, "limit")
+		case AgentSettledEvent:
+			order = append(order, "settled")
+		}
+	})
+	defer unsub()
+	if err := s.PromptRun(context.Background(), prompt, opts); err != nil {
+		t.Fatal(err)
+	}
+	s.Flush()
+	return order, answers
+}
+
+func offers(req agent.Request, name string) bool {
+	return slices.ContainsFunc(req.Tools, func(t *agent.Tool) bool { return t.Name == name })
+}
+
+// A run can ask for an answer of its own: the tool is offered for that run
+// only, and the answer, or its absence, is reported before the settle.
+func TestRunAsksForItsOwnAnswer(t *testing.T) {
+	good := map[string]any{"verdict": "pass", "summary": "fine"}
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "1", Name: "verdict", Args: good}),
+		fake.Text("plain"),
+		fake.Text("a"), fake.Text("b"), fake.Text("c"),
+	)
+	s := answerSession(t, p, nil)
+	spec := &AnswerSpec{Schema: verdictSchema, Tool: "verdict"}
+
+	order, answers := answerEvents(t, s, "judge", RunOptions{Answer: spec})
+	if strings.Join(order, ",") != "answer,settled" || answers[0].Tool != "verdict" || !strings.Contains(string(answers[0].Answer), `"pass"`) || answers[0].Error != "" {
+		t.Fatalf("events %v %+v", order, answers)
+	}
+	if !offers(p.Requests[0], "verdict") || !strings.Contains(p.Requests[0].System, "call verdict") {
+		t.Fatal("the run's answer tool is not offered, or not described in the system prompt")
+	}
+
+	// The next run asks for nothing: no tool, no event, no answer.
+	order, _ = answerEvents(t, s, "chat", RunOptions{})
+	if strings.Join(order, ",") != "settled" || offers(p.Requests[1], "verdict") || strings.Contains(p.Requests[1].System, "call verdict") {
+		t.Fatalf("a plain run after an answering one: events %v", order)
+	}
+	if _, ok := s.Answer(); ok {
+		t.Fatal("the answer outlived the run that gave it")
+	}
+
+	// A run that never answers says so.
+	order, answers = answerEvents(t, s, "judge", RunOptions{Answer: spec})
+	if strings.Join(order, ",") != "answer,settled" || answers[0].Answer != nil ||
+		answers[0].Error != "no answer: the agent stopped without calling verdict, after 2 reminders" {
+		t.Fatalf("events %v %+v", order, answers)
+	}
+}
+
+// A run stopped at a limit without answering says which, after the limit.
+func TestAnswerEventAfterLimit(t *testing.T) {
+	reportsCost := false
+	settings := &Settings{Providers: map[string]ProviderConfig{"test": {Name: "test", DefaultModel: "m", ReportsCost: &reportsCost}}}
+	p := fake.New(fake.Text("thinking it over"))
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Model: "test/m", Provider: p, NoSession: true,
+		Limits: RunLimits{MaxTurns: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	order, answers := answerEvents(t, s, "judge", RunOptions{Answer: &AnswerSpec{Schema: verdictSchema}})
+	if strings.Join(order, ",") != "limit,answer,settled" || answers[0].Error != "no answer: the run stopped at the turn limit (1)" {
+		t.Fatalf("events %v %+v", order, answers)
+	}
+}
+
+// An answer is asked for by a prompt that starts a run, and a bad spec is
+// refused before anything starts.
+func TestRunAnswerRefusals(t *testing.T) {
+	release := make(chan struct{})
+	s := answerSession(t, fake.New(blockingReply(release, "x")), nil)
+	spec := &AnswerSpec{Schema: verdictSchema}
+	if err := s.SubmitRun(context.Background(), "x", "", RunOptions{Answer: &AnswerSpec{Schema: map[string]any{"type": "string"}}}); err == nil {
+		t.Fatal("a non-object schema was taken")
+	}
+	if err := s.SubmitRun(context.Background(), "x", "", RunOptions{Answer: &AnswerSpec{Schema: verdictSchema, Tool: "bash"}}); err == nil {
+		t.Fatal("an answer tool named after a built-in was taken")
+	}
+	if s.State().Running {
+		t.Fatal("a refused prompt started a run")
+	}
+	ev := watch(t, s)
+	if err := s.Submit(context.Background(), "go", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []string{BehaviorSteer, BehaviorFollowUp} {
+		if err := s.SubmitRun(context.Background(), "and answer", b, RunOptions{Answer: spec}); !errors.Is(err, ErrAnswerNeedsRun) {
+			t.Fatalf("%s with an answer: %v", b, err)
+		}
+	}
+	close(release)
+	ev.settled()
 }

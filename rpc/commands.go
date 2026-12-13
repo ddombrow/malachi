@@ -44,6 +44,14 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			}
 		}
 		sv.ok(id, typ, map[string]any{"text": text})
+	case "get_answer":
+		// A malachi extension, like get_last_assistant_text: the answer the
+		// latest run gave (see prompt's answer), or null.
+		var answer any
+		if raw, ok := s.Answer(); ok {
+			answer = raw
+		}
+		sv.ok(id, typ, map[string]any{"tool": s.AnswerTool(), "answer": answer})
 	case "get_available_models":
 		sv.background(func() { sv.ok(id, typ, map[string]any{"models": availableModels(sv.ctx, s)}) })
 	case "set_model":
@@ -255,9 +263,22 @@ func (sv *Server) submit(s *coding.Session, id any, typ string, cmd map[string]a
 		}
 	}
 
+	// A malachi extension: answer asks the run this prompt starts for its
+	// result as data (coding.RunOptions.Answer). The run's answer event
+	// carries it, or says why there is none.
+	var opts coding.RunOptions
+	if v, ok := cmd["answer"]; ok && v != nil {
+		spec, err := answerSpecOf(v)
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		opts.Answer = spec
+	}
+
 	sv.wmu.Lock()
 	defer sv.wmu.Unlock()
-	if err := s.Submit(sv.ctx, message, behavior); err != nil {
+	if err := s.SubmitRun(sv.ctx, message, behavior, opts); err != nil {
 		if errors.Is(err, coding.ErrStreaming) {
 			// tau's wording, which clients may show as is.
 			err = errors.New("Agent is already streaming; set streamingBehavior to steer or followUp")
@@ -266,6 +287,39 @@ func (sv *Server) submit(s *coding.Session, id any, typ string, cmd map[string]a
 		return
 	}
 	sv.okLocked(id, typ, nil)
+}
+
+// answerSpecOf reads a prompt's answer: {"schema": {...}, "tool"?,
+// "description"?}.
+func answerSpecOf(v any) (*coding.AnswerSpec, error) {
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("answer must be an object with a schema")
+	}
+	for k := range obj {
+		if k != "schema" && k != "tool" && k != "description" {
+			return nil, fmt.Errorf("answer: unknown field %q (want schema, tool, description)", k)
+		}
+	}
+	// The decoder keeps numbers as json.Number; the schema's checks want
+	// them as JSON numbers decode by default.
+	raw, err := json.Marshal(obj["schema"])
+	if err != nil {
+		return nil, fmt.Errorf("answer.schema: %w", err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil || schema == nil {
+		return nil, errors.New("answer.schema must be a JSON Schema object")
+	}
+	tool, err := optionalString(obj, "tool")
+	if err != nil {
+		return nil, fmt.Errorf("answer.%w", err)
+	}
+	desc, err := optionalString(obj, "description")
+	if err != nil {
+		return nil, fmt.Errorf("answer.%w", err)
+	}
+	return &coding.AnswerSpec{Schema: schema, Tool: tool, Description: desc}, nil
 }
 
 // setModel switches model. An explicit provider must exist: malachi's model
