@@ -200,7 +200,7 @@ to cancel, and use `/help` for the full command list.
 
 | Command | Effect |
 | --- | --- |
-| `/model` | Switch model; bare `/model` opens a picker of what the provider serves |
+| `/model` | Switch model; bare `/model` opens a picker of what the current provider serves. `/model <id>` without a provider stays on the current provider when it lists the model (`/model openrouter/<id>` names another) |
 | `/provider` | Switch provider: pick one (those missing an API key say which; local ones such as Ollama show their address, unchecked), then one of its models; `/provider openrouter` skips the first step |
 | `/thinking` | Set the thinking level; bare `/thinking` opens a picker |
 | `/new` (or `/clear`), `/resume`, `/session`, `/last` | Start, resume (bare `/resume` opens a picker), or inspect sessions |

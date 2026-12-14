@@ -946,13 +946,15 @@ func (s *Session) ForceTrim(budget int) bool {
 	return s.preparer.forceBudget(budget)
 }
 
-// SetModel switches provider/model for subsequent turns.
+// SetModel switches provider/model for subsequent turns. A ref without a
+// provider, which the current provider serves, stays with that provider:
+// after switching to one, its models are picked by their bare ids.
 func (s *Session) SetModel(ref string) error {
 	if err := s.claimChange(); err != nil {
 		return err
 	}
 	defer s.releaseChange()
-	pc, model, err := s.settings.ResolveModel(ref)
+	pc, model, err := s.settings.ResolveModel(s.currentProviderRef(ref))
 	if err != nil {
 		return err
 	}
@@ -980,6 +982,26 @@ func (s *Session) SetModel(ref string) error {
 		s.emit(ThinkingLevelChangedEvent{Level: level})
 	}
 	return nil
+}
+
+// currentProviderRef is ref as provider/model on the current provider when
+// it names no provider and the current provider lists it (its configured
+// models, or its live list once fetched), else ref: ResolveModel alone
+// would look for a bare id on the default provider first.
+func (s *Session) currentProviderRef(ref string) string {
+	if prefix, _, ok := strings.Cut(ref, "/"); ok {
+		if _, known := s.settings.ProviderConfigs()[prefix]; known {
+			return ref
+		}
+	}
+	if ref == "" {
+		return ref
+	}
+	pc := s.Provider()
+	if !pc.lists(ref) {
+		return ref
+	}
+	return pc.Name + "/" + ref
 }
 
 // SetThinkingLevel changes the reasoning level for subsequent turns.

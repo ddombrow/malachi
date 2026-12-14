@@ -31,6 +31,16 @@ func (pc ProviderConfig) ModelType(model string) string {
 	return ""
 }
 
+// lists reports whether pc names model: in its configuration, or in its
+// endpoint's model list once fetched.
+func (pc ProviderConfig) lists(model string) bool {
+	if pc.ModelType(model) != "" {
+		return true
+	}
+	infos, _ := cachedModelInfo(pc)
+	return slices.ContainsFunc(infos, func(m openai.ModelInfo) bool { return m.ID == model })
+}
+
 // checkChat refuses a model that is not for conversation.
 func (pc ProviderConfig) checkChat(model string) error {
 	switch pc.ModelType(model) {

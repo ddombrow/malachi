@@ -484,7 +484,11 @@ func (m *model) modelCommand(arg string) tea.Cmd {
 	if arg != "" {
 		return m.setModel(arg)
 	}
-	return m.openModelPicker(m.s.Provider().Name+" model", m.s.Model(), m.s.Models, m.setModel)
+	// The picker lists the current provider's ids; choosing one stays there.
+	name := m.s.Provider().Name
+	return m.openModelPicker(name+" model", m.s.Model(), m.s.Models, func(id string) tea.Cmd {
+		return m.setModel(name + "/" + id)
+	})
 }
 
 // openModelPicker opens a picker that spins until list returns, fetched off

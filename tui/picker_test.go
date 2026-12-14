@@ -160,6 +160,23 @@ func TestModelPickerFillsWhenTheListArrives(t *testing.T) {
 	}
 }
 
+// The picker lists the current provider's models, so the one chosen stays
+// with that provider, not the default one: after a switch to opencode,
+// picking a model it alone lists sent it to opencode-go.
+func TestModelPickerStaysOnTheCurrentProvider(t *testing.T) {
+	t.Setenv("OPENCODE_API_KEY", "test") // the switch builds a real provider; it is never called
+	m := newTestModel(t)
+	if err := m.s.SetModel("opencode/claude-sonnet-5-5"); err != nil {
+		t.Fatal(err)
+	}
+	m.modelCommand("")
+	m.Update(modelsMsg{p: m.picker, ids: []string{"claude-sonnet-5-5", "zz-listed-live"}})
+	press(m, "zz-listed", "enter")
+	if got := m.s.Provider().Name + "/" + m.s.Model(); got != "opencode/zz-listed-live" {
+		t.Fatalf("picked %s, want opencode/zz-listed-live:\n%s", got, screen(m))
+	}
+}
+
 // A fetch that ends after its picker was closed must not touch the picker
 // open now: a failure would otherwise close it and report an old error.
 func TestLateModelListIsIgnored(t *testing.T) {
