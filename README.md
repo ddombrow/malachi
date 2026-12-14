@@ -179,7 +179,10 @@ any run: their costs add up to a running total for the session, separate
 from each run's, and once it reaches the limit further calls are refused
 (the call that crosses it, and any already under way, are the last). While
 a cost limit is set, a model whose provider reports no cost is refused.
-`get_session_stats` gives the total as `typedCost`.
+`get_session_stats` gives the total as `typedCost`. Like the conversation's
+cost, it belongs to the session: `new_session` and `switch_session` start it
+again from 0, just as each prompt gets a fresh run budget, so the cost limit
+bounds a run or a session's calls, not everything an RPC process spends.
 
 When a limit is reached, `-p` says which on stderr with what was used (turns,
 tool calls, cost and time), and exits with status 3 (with `-answer-schema`,
