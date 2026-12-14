@@ -259,7 +259,6 @@ func (sv *Server) open(cwd, resume string, servers []mcpServer, dirs []string) (
 		old.close()
 	}
 	as.attach()
-	go as.fetchModels()
 	return as, nil
 }
 

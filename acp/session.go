@@ -496,8 +496,10 @@ func (as *acpSession) replay() {
 }
 
 // opened runs once the client has the session's id: the commands it has,
-// and the session's notices (see notices).
+// the session's notices (see notices), and the fetch of the live model
+// lists, whose update must not reach the client before the session does.
 func (as *acpSession) opened() {
+	go as.fetchModels()
 	as.advertise()
 	if as.sv.clientCaps().Session.Notices == nil {
 		return // said at the start of the first turn instead
