@@ -62,7 +62,7 @@ type Config struct {
 	MaxTokens      int    // 0 omits the field
 	SupportsImages bool
 	MaxRetries     int           // default 3; negative disables retries
-	MaxRetryDelay  time.Duration // default 30s
+	MaxRetryDelay  time.Duration // default 30s: the longest backoff; a server's Retry-After may be longer, as long as the waits come to at most MaxRetries × MaxRetryDelay
 	HTTPClient     *http.Client  // default: no overall timeout (streams are long)
 	// ResponsesModels are served over /responses rather than
 	// /chat/completions. A model the gateway refuses on chat for protocol is
@@ -248,6 +248,9 @@ func isTransient(status int) bool {
 // any of the response body has been consumed.
 func (p *Provider) post(ctx context.Context, path string, body []byte, sessionID string) (*http.Response, error) {
 	url := strings.TrimRight(p.cfg.BaseURL, "/") + path
+	// budget is the most the retries wait in all: what MaxRetries waits of
+	// MaxRetryDelay come to.
+	budget, waited := time.Duration(p.cfg.MaxRetries)*p.cfg.MaxRetryDelay, time.Duration(0)
 	for attempt := 0; ; attempt++ {
 		hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
@@ -283,19 +286,21 @@ func (p *Provider) post(ctx context.Context, path string, body []byte, sessionID
 			if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
 				retryAfter = time.Duration(s) * time.Second
 			}
-			// A longer wait than we would make, as a plan's usage limit
-			// asks for, would only be refused again: fail now.
-			if retryAfter > p.cfg.MaxRetryDelay {
+			// A longer wait than the retries have left, as a plan's usage
+			// limit asks for, would only be refused again: fail now.
+			if waited+retryAfter > budget {
 				return nil, herr
 			}
 		default:
 			return resp, nil
 		}
 
-		delay := min(p.cfg.MaxRetryDelay, time.Second<<attempt)
-		if retryAfter > 0 {
-			delay = min(p.cfg.MaxRetryDelay, retryAfter)
+		// The wait asked for, which fits the budget, else a backoff.
+		delay := retryAfter
+		if delay <= 0 {
+			delay = min(p.cfg.MaxRetryDelay, time.Second<<attempt)
 		}
+		waited += delay
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

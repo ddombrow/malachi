@@ -21,7 +21,7 @@ type JSONClient struct {
 	Headers       map[string]string
 	UserAgent     string        // default "malachi"
 	MaxRetries    int           // default 3; negative disables retries
-	MaxRetryDelay time.Duration // default 30s
+	MaxRetryDelay time.Duration // default 30s: the longest backoff; a server's Retry-After may be longer, as long as the waits come to at most MaxRetries × MaxRetryDelay
 	HTTPClient    *http.Client  // default http.DefaultClient
 }
 
@@ -76,6 +76,9 @@ func (c JSONClient) Open(ctx context.Context, path string, in any, header http.H
 		ua = "malachi"
 	}
 	url := strings.TrimRight(c.BaseURL, "/") + path
+	// budget is the most the retries wait in all: what retries waits of
+	// maxDelay come to.
+	budget, waited := time.Duration(retries)*maxDelay, time.Duration(0)
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
@@ -109,10 +112,10 @@ func (c JSONClient) Open(ctx context.Context, path string, in any, header http.H
 			if s, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil {
 				retryAfter = time.Duration(s) * time.Second
 			}
-			// A server that asks for a longer wait than we would make, as
-			// a plan's usage limit does ("resets in 55m"), will refuse
-			// every retry before then: say so now.
-			if retryAfter > maxDelay {
+			// A server that asks for a longer wait than the retries have
+			// left, as a plan's usage limit does ("resets in 55m"), will
+			// refuse every retry before then: say so now.
+			if waited+retryAfter > budget {
 				return nil, herr
 			}
 		}
@@ -122,10 +125,12 @@ func (c JSONClient) Open(ctx context.Context, path string, in any, header http.H
 		if attempt >= retries {
 			return nil, err
 		}
-		delay := min(maxDelay, time.Second<<attempt)
-		if retryAfter > 0 {
-			delay = min(maxDelay, retryAfter)
+		// The wait asked for, which fits the budget, else a backoff.
+		delay := retryAfter
+		if delay <= 0 {
+			delay = min(maxDelay, time.Second<<attempt)
 		}
+		waited += delay
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

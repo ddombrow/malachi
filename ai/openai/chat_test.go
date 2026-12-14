@@ -204,6 +204,27 @@ func TestLongRetryAfterFailsAtOnce(t *testing.T) {
 	}
 }
 
+// A wait longer than one retry's but within what the retries wait in all
+// is made in full, then the request retried.
+func TestRetryAfterWithinTheBudgetIsWaited(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(503)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, sseBody(`{"choices":[{"delta":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+	start := time.Now()
+	m := final(t, collect(New(Config{BaseURL: srv.URL + "/v1", MaxRetryDelay: 500 * time.Millisecond}), agent.Request{Model: "m"}))
+	if hits.Load() != 2 || m.Text() != "ok" || time.Since(start) < time.Second {
+		t.Fatalf("hits=%d after %v, message=%+v", hits.Load(), time.Since(start), m)
+	}
+}
+
 func TestTruncatedStreamIsError(t *testing.T) {
 	srv := server(t, 200, sseBody(`{"choices":[{"delta":{"content":"par"}}]}`), nil)
 	m := final(t, collect(New(Config{BaseURL: srv.URL + "/v1"}), agent.Request{Model: "m"}))

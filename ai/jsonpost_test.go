@@ -14,7 +14,9 @@ import (
 // Transient failures are retried, waiting what Retry-After asks; one that
 // asks for longer than MaxRetryDelay fails at once.
 func TestJSONClientRetryAfter(t *testing.T) {
-	for wait, wantHits := range map[string]int32{"0": 2, "3226": 1} {
+	// Retries wait up to 3 × 500ms: a wait of 1s fits, though it is longer
+	// than one retry's, and is made in full; 3226s does not.
+	for wait, wantHits := range map[string]int32{"0": 2, "1": 2, "3226": 1} {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if hits.Add(1) == 1 {
@@ -25,8 +27,12 @@ func TestJSONClientRetryAfter(t *testing.T) {
 			_, _ = w.Write([]byte(`{}`))
 		}))
 		var out struct{}
-		err := JSONClient{BaseURL: srv.URL, MaxRetryDelay: time.Second}.Post(context.Background(), "/x", map[string]any{}, &out)
+		start := time.Now()
+		err := JSONClient{BaseURL: srv.URL, MaxRetryDelay: 500 * time.Millisecond}.Post(context.Background(), "/x", map[string]any{}, &out)
 		srv.Close()
+		if wait == "1" && time.Since(start) < time.Second {
+			t.Errorf("Retry-After 1: retried after %v", time.Since(start))
+		}
 		var herr *HTTPError
 		switch {
 		case hits.Load() != wantHits:
