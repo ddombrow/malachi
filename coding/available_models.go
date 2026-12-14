@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/ddombrow/malachi/ai/openai"
 )
@@ -48,17 +49,15 @@ func CheckModelTypes(types []string) error {
 	return nil
 }
 
-// AvailableModels lists the models of the given types (chat models when
-// none is given) that a frontend can offer: the current provider's first,
-// then those of every other provider whose API key is set, by provider
-// name; within a provider, by type in the order given. The lists are
-// fetched live and at once; a provider whose list cannot be fetched gives
-// its built-in ones. Providers on this machine other than the current one
-// are left out, since nothing says they are running.
-func (s *Session) AvailableModels(ctx context.Context, types ...string) []AvailableModel {
-	if len(types) == 0 {
-		types = []string{openai.ModelChat}
-	}
+// otherProviderTimeout bounds the fetch of a provider's model list, other
+// than the current provider's, in AvailableModels.
+var otherProviderTimeout = 5 * time.Second
+
+// MenuProviders are the providers whose models a model menu offers: the
+// current one, then every other provider whose API key is set, by name.
+// Providers on this machine other than the current one are left out, since
+// nothing says they are running.
+func (s *Session) MenuProviders() []ProviderConfig {
 	current := s.Provider()
 	providers := []ProviderConfig{current}
 	configs := s.settings.ProviderConfigs()
@@ -72,12 +71,33 @@ func (s *Session) AvailableModels(ctx context.Context, types ...string) []Availa
 		}
 		providers = append(providers, pc)
 	}
+	return providers
+}
 
+// AvailableModels lists the models of the given types (chat models when
+// none is given) that a frontend can offer, from MenuProviders in order;
+// within a provider, by type in the order given. The lists are fetched live
+// and at once; a provider whose list cannot be fetched, or not within
+// otherProviderTimeout for one besides the current, gives its built-in
+// ones.
+func (s *Session) AvailableModels(ctx context.Context, types ...string) []AvailableModel {
+	if len(types) == 0 {
+		types = []string{openai.ModelChat}
+	}
+	providers := s.MenuProviders()
 	lists := make([][]AvailableModel, len(providers))
 	var wg sync.WaitGroup
 	for i, pc := range providers {
 		wg.Go(func() {
-			infos, err := pc.FetchModelInfo(ctx)
+			fctx := ctx
+			if i > 0 {
+				// Another provider's list is a bonus: one slow endpoint
+				// gives its built-in list rather than hold up the menu.
+				var cancel context.CancelFunc
+				fctx, cancel = context.WithTimeout(ctx, otherProviderTimeout)
+				defer cancel()
+			}
+			infos, err := pc.FetchModelInfo(fctx)
 			for _, typ := range types {
 				var ids []string
 				if typ == openai.ModelChat {

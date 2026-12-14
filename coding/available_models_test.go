@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ddombrow/malachi/ai/fake"
 )
@@ -42,5 +43,40 @@ func TestAvailableModelsByType(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
+	}
+}
+
+// A slow provider other than the current one gives its built-in list
+// rather than hold up everyone's.
+func TestAvailableModelsDoNotWaitForASlowProvider(t *testing.T) {
+	defer func(d time.Duration) { otherProviderTimeout = d }(otherProviderTimeout)
+	otherProviderTimeout = 50 * time.Millisecond
+	release := make(chan struct{})
+	defer close(release)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer slow.Close()
+	settings := &Settings{DefaultProvider: "zz-fast", DefaultModel: "a", Providers: map[string]ProviderConfig{
+		"zz-fast": {BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []string{"a"}},
+		"zz-slow": {BaseURL: slow.URL, APIKey: "k", Models: []string{"preset"}},
+	}}
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Provider: fake.New(), NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	start := time.Now()
+	var got []string
+	for _, m := range s.AvailableModels(context.Background()) {
+		if m.Provider.Name == "zz-slow" {
+			got = append(got, m.ID)
+		}
+	}
+	if time.Since(start) > 5*time.Second || !slices.Equal(got, []string{"preset"}) {
+		t.Errorf("after %v: %v", time.Since(start), got)
 	}
 }

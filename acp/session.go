@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -339,22 +337,10 @@ func (as *acpSession) configOptions() []configOption {
 		add(m.Provider.Name, m.ID)
 	}
 	if live == nil {
-		// Until the live lists arrive, the built-in ones: the current
-		// provider's, then those of the others with a key set.
-		for _, m := range pc.Models {
-			add(pc.Name, m)
-		}
-		configs := as.s.Settings().ProviderConfigs()
-		for _, name := range slices.Sorted(maps.Keys(configs)) {
-			other := configs[name]
-			if name == pc.Name || other.APIKeyEnv == "" && other.APIKey == "" {
-				continue
-			}
-			if _, err := other.ResolveAPIKey(); err != nil {
-				continue // a provider without a key would only fail
-			}
-			for _, m := range other.Models {
-				add(name, m)
+		// Until the live lists arrive, the built-in ones.
+		for _, p := range as.s.MenuProviders() {
+			for _, m := range p.Models {
+				add(p.Name, m)
 			}
 		}
 	}
