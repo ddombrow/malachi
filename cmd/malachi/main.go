@@ -75,7 +75,7 @@ func run() int {
 		maxTurns    = flag.Int("max-turns", 0, "with -p or -mode rpc: stop each run after this many model turns, the last sent without tools so the model answers (default from settings' limits; 0: none)")
 		maxTools    = flag.Int("max-tool-calls", 0, "with -p or -mode rpc: refuse tool calls past this many in a run, then give the model one turn to answer (default from settings' limits; 0: none)")
 		maxCost     = flag.Float64("max-cost", 0, "with -p or -mode rpc: stop a run once the cost its provider reports reaches this many USD; a provider that reports no cost is refused (default from settings' limits; 0: none)")
-		timeout     = flag.Duration("timeout", 0, "with -p or -mode rpc: stop a run after this long, such as 10m (default from settings' limits; 0: none)")
+		timeout     = flag.Duration("timeout", 0, "with -p or -mode rpc: stop a run after this long, such as 10m (default from settings' limits; 0: none). With -exec, -embed or -decide: stop the command or call after this long")
 		roleFile    = flag.String("role", "", "a file whose text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it")
 		toolList    = flag.String("tools", "", `comma-separated built-in tools to offer: read, grep, glob, bash, fetch, edit, write, jobs, git (default: all; "" for none). Code mode's script tool and MCP servers' tools are decided as usual (see -no-mcp), and a script can call only the tools offered`)
 		noMCP       = flag.Bool("no-mcp", false, "start no MCP servers (mcp.json is not read), so the tools offered are only the built-in ones")
@@ -121,6 +121,10 @@ func run() int {
 			cwd: *cwd, sandbox: *sandboxSet, network: *networkSet, loopback: *loopbackSet,
 			readable: readable, env: envNames, timeout: *timeout,
 		}, positional)
+	}
+	if *embedMode && *decideMode {
+		fmt.Fprintln(os.Stderr, "malachi: -embed and -decide each call one model: pick one")
+		return 2
 	}
 	if *embedMode || *decideMode {
 		name, allowed := "-embed", []string{"embed", "model", "dimensions", "timeout"}
