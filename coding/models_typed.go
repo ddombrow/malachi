@@ -62,13 +62,13 @@ func (pc ProviderConfig) NewEmbedder() (agent.Embedder, error) {
 			UserAgent: UserAgent,
 		}), nil
 	}
-	return nil, fmt.Errorf("provider %s: embeddings are not supported for api %q", pc.Name, pc.API)
+	return nil, badRequest(fmt.Errorf("provider %s: embeddings are not supported for api %q", pc.Name, pc.API))
 }
 
 // NewDecider builds a decider on pc's System One endpoint.
 func (pc ProviderConfig) NewDecider() (agent.Decider, error) {
 	if pc.DecisionsBaseURL == "" {
-		return nil, fmt.Errorf("provider %s serves no decision models (no decisionsBaseUrl)", pc.Name)
+		return nil, badRequest(fmt.Errorf("provider %s serves no decision models (no decisionsBaseUrl)", pc.Name))
 	}
 	key, err := pc.ResolveAPIKey()
 	if err != nil {
@@ -134,14 +134,14 @@ func loadTypedSettings(home string) (*Settings, error) {
 
 func (s *Settings) resolveTyped(ref, want string) (ProviderConfig, string, error) {
 	if ref == "" {
-		return ProviderConfig{}, "", fmt.Errorf("no %s model given", want)
+		return ProviderConfig{}, "", badRequest(fmt.Errorf("no %s model given", want))
 	}
 	pc, model, err := s.ResolveModel(ref)
 	if err != nil {
-		return pc, model, err
+		return pc, model, badRequest(err)
 	}
 	if got := pc.ModelType(model); got != "" && got != want {
-		return pc, model, fmt.Errorf("%s/%s is %s model, but %s model is wanted", pc.Name, model, withArticle(got), withArticle(want))
+		return pc, model, badRequest(fmt.Errorf("%s/%s is %s model, but %s model is wanted", pc.Name, model, withArticle(got), withArticle(want)))
 	}
 	return pc, model, nil
 }

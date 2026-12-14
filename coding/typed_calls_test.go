@@ -3,6 +3,7 @@ package coding
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -38,9 +39,12 @@ func TestParseQuestions(t *testing.T) {
 		`{"q": {"type": "choice", "options": {"a": ""}}}`: "two or more",
 		`{"q": {"type": "score", "levels": ["only"]}}`:    "two or more",
 		`{"q": {"type": "yesNo", "levels": ["a", "b"]}}`:  "not options or levels",
+		`{"q": {"type": "yesNo", "instructions": " "}}`:   "instructions are empty",
 	} {
-		if _, err := ParseQuestions(json.RawMessage(in)); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v, want %q", in, err, want)
+		_, err := ParseQuestions(json.RawMessage(in))
+		var re *RequestError
+		if err == nil || !strings.Contains(err.Error(), want) || !errors.As(err, &re) {
+			t.Errorf("%s: %v, want a RequestError with %q", in, err, want)
 		}
 	}
 }
@@ -81,7 +85,7 @@ func TestSettingsEmbedAndDecide(t *testing.T) {
 		t.Errorf("embedded with a decision model: %v", err)
 	}
 
-	qs, err := ParseQuestions(json.RawMessage(`{"ui":{"type":"yesNo","instructions":"UI?"},"risk":{"type":"score","levels":["low","high"]}}`))
+	qs, err := ParseQuestions(json.RawMessage(`{"ui":{"type":"yesNo","instructions":"UI?"},"risk":{"type":"score","instructions":"Risky?","levels":["low","high"]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,13 @@ func TestEmbedAndDecideRun(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		switch r.URL.Path {
+		case "/models":
+			_, _ = io.WriteString(w, `{"data":[{"id":"vec","type":"embedding"},{"id":"judge","type":"decision"}]}`)
 		case "/embeddings":
+			if embedBody = nil; strings.Contains(string(body), "broken") {
+				http.Error(w, "upstream down", http.StatusBadRequest)
+				return
+			}
 			_ = json.Unmarshal(body, &embedBody)
 			_, _ = io.WriteString(w, `{"model":"vec","data":[{"index":0,"embedding":[1]},{"index":1,"embedding":[2]}],"usage":{}}`)
 		case "/dec/systemone":
@@ -30,7 +36,7 @@ func TestEmbedAndDecideRun(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	settings := &coding.Settings{Providers: map[string]coding.ProviderConfig{"p": {
+	settings := &coding.Settings{DefaultProvider: "p", Providers: map[string]coding.ProviderConfig{"p": {
 		BaseURL: srv.URL, APIKey: "k", EmbeddingModels: []string{"vec"},
 		DecisionModels: []string{"judge"}, DecisionsBaseURL: srv.URL + "/dec",
 	}}}
@@ -71,6 +77,26 @@ func TestEmbedAndDecideRun(t *testing.T) {
 	}
 	if code := decideRun(settings, typedOptions{model: "p/judge", stdout: io.Discard}, []string{"x"}); code != 2 {
 		t.Errorf("no -questions: exit %d", code)
+	}
+
+	// A request wrong in itself exits 2; a call that fails, 1.
+	for name, c := range map[string]struct {
+		o    typedOptions
+		want int
+	}{
+		"a decision model":    {typedOptions{model: "p/judge"}, 2},
+		"negative dimensions": {typedOptions{model: "p/vec", dimensions: -3}, 2},
+		"an unknown provider": {typedOptions{model: "nosuch/thing"}, 2},
+		"a failing endpoint":  {typedOptions{model: "p/vec"}, 1},
+	} {
+		c.o.stdout = io.Discard
+		text := "x"
+		if c.want == 1 {
+			text = "broken"
+		}
+		if code := embedRun(settings, c.o, []string{text}); code != c.want {
+			t.Errorf("%s: exit %d, want %d", name, code, c.want)
+		}
 	}
 }
 

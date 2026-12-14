@@ -363,7 +363,8 @@ Each argument is one text; with none, stdin is one. `-dimensions` shortens
 the vectors, on models that support it.
 
 A decision model answers typed questions about a state with probabilities,
-not prose. Questions are named, and each is a `yesNo` (optionally saying
+not prose. Questions are named; each has `instructions`, saying what is
+asked, and is a `yesNo` (optionally saying
 what `yes` and `no` mean), a `choice` among two or more `options` (each
 named, with what it means), or a `score` on two or more `levels`, lowest
 first:
@@ -394,7 +395,9 @@ none. In RPC, `decide` takes the questions as `questions` and the state as
 `state`.
 
 Both exit 0 with the JSON on stdout, 1 when the call fails (the reason on
-stderr) and 2 for a bad request. They take `-timeout` (default 2 minutes) and
+stderr) and 2 for a bad request: a missing or malformed argument, a model of
+the wrong type, or a provider prefix that names no provider (`nosuch/model`
+is refused unless the default provider lists a model by that name). They take `-timeout` (default 2 minutes) and
 refuse an agent's flags.
 
 ## Editors (ACP)

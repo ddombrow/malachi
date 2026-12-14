@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -87,8 +88,7 @@ func embedRun(settings *coding.Settings, o typedOptions, args []string) int {
 	defer cancel()
 	reply, err := settings.Embed(ctx, o.model, input, o.dimensions)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "malachi:", err)
-		return 1
+		return callFailed(err)
 	}
 	return printJSON(o.stdout, reply)
 }
@@ -130,8 +130,7 @@ func decideRun(settings *coding.Settings, o typedOptions, args []string) int {
 	defer cancel()
 	reply, err := settings.Decide(ctx, o.model, state, questions)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "malachi:", err)
-		return 1
+		return callFailed(err)
 	}
 	return printJSON(o.stdout, reply)
 }
@@ -148,6 +147,17 @@ func stateOf(text string) any {
 		}
 	}
 	return text
+}
+
+// callFailed reports a failed -embed or -decide: exit 2 when the request
+// itself is wrong, 1 when the call failed.
+func callFailed(err error) int {
+	fmt.Fprintln(os.Stderr, "malachi:", err)
+	var re *coding.RequestError
+	if errors.As(err, &re) {
+		return 2
+	}
+	return 1
 }
 
 func printJSON(w io.Writer, v any) int {
