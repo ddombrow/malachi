@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
@@ -70,7 +71,14 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			sv.reply(id, typ, data, err)
 		})
 	case "get_available_models":
-		sv.background(func() { sv.ok(id, typ, map[string]any{"models": availableModels(sv.ctx, s)}) })
+		// A malachi extension: types asks for embedding and decision
+		// models too, each entry then saying its type.
+		types, err := modelTypesOf(cmd)
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			break
+		}
+		sv.background(func() { sv.ok(id, typ, map[string]any{"models": availableModels(sv.ctx, s, types...)}) })
 	case "set_model":
 		sv.setModel(s, id, typ, cmd)
 	case "get_available_thinking_levels":
@@ -480,19 +488,59 @@ func decideOf(ctx context.Context, s *coding.Session, cmd map[string]any) (*codi
 	return s.Settings().Decide(ctx, model, state, questions)
 }
 
-// availableModels lists the current provider's models, then those of every
-// other provider that has a usable key, in name order. Each list is the
-// provider's live one where its endpoint answers in time, else its preset
-// models: OpenRouter has no presets, so it shows up only through its live
-// list. The lists are fetched together, under one timeout.
-func availableModels(ctx context.Context, s *coding.Session) []modelWire {
+// availableModels lists the models of the given types (chat when none is
+// given) that the current provider and every other provider with a usable
+// key serve, as Session.AvailableModels does, under one timeout. Each entry
+// says its type only when types were asked for, so the reply keeps tau's
+// shape otherwise.
+func availableModels(ctx context.Context, s *coding.Session, types ...string) []modelWire {
 	lctx, cancel := context.WithTimeout(ctx, modelListTimeout)
 	defer cancel()
 	out := []modelWire{}
-	for _, m := range s.AvailableModels(lctx) {
-		out = append(out, modelOf(m.Provider, m.ID))
+	for _, m := range s.AvailableModels(lctx, types...) {
+		w := modelOf(m.Provider, m.ID)
+		if len(types) > 0 {
+			w.Type = m.Type
+		}
+		switch m.Type {
+		case "embedding":
+			w.API = "openai-embeddings"
+		case "decision":
+			w.API = "systemone"
+		}
+		if m.Type != "chat" {
+			w.BaseURL = m.BaseURL()
+			w.Reasoning = false
+			w.Input = []string{"text"}
+		}
+		out = append(out, w)
 	}
 	return out
+}
+
+// modelTypesOf reads get_available_models' types: absent, or a non-empty
+// array of chat, embedding and decision.
+func modelTypesOf(cmd map[string]any) ([]string, error) {
+	v, ok := cmd["types"]
+	if !ok || v == nil {
+		return nil, nil
+	}
+	errTypes := errors.New("types must be a non-empty array of model types: chat, embedding, decision")
+	list, ok := v.([]any)
+	if !ok || len(list) == 0 {
+		return nil, errTypes
+	}
+	var types []string
+	for _, t := range list {
+		str, ok := t.(string)
+		if !ok {
+			return nil, errTypes
+		}
+		if !slices.Contains(types, str) {
+			types = append(types, str)
+		}
+	}
+	return types, coding.CheckModelTypes(types)
 }
 
 func requiredString(cmd map[string]any, key string) (string, error) {

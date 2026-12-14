@@ -19,6 +19,7 @@ import (
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/agent/session"
+	"github.com/ddombrow/malachi/ai/openai"
 	"github.com/ddombrow/malachi/sandbox"
 )
 
@@ -1007,6 +1008,11 @@ func (s *Session) Models(ctx context.Context) ([]string, error) {
 // back to its built-in list when the endpoint lists none or fails.
 func chatModels(ctx context.Context, pc ProviderConfig) ([]string, error) {
 	infos, err := pc.FetchModelInfo(ctx)
+	return chatModelsOf(pc, infos, err)
+}
+
+// chatModelsOf is chatModels with pc's model list, or the error fetching it.
+func chatModelsOf(pc ProviderConfig, infos []openai.ModelInfo, err error) ([]string, error) {
 	var ids []string
 	for _, m := range infos {
 		// Embedding and decision models cannot hold a session.

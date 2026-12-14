@@ -6,3 +6,7 @@
 {"__wait": 0.2}
 {"id": "d2", "type": "decide", "model": "p/judge", "state": "s", "questions": {"q": {"type": "yesNo", "options": {"a": "", "b": ""}}}}
 {"__wait": 0.2}
+{"id": "m1", "type": "get_available_models", "types": ["embedding", "decision"]}
+{"__wait": 0.2}
+{"id": "m2", "type": "get_available_models", "types": ["vector"]}
+{"__wait": 0.2}

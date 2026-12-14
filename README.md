@@ -72,6 +72,7 @@ bin/malachi -c                   # continue the latest session in this directory
 bin/malachi --model gemini-4-argon --thinking high
 bin/malachi -p "..." -mode json  # Pi event stream, one JSON object per line
 bin/malachi -list-models         # models the provider serves right now
+bin/malachi -list-models -model-type embedding   # every keyed provider's embedding models (or chat, decision)
 bin/malachi -mode rpc            # headless: JSON commands in, events out (see RPC mode)
 bin/malachi -mode acp            # serve an editor over ACP (see Editors)
 bin/malachi -resume 2026-11      # resume a session by file path or name prefix
@@ -254,7 +255,7 @@ which follows Pi's, so clients written for those should work here.
 | `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `planMode`, `tools` (the tools offered to the model) and `role` (`-role`'s text, or `""`), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
 | `get_answer` | the latest run's [answer](#structured-answers) (`answer`, or `null`) and its `tool` |
-| `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions: the current provider's models, then those of every other provider with a key set, each its live list (its built-in models when the endpoint does not answer) |
+| `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions: the current provider's models, then those of every other provider with a key set, each its live list (its built-in models when the endpoint does not answer). A malachi extension: `types` (`["chat", "embedding", "decision"]`, any of them) lists those types instead, in that order within each provider, and each entry then has a `type`; embedding and decision entries give the endpoint they are called at as `baseUrl` and `openai-embeddings` or `systemone` as `api` |
 | `embed` (`model`, `input`: a text or an array of texts, `dimensions?`) | an [embedding model's](#embeddings-and-decisions) `vectors`, in `input`'s order, with `model` and `usage` |
 | `decide` (`model`, `state`: a text or any JSON value, `questions`) | a [decision model's](#embeddings-and-decisions) `answers`, keyed like the questions, with `model` and `usage` |
 | `get_available_thinking_levels`, `set_thinking_level` (`level`) | `levels` |
@@ -296,7 +297,7 @@ come after later ones (correlate by `id`; this keeps `abort` working during a
 long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
 `mcp_restart`, code mode, plan mode, `set_auto_compact_reserve`, `autoCompactReserve`,
 `autoCompactThreshold`, `tools`, `role`, a prompt's `answer`, `get_answer`, the `answer`
-event, `embed` and `decide` are Malachi extensions, covered by recordings of malachi in
+event, `embed`, `decide` and `get_available_models` `types` are Malachi extensions, covered by recordings of malachi in
 `rpc/testdata/malachi` (`go test ./rpc -run TestGoldenExtensions -update`
 rewrites them). Trust and instruction files
 are withheld until a client decides, as in `-p`. Malformed or oversized
@@ -346,8 +347,10 @@ malachi -p -answer-schema verdict.json "Do the tests cover the parser's error pa
 Embedding and decision models are called on their own, outside any run, from
 RPC (`embed`, `decide`) and the command line (`-embed`, `-decide`), which
 print the same JSON. They take a model as `provider/model`; see
-[Configuration](#configuration) for the providers that serve them. A call
-does not count against a run's limits.
+[Configuration](#configuration) for the providers that serve them, or ask:
+`get_available_models` with `"types": ["embedding", "decision"]`, or
+`malachi -list-models -model-type embedding`, lists those of every provider
+whose key is set. A call does not count against a run's limits.
 
 An embedding model turns texts into vectors:
 

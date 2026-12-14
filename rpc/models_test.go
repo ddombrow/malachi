@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/ddombrow/malachi/ai/fake"
@@ -52,5 +54,44 @@ func TestAvailableModelsListsEveryProvidersLiveModels(t *testing.T) {
 	}
 	if ids, ok := got["zz-nokey"]; ok {
 		t.Errorf("provider without a key listed: %v", ids)
+	}
+}
+
+// get_available_models with types lists embedding and decision models too,
+// each entry saying its type and the endpoint it is called at; without
+// types the entries keep tau's shape.
+func TestAvailableModelsByType(t *testing.T) {
+	s := typedSession(t, nil)
+	c := serve(t, s)
+
+	c.send(`{"id":1,"type":"get_available_models","types":["embedding","decision"]}`)
+	got := map[string]map[string]any{}
+	for _, m := range c.response(1)["data"].(map[string]any)["models"].([]any) {
+		m := m.(map[string]any)
+		if m["provider"] == "p" {
+			got[m["id"].(string)] = m
+		}
+	}
+	if len(got) != 2 || got["vec"]["type"] != "embedding" || got["judge"]["type"] != "decision" {
+		t.Fatalf("typed models: %v", got)
+	}
+	if u, _ := got["judge"]["baseUrl"].(string); !strings.HasSuffix(u, "/dec") {
+		t.Errorf("decision model's baseUrl: %v", u)
+	}
+
+	c.send(`{"id":2,"type":"get_available_models"}`)
+	for _, m := range c.response(2)["data"].(map[string]any)["models"].([]any) {
+		m := m.(map[string]any)
+		if _, ok := m["type"]; ok || m["id"] == "vec" || m["id"] == "judge" {
+			t.Errorf("untyped request: %v", m)
+		}
+	}
+
+	for i, bad := range []string{`["embeddings"]`, `[]`, `["chat",1]`, `"chat"`} {
+		id := 10 + i
+		c.send(`{"id":` + strconv.Itoa(id) + `,"type":"get_available_models","types":` + bad + `}`)
+		if r := c.response(id); r["success"] != false {
+			t.Errorf("types %s accepted: %v", bad, r)
+		}
 	}
 }

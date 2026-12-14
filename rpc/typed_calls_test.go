@@ -31,7 +31,7 @@ func typedSession(t *testing.T, seen func(path, body string)) *coding.Session {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	settings := &coding.Settings{Providers: map[string]coding.ProviderConfig{"p": {
+	settings := &coding.Settings{DefaultProvider: "p", DefaultModel: "chat", Providers: map[string]coding.ProviderConfig{"p": {
 		BaseURL: srv.URL, APIKey: "k", EmbeddingModels: []string{"vec"},
 		DecisionModels: []string{"judge"}, DecisionsBaseURL: srv.URL + "/dec",
 	}}}

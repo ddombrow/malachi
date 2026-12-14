@@ -42,6 +42,9 @@ type modelWire struct {
 	ContextWindow int       `json:"contextWindow"`
 	MaxTokens     int       `json:"maxTokens"`
 	Cost          modelCost `json:"cost"`
+	// Type is chat, embedding or decision: a malachi extension, given when
+	// get_available_models was asked for types.
+	Type string `json:"type,omitempty"`
 }
 
 // defaultMaxTokens is tau's figure for a model that does not state one.

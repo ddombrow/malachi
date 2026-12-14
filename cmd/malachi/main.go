@@ -64,7 +64,8 @@ func run() int {
 		noSession   = flag.Bool("no-session", false, "do not save the session to disk")
 		mode        = flag.String("mode", "text", `"text" or "json" (one Pi-compatible event per line) for -p output, "rpc" to run headless: JSON commands on stdin, responses and events on stdout, or "acp" to serve an editor such as Zed over the Agent Client Protocol`)
 		cwd         = flag.String("cwd", "", "working directory (default: current directory)")
-		listModels  = flag.Bool("list-models", false, "list the models the provider currently serves and exit")
+		listModels  = flag.Bool("list-models", false, "list the models the provider currently serves and exit (with -model-type: every keyed provider's)")
+		modelType   = flag.String("model-type", "", `with -list-models: "chat", "embedding" or "decision": list the models of that type that every provider whose key is set serves, as provider/model`)
 		version     = flag.Bool("version", false, "print the version and exit")
 		trustFlag   = flag.String("trust", "", `project trust for this run: "yes" to load this directory's instruction files, "no" to withhold them`)
 		networkSet  = flag.String("network", "", `"on" or "off": commands' network access in the sandbox for this run (default from settings: off)`)
@@ -149,6 +150,16 @@ func run() int {
 	if len(readable) > 0 || len(envNames) > 0 {
 		fmt.Fprintln(os.Stderr, "malachi: -readable and -env apply with -exec")
 		return 2
+	}
+	if *modelType != "" {
+		if !*listModels {
+			fmt.Fprintln(os.Stderr, "malachi: -model-type applies with -list-models")
+			return 2
+		}
+		if err := coding.CheckModelTypes([]string{*modelType}); err != nil {
+			fmt.Fprintln(os.Stderr, "malachi:", err)
+			return 2
+		}
 	}
 
 	if *mode == "acp" {
@@ -281,6 +292,12 @@ func run() int {
 	if *listModels {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if *modelType != "" {
+			for _, m := range s.AvailableModels(ctx, *modelType) {
+				fmt.Println(m.Ref())
+			}
+			return 0
+		}
 		ids, err := s.Models(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "malachi: live model list unavailable, showing built-in list:", err)
