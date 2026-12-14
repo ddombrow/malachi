@@ -681,7 +681,7 @@ func TestSetCodeMode(t *testing.T) {
 	s := openSession(t, fake.New())
 	c := serve(t, s)
 	c.send(`{"id":1,"type":"get_available_code_modes"}`)
-	if r := c.response(1); fmt.Sprint(r["data"].(map[string]any)["modes"]) != "[off on explore]" {
+	if r := c.response(1); fmt.Sprint(r["data"].(map[string]any)["modes"]) != "[off on explore strict]" {
 		t.Fatalf("get_available_code_modes: %v", r)
 	}
 	c.send(`{"id":2,"type":"set_code_mode","mode":"explore"}`)

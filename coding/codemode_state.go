@@ -16,7 +16,7 @@ import (
 // many tool calls between them.
 type CodeModeState struct {
 	Enabled bool
-	// Mode is CodeModeOff, CodeModeOn or CodeModeExplore.
+	// Mode is CodeModeOff, CodeModeOn, CodeModeExplore or CodeModeStrict.
 	Mode string
 	// Scripts counts scripts run; Failed, those that ended in an error.
 	Scripts, Failed int
@@ -66,9 +66,12 @@ const (
 	CodeModeOn = "on"
 	// CodeModeExplore offers read, grep and glob only through scripts.
 	CodeModeExplore = "explore"
+	// CodeModeStrict offers only the script tool; every other tool is reached
+	// through scripts.
+	CodeModeStrict = "strict"
 )
 
-var codeModes = []string{CodeModeOff, CodeModeOn, CodeModeExplore}
+var codeModes = []string{CodeModeOff, CodeModeOn, CodeModeExplore, CodeModeStrict}
 
 // CodeModes lists the code modes, in the order CycleCodeMode goes through
 // them.
@@ -91,7 +94,7 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 		if s.toolNames == nil || slices.Contains(s.toolNames, "git") {
 			scriptOnly = gitToolFor(s.Cwd(), s.toolOpts)
 		}
-		tools = withScripts(core, scriptOnly, s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode == CodeModeExplore)
+		tools = withScripts(core, scriptOnly, s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode)
 	}
 	// The answer tool is called directly, never from a script: its result
 	// is what ends the run.
@@ -138,7 +141,7 @@ func (s *Session) setCodeModeClaimed(mode string) {
 }
 
 // CycleCodeMode moves to the code mode after the current one, from off to
-// on to explore and back to off. The current mode is read under the setter
+// on to explore to strict and back to off. The current mode is read under the setter
 // claim, so concurrent cycles and setters cannot compute from a stale mode.
 func (s *Session) CycleCodeMode() (string, error) {
 	if err := s.claimChange(); err != nil {

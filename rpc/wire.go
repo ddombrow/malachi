@@ -216,7 +216,7 @@ func mcpOf(st coding.MCPState) mcpWire {
 // script's calls arrive as tool_execution_update details.
 type codeModeWire struct {
 	Enabled    bool   `json:"enabled"`
-	Mode       string `json:"mode"` // off, on or explore
+	Mode       string `json:"mode"` // off, on, explore or strict
 	Scripts    int    `json:"scripts"`
 	Failed     int    `json:"failed"`
 	Calls      int    `json:"calls"`
