@@ -730,7 +730,7 @@ func TestCodeModeIsAConfigOptionAndACommand(t *testing.T) {
 	c := start(t, t.TempDir(), testSettings())
 	c.initialize()
 	id, r := c.newSession(t.TempDir())
-	if o := option(r, "code_mode"); o == nil || o["currentValue"] != "on" || len(o["options"].([]any)) != 3 {
+	if o := option(r, "code_mode"); o == nil || o["currentValue"] != "on" || len(o["options"].([]any)) != 4 {
 		t.Fatalf("no code mode option, on by default: %s", mustJSON(r["configOptions"]))
 	}
 	as, _ := c.sv.session(id)

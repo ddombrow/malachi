@@ -42,6 +42,15 @@ func NewScriptTool(tools []*agent.Tool, opts ToolOptions, diag *Diagnostics, onS
 // may call.
 var exploreTools = map[string]bool{"read": true, "grep": true, "glob": true}
 
+// strictGuidelines replace the script tool's own in strict mode, where
+// scripts are the only way to reach every tool but the answer tool.
+var strictGuidelines = []string{
+	"Tools are called from scripts, not directly. To read, search or edit files, or run commands, write a script; for one file, `return (await tools.read({path: \"go.mod\"})).text` is enough.",
+	"When you need several files or results, do them in one script and return only the parts you need, not whole files or every match.",
+	"A script can branch on what it finds, so a step that depends on a result does not need a turn of its own.",
+	"The answer tool, when you have one, is called directly, never from a script; its call ends the run.",
+}
+
 // exploreGuidelines replace the script tool's own when exploring in scripts.
 var exploreGuidelines = []string{
 	"read, grep and glob can be called only from scripts. To look at a file or search, write a script; for one file, `return (await tools.read({path: \"go.mod\"})).text` is enough.",
@@ -55,18 +64,21 @@ var exploreGuidelines = []string{
 // advice on several files allows for scripts. With explore, read, grep and
 // glob are left out and the model reaches them only through scripts, whose
 // tool describes them in full; view shows it images, which scripts cannot.
-// scriptOnly are reached only through scripts in either case.
-func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagnostics, onScript func(codemode.Details), servers *MCPManager, explore bool) []*agent.Tool {
+// With strict, no tool is offered but the script tool, and every tool is
+// reached only through scripts. scriptOnly are reached only through scripts
+// in every mode.
+func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagnostics, onScript func(codemode.Details), servers *MCPManager, mode string) []*agent.Tool {
+	explore, strict := mode == CodeModeExplore, mode == CodeModeStrict
 	direct := map[string]bool{}
 	var offered, callable []*agent.Tool
 	for _, t := range tools {
 		c := *t
 		c.PromptGuidelines = slices.Clone(t.PromptGuidelines)
-		if explore && exploreTools[t.Name] {
+		if strict || explore && exploreTools[t.Name] {
 			// Parallel reads are advice for direct calls; in a script the
 			// calls run together anyway.
 			c.PromptGuidelines = slices.DeleteFunc(c.PromptGuidelines, func(g string) bool { return g == readSeveral })
-			if t.Name == "read" {
+			if explore && t.Name == "read" {
 				c.Description += " A script sees text only: to look at an image, call view."
 			}
 			callable = append(callable, &c)
@@ -86,6 +98,9 @@ func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagno
 	offered = codemode.Advertise(offered)
 	if explore {
 		script.PromptGuidelines = slices.Clone(exploreGuidelines)
+	}
+	if strict {
+		script.PromptGuidelines = slices.Clone(strictGuidelines)
 	}
 	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == "git" }) {
 		script.PromptGuidelines = append(script.PromptGuidelines, gitGuideline)

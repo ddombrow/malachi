@@ -52,7 +52,7 @@ type Options struct {
 	// Empty uses settings (off by default).
 	Loopback string
 	// CodeMode is the code mode the session opens in: CodeModeOff,
-	// CodeModeOn or CodeModeExplore. Empty uses settings.
+	// CodeModeOn, CodeModeExplore or CodeModeStrict. Empty uses settings.
 	CodeMode string
 	// PlanMode, when set, opens the session in plan mode or out of it; nil
 	// uses Settings.PlanMode. See Session.SetPlanMode.

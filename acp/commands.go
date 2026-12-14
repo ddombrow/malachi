@@ -16,7 +16,7 @@ var commands = []command{
 	{Name: "sandbox", Description: "Show what malachi's sandbox lets commands and file tools touch in this session"},
 	{Name: "allow-read", Description: "Allow reading a directory in your home for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
-	{Name: "codemode", Description: "Show or set the code mode: off, on, or explore (read, grep and glob only through scripts)", Input: &commandInput{Hint: "off, on or explore"}},
+	{Name: "codemode", Description: "Show or set the code mode: off, on, explore (read, grep and glob only through scripts), or strict (only the script tool is offered)", Input: &commandInput{Hint: "off, on, explore or strict"}},
 	{Name: "plan", Description: "Show, or set, plan mode: a read-only workspace, and no write or edit tools", Input: &commandInput{Hint: "on or off"}},
 	{Name: "autocompact", Description: "Show or set, for this session, the room automatic compaction keeps for the reply", Input: &commandInput{Hint: "tokens or default"}},
 }
@@ -82,7 +82,7 @@ func (as *acpSession) command(name, arg string) {
 		msg = fmt.Sprintf("Added writable root %s for this session. Model-run tools can modify or delete its contents.", root)
 	case "codemode":
 		if arg == "" {
-			msg = "Code mode is " + as.s.CodeMode().Mode + ". Set it with /codemode off, /codemode on or /codemode explore, or with the Code mode option."
+			msg = "Code mode is " + as.s.CodeMode().Mode + ". Set it with /codemode off, /codemode on, /codemode explore or /codemode strict, or with the Code mode option."
 			break
 		}
 		if err := as.s.SetCodeMode(strings.ToLower(arg)); err != nil {

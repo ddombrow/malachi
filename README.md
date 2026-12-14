@@ -91,7 +91,7 @@ For a single run, these flags override the settings:
 | `-network` | `on` or `off`: commands' network access | `off` |
 | `-loopback` | `on` or `off`: loopback access for sandboxed commands | `on` on Linux; on macOS only when asked for |
 | `-sandbox` | `on` or `off`: `off` lets commands and file tools reach everything you can | `on` |
-| `-code-mode` | `off`, `on` or `explore` | `on` |
+| `-code-mode` | `off`, `on`, `explore` or `strict` | `on` |
 
 A program that runs malachi as one of several agents can give each its own
 role and tools:
@@ -107,8 +107,9 @@ agent that can look but not change anything or run commands. `-tools` limits
 only the built-in tools: without `-no-mcp`, the tools of the servers in
 `mcp.json` are offered too. RPC's `get_state` reports `role` and `tools`: the
 tools the model is offered, which in code mode means `script` (and `view` in
-`explore` mode) standing for the built-ins it reaches; add `-code-mode off` to
-offer them directly. MCP servers start in the background, so an MCP tool is
+`explore` mode; nothing but `script` in `strict` mode) standing for the
+built-ins it reaches; add `-code-mode off` to offer them directly. MCP servers
+start in the background, so an MCP tool is
 listed once its server is ready (an `mcp_changed` event says so); a prompt
 waits for them, so the first run sees their tools.
 
@@ -211,7 +212,7 @@ to cancel, and use `/help` for the full command list.
 | `/trim [bytes]` | Trim old tool output mechanically before the next request |
 | `/autocompact [tokens\|default]` | Show, or set for this session, the room automatic compaction keeps for the reply |
 | `/ctx` | Context budget: prompt tokens, tool output share, compaction count |
-| `/codemode [mode]` | Pick or set the code mode: `off`, `on`, `explore` (`ctrl+x` cycles) |
+| `/codemode [mode]` | Pick or set the code mode: `off`, `on`, `explore`, `strict` (`ctrl+x` cycles) |
 | `/plan [on\|off]` | Toggle or set [plan mode](#plan-mode): a read-only workspace, no `write` or `edit` (`shift+tab` toggles) |
 | `/trust [yes\|no\|parent]` | Decide whether this directory's `AGENTS.md` is obeyed |
 | `/sandbox` | Show what commands and file tools may touch |
@@ -262,7 +263,7 @@ which follows Pi's, so clients written for those should work here.
 | --- | --- |
 | `prompt` (`message`, `streamingBehavior?`, `answer?`), `steer`, `follow_up` | — |
 | `abort` | — |
-| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on` or `explore`; scripts, calls and failures this session), `planMode`, `tools` (the tools offered to the model) and `role` (`-role`'s text, or `""`), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
+| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on`, `explore` or `strict`; scripts, calls and failures this session), `planMode`, `tools` (the tools offered to the model) and `role` (`-role`'s text, or `""`), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
 | `get_answer` | the latest run's [answer](#structured-answers) (`answer`, or `null`) and its `tool` |
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions: the current provider's models, then those of every other provider with a key set, each its live list (its built-in models when the endpoint does not answer). A malachi extension: `types` (`["chat", "embedding", "decision"]`, any of them) lists those types instead, in that order within each provider, and each entry then has a `type`; embedding and decision entries give the endpoint they are called at as `baseUrl`, `openai-embeddings` or `systemone` as `api`, and 0 as `contextWindow` and `maxTokens` |
@@ -271,7 +272,7 @@ which follows Pi's, so clients written for those should work here.
 | `get_available_thinking_levels`, `set_thinking_level` (`level`) | `levels` |
 | `add_writable_root` (`path`), `add_readable_root` (`path`) | canonical path and updated sandbox state |
 | `set_network` (`enabled`) | updated sandbox state |
-| `get_available_code_modes`, `set_code_mode` (`mode`: `off`/`on`/`explore`) | `modes`; the new `codeMode`, as `get_state` reports it |
+| `get_available_code_modes`, `set_code_mode` (`mode`: `off`/`on`/`explore`/`strict`) | `modes`; the new `codeMode`, as `get_state` reports it |
 | `set_plan_mode` (`enabled`) | the new `planMode` |
 | `mcp_restart` (`name`) | the servers' state, once it has started or failed |
 | `compact` (`customInstructions?`), `set_auto_compaction` (`enabled`) | the summary, `firstKeptEntryId`, token estimates before and after |
@@ -455,7 +456,7 @@ saved and resumed like any other.
 - **Slash commands.** `/sandbox` shows what malachi's sandbox allows in that
   session (the same report as in the TUI). `/allow-read <dir>` and
   `/allow-write <dir>` widen the sandbox for that session, with the same limits as in the TUI (not
-  your whole home, nothing hidden). `/codemode [off|on|explore]` shows or
+  your whole home, nothing hidden). `/codemode [off|on|explore|strict]` shows or
   sets the code mode, which the Code mode option also picks. `/plan [on|off]`
   shows or sets [plan mode](#plan-mode), which the Plan mode option also
   picks. `/autocompact
@@ -715,10 +716,24 @@ instead, and a `view` tool shows it image files, which scripts cannot.
 Everything else, edits and commands included, stays a direct call. It is
 an experiment: compare the tokens a task takes with it on and off.
 
+For the strictest form, set:
+
+```json
+{ "strictCodeMode": true }
+```
+
+Strict mode offers the model only the `script` tool, plus the answer tool
+of a run that has one, which must be called directly since its result ends
+the run, and the tools of any MCP server `mcp.json` marks `"deferred":
+false`. Every other built-in tool, git included, is reached through
+scripts, and the script tool describes each of them in full. Because no
+`view` tool is offered, the model cannot look at image files in this mode.
+`strictCodeMode` wins over `exploreInScripts` when both are set.
+
 The setting decides the mode a session starts in, unless `-code-mode
-off|on|explore` says otherwise. The mode in effect carries over to the next
+off|on|explore|strict` says otherwise. The mode in effect carries over to the next
 session on `/new`, `/resume` or RPC's `switch_session`. To switch while it runs,
-press `ctrl+x` in the TUI (off → on → explore) or use `/codemode`; editors
+press `ctrl+x` in the TUI (off → on → explore → strict) or use `/codemode`; editors
 get a Code mode option, and RPC clients `set_code_mode`.
 
 ### Fetch

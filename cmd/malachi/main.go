@@ -70,7 +70,7 @@ func run() int {
 		trustFlag   = flag.String("trust", "", `project trust for this run: "yes" to load this directory's instruction files, "no" to withhold them`)
 		networkSet  = flag.String("network", "", `"on" or "off": commands' network access in the sandbox for this run (default from settings: off)`)
 		loopbackSet = flag.String("loopback", "", `"on" or "off": loopback access for sandboxed commands with the network off (default from settings: on; on macOS only when asked for, and shared with local services)`)
-		codeModeSet = flag.String("code-mode", "", `"off", "on" or "explore" (read, grep and glob only through scripts): the code mode sessions open in (default from settings: on)`)
+		codeModeSet = flag.String("code-mode", "", `"off", "on", "explore" (read, grep and glob only through scripts) or "strict" (only the script tool is offered; every other tool runs in scripts): the code mode sessions open in (default from settings: on)`)
 		sandboxSet  = flag.String("sandbox", "", `"on" or "off" for this run (default from settings: on). Off lets commands and file tools reach everything you can`)
 		maxTurns    = flag.Int("max-turns", 0, "with -p or -mode rpc: stop each run after this many model turns, the last sent without tools so the model answers (default from settings' limits; 0: none)")
 		maxTools    = flag.Int("max-tool-calls", 0, "with -p or -mode rpc: refuse tool calls past this many in a run, then give the model one turn to answer (default from settings' limits; 0: none)")

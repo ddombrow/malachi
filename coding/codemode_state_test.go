@@ -91,6 +91,7 @@ func TestCodeModeCyclesWhileTheSessionRuns(t *testing.T) {
 	for _, want := range []struct{ mode, tools, advice string }{
 		{CodeModeOn, "read grep glob bash fetch edit write jobs script", "Use script when you would otherwise"},
 		{CodeModeExplore, "bash fetch edit write jobs view script", "Do not read or search files with bash"},
+		{CodeModeStrict, "script", "Tools are called from scripts, not directly"},
 		{CodeModeOff, "read grep glob bash fetch edit write jobs", "call read once per file in the same response"},
 	} {
 		mode, err := s.CycleCodeMode()
@@ -109,7 +110,7 @@ func TestCodeModeCyclesWhileTheSessionRuns(t *testing.T) {
 		}
 	}
 	s.Flush()
-	if strings.Join(events, " ") != "on explore off" {
+	if strings.Join(events, " ") != "on explore strict off" {
 		t.Errorf("events %v", events)
 	}
 	if err := s.SetCodeMode("sideways"); err == nil {

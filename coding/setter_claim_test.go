@@ -298,7 +298,7 @@ func TestConcurrentSettersAndRunsSeeConsistentState(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := range rounds {
-			unexpected("SetCodeMode", s.SetCodeMode(CodeModes()[i%3]))
+			unexpected("SetCodeMode", s.SetCodeMode(CodeModes()[i%len(CodeModes())]))
 			// Fails for want of a key, and changes nothing.
 			_ = s.SetModel("openai/gpt-5.1")
 		}

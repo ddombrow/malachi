@@ -123,8 +123,8 @@ func (m *model) planModeSection() []sideRow {
 	}}
 }
 
-// cycleCodeMode moves to the next code mode, off → on → explore, and says
-// what the model is now offered.
+// cycleCodeMode moves to the next code mode, off → on → explore → strict,
+// and says what the model is now offered.
 func (m *model) cycleCodeMode() tea.Cmd {
 	mode, err := m.s.CycleCodeMode()
 	if err != nil {
@@ -177,6 +177,7 @@ var codeModeMeaning = map[string]string{
 	coding.CodeModeOff:     "no script tool",
 	coding.CodeModeOn:      "the script tool beside the other tools",
 	coding.CodeModeExplore: "read, grep and glob only through scripts",
+	coding.CodeModeStrict:  "only the script tool; every other tool through scripts",
 }
 
 // sidebarSections are the sidebar's sections, top to bottom.

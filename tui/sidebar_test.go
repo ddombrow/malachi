@@ -182,7 +182,7 @@ func TestCodeModeKeyCycles(t *testing.T) {
 	if got := m.s.CodeMode().Mode; got != coding.CodeModeOn {
 		t.Fatalf("starts in %q", got)
 	}
-	for _, want := range []string{coding.CodeModeExplore, coding.CodeModeOff, coding.CodeModeOn} {
+	for _, want := range []string{coding.CodeModeExplore, coding.CodeModeStrict, coding.CodeModeOff, coding.CodeModeOn} {
 		out := shown(m, func() tea.Cmd {
 			m.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
 			return nil

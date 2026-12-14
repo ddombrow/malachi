@@ -102,6 +102,10 @@ type Settings struct {
 	// ExploreInScripts, with code mode on, offers read, grep and glob only
 	// through scripts, so the model explores by writing them.
 	ExploreInScripts bool `json:"exploreInScripts,omitempty"`
+	// StrictCodeMode, with code mode on, offers only the script tool: every
+	// other tool, git included, is reached through scripts. It wins over
+	// ExploreInScripts.
+	StrictCodeMode bool `json:"strictCodeMode,omitempty"`
 	// PlanMode starts sessions in plan mode: the agent may investigate, but
 	// nothing can change the workspace. See Session.SetPlanMode.
 	PlanMode bool `json:"planMode,omitempty"`
@@ -127,10 +131,12 @@ type ACPSettings struct {
 }
 
 // CodeModeSetting is the code mode settings give a new session.
-func (s *Settings) CodeModeSetting() string {
+func (s Settings) CodeModeSetting() string {
 	switch {
 	case !s.CodeModeEnabled():
 		return CodeModeOff
+	case s.StrictCodeMode:
+		return CodeModeStrict
 	case s.ExploreInScripts:
 		return CodeModeExplore
 	}

@@ -303,6 +303,7 @@ var codeModeValues = []configValue{
 	{Value: coding.CodeModeOff, Name: "Code mode off", Description: "No script tool"},
 	{Value: coding.CodeModeOn, Name: "Code mode on", Description: "The script tool beside the other tools"},
 	{Value: coding.CodeModeExplore, Name: "Explore in scripts", Description: "read, grep and glob only through scripts"},
+	{Value: coding.CodeModeStrict, Name: "Strict", Description: "only the script tool is offered; every other tool runs in scripts"},
 }
 
 // planModeValues are plan mode's states as the client offers them.
