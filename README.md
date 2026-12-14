@@ -414,8 +414,10 @@ saved and resumed like any other.
 
 - **What works.** Streamed replies and thinking, a card per tool call (its
   file and output; an edit or a write shows as the editor's own diff, and a
-  command that exits non-zero as failed), Stop, a model and a
-  thinking-level picker, a network on/off picker while the sandbox is on
+  command that exits non-zero as failed), Stop, a model picker (the chat
+  models of every provider whose key is set, each provider's live list once
+  it arrives, as `get_available_models` gives them), a thinking-level picker,
+  a network on/off picker while the sandbox is on
   (like `/sandbox` in the TUI: it changes only that session), the context
   meter, and reopening past threads (`session/list`, `session/load`, which
   replays the conversation).

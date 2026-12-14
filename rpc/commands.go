@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
-	"sync"
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
@@ -489,44 +486,11 @@ func decideOf(ctx context.Context, s *coding.Session, cmd map[string]any) (*codi
 // models: OpenRouter has no presets, so it shows up only through its live
 // list. The lists are fetched together, under one timeout.
 func availableModels(ctx context.Context, s *coding.Session) []modelWire {
-	current := s.Provider()
-	configs := s.Settings().ProviderConfigs()
-	var others []coding.ProviderConfig
-	for _, name := range slices.Sorted(maps.Keys(configs)) {
-		pc := configs[name]
-		if name == current.Name || pc.APIKeyEnv == "" && pc.APIKey == "" {
-			continue // local providers are left out: nothing says they are running
-		}
-		if _, err := pc.ResolveAPIKey(); err != nil {
-			continue
-		}
-		others = append(others, pc)
-	}
-
 	lctx, cancel := context.WithTimeout(ctx, modelListTimeout)
 	defer cancel()
-	lists := make([][]string, len(others))
-	var wg sync.WaitGroup
-	for i, pc := range others {
-		wg.Go(func() {
-			// On failure ProviderModels gives the presets with its error.
-			lists[i], _ = s.ProviderModels(lctx, pc.Name)
-		})
-	}
-	ids, _ := s.Models(lctx)
-	wg.Wait()
-
 	out := []modelWire{}
-	if len(ids) == 0 {
-		ids = []string{s.Model()}
-	}
-	for _, m := range ids {
-		out = append(out, modelOf(current, m))
-	}
-	for i, pc := range others {
-		for _, m := range lists[i] {
-			out = append(out, modelOf(pc, m))
-		}
+	for _, m := range s.AvailableModels(lctx) {
+		out = append(out, modelOf(m.Provider, m.ID))
 	}
 	return out
 }

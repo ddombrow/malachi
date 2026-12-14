@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,8 +37,9 @@ type acpSession struct {
 	// accepted too; whichever then lost the race to start left the other's
 	// turn overwritten, and that prompt was never answered.
 	starting bool
-	// models is the provider's live model list, nil until fetched.
-	models      []string
+	// models is every keyed provider's live model list, as
+	// Session.AvailableModels gives it, nil until fetched.
+	models      []coding.AvailableModel
 	compactions int
 	// warned is set once the session's notices, if any, have been given.
 	warned bool
@@ -333,29 +335,27 @@ func (as *acpSession) configOptions() []configOption {
 		values = append(values, configValue{Value: ref, Name: model, Description: provider})
 	}
 	add(pc.Name, as.s.Model())
-	ids := live
-	if ids == nil {
-		ids = pc.Models
+	for _, m := range live {
+		add(m.Provider.Name, m.ID)
 	}
-	for _, m := range ids {
-		add(pc.Name, m)
-	}
-	names := []string{}
-	configs := as.s.Settings().ProviderConfigs()
-	for name := range configs {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		other := configs[name]
-		if name == pc.Name || other.APIKeyEnv == "" && other.APIKey == "" {
-			continue
+	if live == nil {
+		// Until the live lists arrive, the built-in ones: the current
+		// provider's, then those of the others with a key set.
+		for _, m := range pc.Models {
+			add(pc.Name, m)
 		}
-		if _, err := other.ResolveAPIKey(); err != nil {
-			continue // a provider without a key would only fail
-		}
-		for _, m := range other.Models {
-			add(name, m)
+		configs := as.s.Settings().ProviderConfigs()
+		for _, name := range slices.Sorted(maps.Keys(configs)) {
+			other := configs[name]
+			if name == pc.Name || other.APIKeyEnv == "" && other.APIKey == "" {
+				continue
+			}
+			if _, err := other.ResolveAPIKey(); err != nil {
+				continue // a provider without a key would only fail
+			}
+			for _, m := range other.Models {
+				add(name, m)
+			}
 		}
 	}
 	opts := []configOption{{
@@ -435,16 +435,13 @@ func (as *acpSession) setConfig(id, value string) error {
 	return invalidParams(fmt.Errorf("unknown config option %q", id))
 }
 
-// fetchModels asks the provider for its models in the background, so
-// opening a session never waits on the network, and offers them once they
-// arrive.
+// fetchModels asks every keyed provider for its models in the background,
+// so opening a session never waits on the network, and offers them once
+// they arrive.
 func (as *acpSession) fetchModels() {
 	ctx, cancel := context.WithTimeout(context.Background(), modelListTimeout)
 	defer cancel()
-	ids, err := as.s.Models(ctx)
-	if err != nil || len(ids) == 0 {
-		return
-	}
+	ids := as.s.AvailableModels(ctx)
 	as.mu.Lock()
 	if as.closed {
 		as.mu.Unlock()
