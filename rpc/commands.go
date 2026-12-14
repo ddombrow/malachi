@@ -509,9 +509,12 @@ func availableModels(ctx context.Context, s *coding.Session, types ...string) []
 			w.API = "systemone"
 		}
 		if m.Type != "chat" {
+			// Neither holds a conversation: no context window to fill,
+			// no reply to bound, no thinking.
 			w.BaseURL = m.BaseURL()
 			w.Reasoning = false
 			w.Input = []string{"text"}
+			w.ContextWindow, w.MaxTokens = 0, 0
 		}
 		out = append(out, w)
 	}

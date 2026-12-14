@@ -75,6 +75,9 @@ func TestAvailableModelsByType(t *testing.T) {
 	if len(got) != 2 || got["vec"]["type"] != "embedding" || got["judge"]["type"] != "decision" {
 		t.Fatalf("typed models: %v", got)
 	}
+	if got["vec"]["contextWindow"] != 0.0 || got["vec"]["maxTokens"] != 0.0 {
+		t.Errorf("an embedding model with a context window: %v", got["vec"])
+	}
 	if u, _ := got["judge"]["baseUrl"].(string); !strings.HasSuffix(u, "/dec") {
 		t.Errorf("decision model's baseUrl: %v", u)
 	}
