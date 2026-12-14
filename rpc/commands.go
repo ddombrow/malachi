@@ -461,7 +461,7 @@ func embedOf(ctx context.Context, s *coding.Session, cmd map[string]any) (*codin
 	}
 	ctx, cancel := context.WithTimeout(ctx, typedCallTimeout)
 	defer cancel()
-	return s.Settings().Embed(ctx, model, input, dims)
+	return s.Embed(ctx, model, input, dims)
 }
 
 // decideOf runs a decide command: model, state (a text or any JSON value)
@@ -485,7 +485,7 @@ func decideOf(ctx context.Context, s *coding.Session, cmd map[string]any) (*codi
 	}
 	ctx, cancel := context.WithTimeout(ctx, typedCallTimeout)
 	defer cancel()
-	return s.Settings().Decide(ctx, model, state, questions)
+	return s.Decide(ctx, model, state, questions)
 }
 
 // availableModels lists the models of the given types (chat when none is

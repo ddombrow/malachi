@@ -174,6 +174,13 @@ price list and does not estimate. A cost limit on a provider that reports no
 cost is refused rather than left unenforced, and a reply that used tokens but
 reported no cost is counted separately, not as free.
 
+In RPC mode the cost limit also caps `embed` and `decide`, which run outside
+any run: their costs add up to a running total for the session, separate
+from each run's, and once it reaches the limit further calls are refused
+(the call that crosses it, and any already under way, are the last). While
+a cost limit is set, a model whose provider reports no cost is refused.
+`get_session_stats` gives the total as `typedCost`.
+
 When a limit is reached, `-p` says which on stderr with what was used (turns,
 tool calls, cost and time), and exits with status 3 (with `-answer-schema`,
 0 or 4: see [Structured answers](#structured-answers)). `-mode json` also prints
@@ -267,7 +274,7 @@ which follows Pi's, so clients written for those should work here.
 | `compact` (`customInstructions?`), `set_auto_compaction` (`enabled`) | the summary, `firstKeptEntryId`, token estimates before and after |
 | `set_auto_compact_reserve` (`tokens`, or `restoreDefault: true`) | `autoCompactReserve` and `autoCompactThreshold` in force, for this session |
 | `new_session`, `switch_session` (`sessionPath` or `sessionId`) | `cancelled` |
-| `get_session_stats` | message and token counts, cost, context usage |
+| `get_session_stats` | message and token counts, cost, context usage; `typedCost`, what `embed` and `decide` have cost (a malachi extension, left out while 0) |
 | `set_trust` (`decision`: `trusted`/`untrusted`, `remember?`, `scope?: "parent"`) | the new `projectTrust` |
 
 Ordering: a `prompt`'s response comes before the events of the run it
@@ -350,7 +357,9 @@ print the same JSON. They take a model as `provider/model`; see
 [Configuration](#configuration) for the providers that serve them, or ask:
 `get_available_models` with `"types": ["embedding", "decision"]`, or
 `malachi -list-models -model-type embedding`, lists those of every provider
-whose key is set. A call does not count against a run's limits.
+whose key is set. A call does not count against a run's limits; in RPC
+mode the cost limit caps the session's calls together (see
+[run limits](#run-limits)).
 
 An embedding model turns texts into vectors:
 

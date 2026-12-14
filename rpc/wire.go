@@ -349,11 +349,14 @@ type statsWire struct {
 	Tokens            tokensWire       `json:"tokens"`
 	Cost              float64          `json:"cost"`
 	ContextUsage      contextUsageWire `json:"contextUsage"`
+	// TypedCost is what embed and decide have cost in this session, which
+	// the cost limit also caps: a malachi extension, left out while 0.
+	TypedCost float64 `json:"typedCost,omitempty"`
 }
 
 func statsOf(s *coding.Session) statsWire {
 	msgs := s.Harness.Messages()
-	out := statsWire{SessionID: s.Harness.Config().SessionID, TotalMessages: len(msgs)}
+	out := statsWire{SessionID: s.Harness.Config().SessionID, TotalMessages: len(msgs), TypedCost: s.TypedCost()}
 	if p := s.Path(); p != "" {
 		out.SessionFile = &p
 	}

@@ -210,6 +210,9 @@ type Session struct {
 	runCancel context.CancelFunc
 	runCtx    context.Context // the run in progress, as startRunLocked made it
 	limits    RunLimits
+	// typed is what embed and decide calls have cost, against limits'
+	// MaxCostUSD.
+	typed typedSpend
 	// budget tracks the run in progress against limits; nil when no run is
 	// in progress or no limit is set. Set and cleared under runMu.
 	budget         atomic.Pointer[runBudget]
