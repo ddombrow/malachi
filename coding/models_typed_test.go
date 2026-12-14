@@ -173,7 +173,7 @@ func TestOpenCodeConsolePreset(t *testing.T) {
 			t.Errorf("%s: type %q, want %q", model, got, want)
 		}
 	}
-	if !pc.takesImages("claude-sonnet-5-5") || pc.takesImages("deepseek-v4-pro") {
+	if !pc.TakesImages("claude-sonnet-5-5") || pc.TakesImages("deepseek-v4-pro") {
 		t.Error("vision presets")
 	}
 }

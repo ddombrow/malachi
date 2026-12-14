@@ -61,9 +61,13 @@ type Config struct {
 	ThinkingFormat string // default ThinkingOpenAI
 	MaxTokens      int    // 0 omits the field
 	SupportsImages bool
-	MaxRetries     int           // default 3; negative disables retries
-	MaxRetryDelay  time.Duration // default 30s: the longest backoff; a server's Retry-After may be longer, as long as the waits come to at most MaxRetries × MaxRetryDelay
-	HTTPClient     *http.Client  // default: no overall timeout (streams are long)
+	// TakesImages, when set, is asked at each request in place of
+	// SupportsImages, for an answer that can change: the model list that
+	// says so may arrive after the provider is made.
+	TakesImages   func() bool
+	MaxRetries    int           // default 3; negative disables retries
+	MaxRetryDelay time.Duration // default 30s: the longest backoff; a server's Retry-After may be longer, as long as the waits come to at most MaxRetries × MaxRetryDelay
+	HTTPClient    *http.Client  // default: no overall timeout (streams are long)
 	// ResponsesModels are served over /responses rather than
 	// /chat/completions. A model the gateway refuses on chat for protocol is
 	// also moved there, once, and remembered.
@@ -316,7 +320,7 @@ func (p *Provider) buildPayload(req agent.Request) map[string]any {
 	if req.System != "" {
 		msgs = append(msgs, map[string]any{"role": "system", "content": req.System})
 	}
-	msgs = append(msgs, toChatMessages(req.Messages, p.cfg.SupportsImages)...)
+	msgs = append(msgs, toChatMessages(req.Messages, p.images())...)
 	payload := map[string]any{
 		"model":          req.Model,
 		"stream":         true,
@@ -738,4 +742,13 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// images reports whether the model takes images: TakesImages when set,
+// else SupportsImages.
+func (p *Provider) images() bool {
+	if p.cfg.TakesImages != nil {
+		return p.cfg.TakesImages()
+	}
+	return p.cfg.SupportsImages
 }

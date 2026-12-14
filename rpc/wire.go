@@ -59,7 +59,7 @@ func modelOf(pc coding.ProviderConfig, model string) modelWire {
 		api = "openai-responses"
 	}
 	input := []string{"text"}
-	if slices.Contains(pc.VisionModels, model) {
+	if pc.TakesImages(model) {
 		input = append(input, "image")
 	}
 	maxTokens := defaultMaxTokens

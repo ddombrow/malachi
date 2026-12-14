@@ -42,9 +42,13 @@ type Config struct {
 	UserAgent      string // default "malachi"
 	MaxTokens      int    // maxOutputTokens; 0 omits it
 	SupportsImages bool
-	MaxRetries     int           // default 3; negative disables retries
-	MaxRetryDelay  time.Duration // default 30s
-	HTTPClient     *http.Client  // default: no overall timeout (streams are long)
+	// TakesImages, when set, is asked at each request in place of
+	// SupportsImages, for an answer that can change: the model list that
+	// says so may arrive after the provider is made.
+	TakesImages   func() bool
+	MaxRetries    int           // default 3; negative disables retries
+	MaxRetryDelay time.Duration // default 30s
+	HTTPClient    *http.Client  // default: no overall timeout (streams are long)
 }
 
 // Provider streams Gemini responses.
@@ -99,7 +103,7 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) iter.Seq[agent
 // ---- request ----
 
 func (p *Provider) buildPayload(req agent.Request) map[string]any {
-	payload := map[string]any{"contents": toContents(req.Messages, p.cfg.SupportsImages)}
+	payload := map[string]any{"contents": toContents(req.Messages, p.images())}
 	if req.System != "" {
 		payload["systemInstruction"] = map[string]any{"parts": []any{map[string]any{"text": req.System}}}
 	}
@@ -527,4 +531,13 @@ func clip(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// images reports whether the model takes images: TakesImages when set,
+// else SupportsImages.
+func (p *Provider) images() bool {
+	if p.cfg.TakesImages != nil {
+		return p.cfg.TakesImages()
+	}
+	return p.cfg.SupportsImages
 }

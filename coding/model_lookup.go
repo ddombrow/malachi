@@ -81,7 +81,7 @@ func (pc ProviderConfig) describe(model string, infos []openai.ModelInfo, listEr
 		Model:         model,
 		Type:          pc.ModelType(model),
 		ContextWindow: pc.ContextWindowFor(model),
-		Images:        pc.takesImages(model),
+		Images:        pc.TakesImages(model),
 		ReportsCost:   pc.ReportsCost != nil && *pc.ReportsCost,
 		ListError:     listErr,
 	}

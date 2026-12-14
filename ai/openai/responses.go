@@ -49,7 +49,7 @@ func (p *Provider) buildResponsesPayload(req agent.Request) map[string]any {
 		// kept server-side; store:false also suits zero-retention accounts.
 		"store":        false,
 		"instructions": req.System,
-		"input":        toResponsesInput(req.Messages, p.cfg.SupportsImages),
+		"input":        toResponsesInput(req.Messages, p.images()),
 	}
 	if limit := agent.OutputLimit(req.MaxTokens, p.cfg.MaxTokens); limit > 0 {
 		payload["max_output_tokens"] = limit

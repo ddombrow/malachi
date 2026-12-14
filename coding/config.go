@@ -669,7 +669,7 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 			WireAPI:         pc.WireAPI,
 			ThinkingFormat:  pc.ThinkingFormat,
 			MaxTokens:       pc.MaxTokens,
-			SupportsImages:  pc.takesImages(model),
+			TakesImages:     func() bool { return pc.TakesImages(model) },
 		}), nil
 	}
 	return nil, fmt.Errorf("provider %s: unsupported api %q", pc.Name, pc.API)
@@ -695,14 +695,14 @@ func (pc ProviderConfig) BedrockBaseURL() string {
 
 func (pc ProviderConfig) googleProvider(baseURL, key, model string) agent.Provider {
 	return google.New(google.Config{
-		Name:           pc.Name,
-		BaseURL:        baseURL,
-		APIKey:         key,
-		Headers:        pc.Headers,
-		SessionHeader:  pc.SessionHeader,
-		UserAgent:      UserAgent,
-		MaxTokens:      pc.MaxTokens,
-		SupportsImages: pc.takesImages(model),
+		Name:          pc.Name,
+		BaseURL:       baseURL,
+		APIKey:        key,
+		Headers:       pc.Headers,
+		SessionHeader: pc.SessionHeader,
+		UserAgent:     UserAgent,
+		MaxTokens:     pc.MaxTokens,
+		TakesImages:   func() bool { return pc.TakesImages(model) },
 	})
 }
 

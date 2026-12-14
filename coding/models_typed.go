@@ -146,9 +146,9 @@ func (s *Settings) resolveTyped(ref, want string) (ProviderConfig, string, error
 	return pc, model, nil
 }
 
-// takesImages reports whether model accepts images: the provider's
+// TakesImages reports whether model accepts images: the provider's
 // visionModels lists it, or the endpoint's model list (once fetched) says so.
-func (pc ProviderConfig) takesImages(model string) bool {
+func (pc ProviderConfig) TakesImages(model string) bool {
 	if slices.Contains(pc.VisionModels, model) {
 		return true
 	}
