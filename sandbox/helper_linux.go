@@ -158,11 +158,16 @@ func restrictFS(p Policy, own, ptys bool) error {
 	}
 	if own {
 		// Not best effort: the socket filter is about to allow Unix
-		// sockets on the strength of these two.
-		if err := landlock.V9.RestrictPaths(rules...); err != nil {
-			return err
-		}
-		return landlock.MustConfig(landlock.ScopedSet(ll.ScopeAbstractUnixSocket)).RestrictScoped()
+		// sockets on the strength of these two restrictions.
+		//
+		// They go in one ruleset, not one each. Landlock refuses moves and
+		// links between directories under any ruleset that does not grant
+		// them, even one that handles no file rights at all, so a second
+		// ruleset for the scope would undo WithRefer above.
+		return landlock.MustConfig(
+			landlock.V9.HandledAccessFS,
+			landlock.ScopedSet(ll.ScopeAbstractUnixSocket),
+		).Restrict(rules...)
 	}
 	// Best effort over the ABIs this kernel lacks, never over Landlock
 	// itself: runHelper has already required ABI 1 or later.
