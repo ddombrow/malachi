@@ -91,18 +91,32 @@ func (b *Builder) Text(delta string) {
 	b.emit(&agent.TextDelta{ContentIndex: b.active, Delta: delta, Partial: b.msg.Clone()})
 }
 
-// Thinking appends reasoning text, opening a new thinking block if needed.
-func (b *Builder) Thinking(delta string) {
-	if delta == "" || b.Stopped() {
+// OpenThinking opens a thinking block without any text, for a provider whose
+// signature can arrive before, or without, reasoning text.
+func (b *Builder) OpenThinking() {
+	if b.Stopped() {
 		return
 	}
 	b.Start()
+	b.openThinking()
+}
+
+func (b *Builder) openThinking() {
 	if b.active < 0 || !isThinking(b.msg.Content[b.active]) {
 		b.endActive()
 		b.msg.Content = append(b.msg.Content, &agent.ThinkingContent{})
 		b.active = len(b.msg.Content) - 1
 		b.emit(&agent.ThinkingStart{ContentIndex: b.active, Partial: b.msg.Clone()})
 	}
+}
+
+// Thinking appends reasoning text, opening a new thinking block if needed.
+func (b *Builder) Thinking(delta string) {
+	if delta == "" || b.Stopped() {
+		return
+	}
+	b.Start()
+	b.openThinking()
 	blk := b.msg.Content[b.active].(*agent.ThinkingContent)
 	blk.Thinking += delta
 	b.emit(&agent.ThinkingDelta{ContentIndex: b.active, Delta: delta, Partial: b.msg.Clone()})
