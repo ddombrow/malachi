@@ -196,6 +196,7 @@ func BuiltinProviders() map[string]ProviderConfig {
 			ResponsesModels: []string{
 				"gpt-6-luna", "gpt-5.6-luna", "grok-4.7", "grok-4.6",
 				"muse-spark-1.3-contributor", "muse-spark-1.2-contributor",
+				"muse-ember-1.1", "subq-savant-1.4-free",
 			},
 			Models: []string{
 				"deepseek-v4-flash", "deepseek-v4-pro", "glm-5.1", "glm-5.2", "kimi-k2.6", "kimi-k2.7-code",
@@ -215,7 +216,7 @@ func BuiltinProviders() map[string]ProviderConfig {
 			// inference/go rather than zen/go.
 			EmbeddingModels:   []string{"gemini-embedding-2", "qwen3-embedding-8b", "text-embedding-3-small"},
 			EmbeddingsBaseURL: "https://opencode.ai/inference/go/openai/v1",
-			DecisionModels:    []string{"gemini-decision-1", "gpt-6-luna-decision", "jev-1.14"},
+			DecisionModels:    []string{"gemini-decision-1", "gemini-decision-2", "gpt-6-luna-decision", "jev-1.14"},
 			DecisionsBaseURL:  "https://opencode.ai/inference/go/systemone/v1",
 			VisionModels: []string{"kimi-k2.6", "kimi-k2.7-code", "mimo-v2.5", "minimax-m3", "qwen3.6-plus", "qwen3.7-plus",
 				"grok-4.7", "gpt-6-luna", "gemini-4-argon", "claude-haiku-5-5"},
@@ -261,7 +262,7 @@ func BuiltinProviders() map[string]ProviderConfig {
 			AnthropicBaseURL: "https://opencode.ai/inference/anthropic/v1",
 			EmbeddingModels: []string{"text-embedding-3-small", "text-embedding-3-large", "gemini-embedding-2",
 				"qwen3-embedding-8b", "voyage-4", "voyage-code-4"},
-			DecisionModels:   []string{"jev-1.14", "gemini-decision-1", "gpt-6-luna-decision"},
+			DecisionModels:   []string{"jev-1.14", "gemini-decision-1", "gemini-decision-2", "gpt-6-luna-decision"},
 			DecisionsBaseURL: "https://opencode.ai/inference/systemone/v1",
 			// Every preset but deepseek-v4-pro and glm-5.3; a model the
 			// endpoint's list says takes images is taken to as well.
