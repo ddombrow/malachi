@@ -26,6 +26,11 @@ type ModelInfo struct {
 	// Type is what the model is for, when the endpoint says: OpenCode
 	// lists "chat", "embedding" and "decision".
 	Type string
+	// RecommendedAPI is the wire protocol the endpoint recommends for the
+	// model, when it says: OpenCode gives "chat-completions", "responses",
+	// "messages", "generate-content", "interactions", "embeddings" or
+	// "systemone".
+	RecommendedAPI string
 }
 
 // Model types an endpoint's list may give.
@@ -99,9 +104,10 @@ func (p *Provider) ListModelInfo(ctx context.Context) ([]ModelInfo, error) {
 	}
 	var parsed struct {
 		Data []struct {
-			ID    string `json:"id"`
-			Type  string `json:"type"`
-			Limit struct {
+			ID             string `json:"id"`
+			Type           string `json:"type"`
+			RecommendedAPI string `json:"recommended_api"`
+			Limit          struct {
 				Context int `json:"context"`
 			} `json:"limit"`
 			ContextLength int `json:"context_length"`
@@ -121,7 +127,7 @@ func (p *Provider) ListModelInfo(ctx context.Context) ([]ModelInfo, error) {
 		if m.ID == "" {
 			continue
 		}
-		info := ModelInfo{ID: m.ID, ContextWindow: m.Limit.Context, Input: m.Modalities.Input, Type: m.Type}
+		info := ModelInfo{ID: m.ID, ContextWindow: m.Limit.Context, Input: m.Modalities.Input, Type: m.Type, RecommendedAPI: m.RecommendedAPI}
 		if info.ContextWindow <= 0 {
 			info.ContextWindow = max(m.ContextLength, 0)
 		}

@@ -37,6 +37,9 @@ func (p *Provider) usesResponses(model string) bool {
 			return true
 		}
 	}
+	if p.cfg.UsesResponses != nil && p.cfg.UsesResponses(model) {
+		return true
+	}
 	_, learned := p.learned.Load(model)
 	return learned
 }

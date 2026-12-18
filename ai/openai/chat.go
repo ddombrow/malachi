@@ -72,6 +72,10 @@ type Config struct {
 	// /chat/completions. A model the gateway refuses on chat for protocol is
 	// also moved there, once, and remembered.
 	ResponsesModels []string
+	// UsesResponses, when set, is asked at each request whether model uses
+	// /responses, for an answer that can change once the endpoint's model
+	// list arrives.
+	UsesResponses func(model string) bool
 }
 
 // Provider streams chat completions, or Responses for the models that need

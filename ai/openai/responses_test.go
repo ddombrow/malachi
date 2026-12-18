@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -281,5 +282,44 @@ func TestIncompleteResponseStopsForLength(t *testing.T) {
 	m := final(t, collect(New(Config{BaseURL: srv.URL + "/v1", ResponsesModels: []string{"m"}}), agent.Request{Model: "m"}))
 	if m.StopReason != agent.StopLength || m.Text() != "cut" {
 		t.Fatalf("stop=%s text=%q", m.StopReason, m.Text())
+	}
+}
+
+func TestListModelInfoReadsRecommendedAPI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"object":"list","data":[
+			{"id":"claude-haiku-5-5","type":"chat","recommended_api":"messages"},
+			{"id":"muse-ember-1.1","type":"chat","recommended_api":"responses"},
+			{"id":"plain"}
+		]}`)
+	}))
+	defer srv.Close()
+	infos, err := New(Config{BaseURL: srv.URL}).ListModelInfo(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, m := range infos {
+		got[m.ID] = m.RecommendedAPI
+	}
+	if got["claude-haiku-5-5"] != "messages" || got["muse-ember-1.1"] != "responses" || got["plain"] != "" {
+		t.Errorf("recommended_api = %v", got)
+	}
+}
+
+func TestUsesResponsesCallback(t *testing.T) {
+	g := &gateway{responses: responsesSSE(
+		map[string]any{"type": "response.output_text.delta", "delta": "ok"},
+		map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed"}},
+	)}
+	srv := g.serve(t)
+	useResp := false
+	p := New(Config{BaseURL: srv.URL + "/v1", UsesResponses: func(m string) bool { return useResp && m == "muse" }})
+	useResp = true
+	if m := final(t, collect(p, agent.Request{Model: "muse"})); m.Text() != "ok" {
+		t.Fatalf("response: %+v", m)
+	}
+	if got := strings.Join(g.paths, " "); got != "/v1/responses" {
+		t.Fatalf("paths = %q, want /v1/responses", got)
 	}
 }
