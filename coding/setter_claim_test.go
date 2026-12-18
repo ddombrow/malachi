@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -339,10 +340,16 @@ func TestConcurrentSettersAndRunsSeeConsistentState(t *testing.T) {
 		runs++
 		names := planNames(req)
 		// Plan mode takes write and edit out of the tools and says so in the
-		// prompt; the two must agree.
+		// prompt; the two must agree. Strict code mode offers no tool but
+		// script directly, so there write and edit must be absent whatever
+		// plan mode is.
 		plan := planNotice(req.System)
 		hasWriteEdit := slices.Contains(names, "write") || slices.Contains(names, "edit")
-		if plan == hasWriteEdit {
+		if strings.Contains(req.System, strictGuidelines[0]) {
+			if hasWriteEdit {
+				t.Errorf("request %d: strict code mode offers write/edit directly: %v", i, names)
+			}
+		} else if plan == hasWriteEdit {
 			t.Errorf("request %d: plan notice %v but write/edit offered %v", i, plan, hasWriteEdit)
 		}
 		// Code mode decides the script tool and the direct read tools:
