@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai/anthropic"
 	"github.com/ddombrow/malachi/ai/bedrock"
 	"github.com/ddombrow/malachi/ai/google"
 	"github.com/ddombrow/malachi/ai/openai"
@@ -26,7 +27,7 @@ import (
 type ProviderConfig struct {
 	Name        string `json:"-"`
 	DisplayName string `json:"displayName,omitempty"`
-	API         string `json:"api,omitempty"`     // "openai-completions" (default), "google-generative-ai" or "bedrock-converse-stream"
+	API         string `json:"api,omitempty"`     // "openai-completions" (default), "anthropic-messages", "google-generative-ai" or "bedrock-converse-stream"
 	WireAPI     string `json:"wireApi,omitempty"` // "responses" or "chat-completions"; empty selects automatically
 	BaseURL     string `json:"baseUrl,omitempty"`
 	// Region is the AWS region of a Bedrock provider whose baseUrl is unset;
@@ -47,15 +48,19 @@ type ProviderConfig struct {
 	ResponsesModels []string `json:"responsesModels,omitempty"`
 	// GoogleModels are served over Google's Gemini API at GoogleBaseURL,
 	// rather than over the provider's own API at BaseURL.
-	GoogleModels    []string `json:"googleModels,omitempty"`
-	GoogleBaseURL   string   `json:"googleBaseUrl,omitempty"`
-	Models          []string `json:"models,omitempty"`
-	DefaultModel    string   `json:"defaultModel,omitempty"`
-	VisionModels    []string `json:"visionModels,omitempty"`
-	ThinkingFormat  string   `json:"thinkingFormat,omitempty"`
-	ThinkingLevels  []string `json:"thinkingLevels,omitempty"`
-	DefaultThinking string   `json:"defaultThinking,omitempty"`
-	MaxTokens       int      `json:"maxTokens,omitempty"`
+	GoogleModels  []string `json:"googleModels,omitempty"`
+	GoogleBaseURL string   `json:"googleBaseUrl,omitempty"`
+	// AnthropicModels are served over Anthropic's Messages API at
+	// AnthropicBaseURL, rather than over the provider's own API at BaseURL.
+	AnthropicModels  []string `json:"anthropicModels,omitempty"`
+	AnthropicBaseURL string   `json:"anthropicBaseUrl,omitempty"`
+	Models           []string `json:"models,omitempty"`
+	DefaultModel     string   `json:"defaultModel,omitempty"`
+	VisionModels     []string `json:"visionModels,omitempty"`
+	ThinkingFormat   string   `json:"thinkingFormat,omitempty"`
+	ThinkingLevels   []string `json:"thinkingLevels,omitempty"`
+	DefaultThinking  string   `json:"defaultThinking,omitempty"`
+	MaxTokens        int      `json:"maxTokens,omitempty"`
 	// ContextWindow is the model's context window in tokens. It is the
 	// denominator for the context gauge and the derived tool-output ceiling,
 	// so /ctx shows the resulting budget: a wrong value here shows up as a
@@ -195,15 +200,17 @@ func BuiltinProviders() map[string]ProviderConfig {
 			Models: []string{
 				"deepseek-v4-flash", "deepseek-v4-pro", "glm-5.1", "glm-5.2", "kimi-k2.6", "kimi-k2.7-code",
 				"mimo-v2.5", "mimo-v2.5-pro", "minimax-m2.7", "minimax-m3", "qwen3.6-plus", "qwen3.7-max", "qwen3.7-plus",
-				// Native to Google's and Anthropic's APIs. Argon goes over
-				// Google's (GoogleModels); the gateway takes haiku on
-				// /chat/completions.
+				// Native to Google's and Anthropic's APIs (GoogleModels,
+				// AnthropicModels).
 				"gemini-4-argon", "claude-haiku-5-5",
 			},
 			DefaultModel: "grok-4.7",
-			// OpenCode serves Gemini natively over Google's API too.
-			GoogleModels:  []string{"gemini-4-argon"},
-			GoogleBaseURL: "https://opencode.ai/inference/go/google/v1beta",
+			// OpenCode serves Gemini natively over Google's API and Claude,
+			// Qwen and MiniMax models over Anthropic's Messages API.
+			GoogleModels:     []string{"gemini-4-argon"},
+			GoogleBaseURL:    "https://opencode.ai/inference/go/google/v1beta",
+			AnthropicModels:  []string{"claude-haiku-5-5", "minimax-m3", "qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus"},
+			AnthropicBaseURL: "https://opencode.ai/inference/go/anthropic/v1",
 			// Per https://opencode.ai/docs/go/, which serves these from
 			// inference/go rather than zen/go.
 			EmbeddingModels:   []string{"gemini-embedding-2", "qwen3-embedding-8b", "text-embedding-3-small"},
@@ -244,6 +251,14 @@ func BuiltinProviders() map[string]ProviderConfig {
 			DefaultModel:  "claude-sonnet-5-5",
 			GoogleModels:  []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"},
 			GoogleBaseURL: "https://opencode.ai/inference/google/v1beta",
+			AnthropicModels: []string{
+				"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5",
+				"claude-sonnet-5", "claude-opus-5", "claude-fable-5-1", "claude-fable-5",
+				"claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6",
+				"claude-opus-4-5", "claude-haiku-4-5",
+				"qwen3.8-flash", "qwen3.6-plus", "qwen3.5-plus",
+			},
+			AnthropicBaseURL: "https://opencode.ai/inference/anthropic/v1",
 			EmbeddingModels: []string{"text-embedding-3-small", "text-embedding-3-large", "gemini-embedding-2",
 				"qwen3-embedding-8b", "voyage-4", "voyage-code-4"},
 			DecisionModels:   []string{"jev-1.14", "gemini-decision-1", "gpt-6-luna-decision"},
@@ -517,6 +532,10 @@ func mergeProvider(dst *ProviderConfig, o ProviderConfig) {
 	if o.GoogleModels != nil {
 		dst.GoogleModels = o.GoogleModels
 	}
+	set(&dst.AnthropicBaseURL, o.AnthropicBaseURL)
+	if o.AnthropicModels != nil {
+		dst.AnthropicModels = o.AnthropicModels
+	}
 	set(&dst.EmbeddingsBaseURL, o.EmbeddingsBaseURL)
 	set(&dst.DecisionsBaseURL, o.DecisionsBaseURL)
 	if o.EmbeddingModels != nil {
@@ -645,7 +664,29 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 		}
 		return pc.googleProvider(pc.GoogleBaseURL, key, model), nil
 	}
+	if slices.Contains(pc.AnthropicModels, model) {
+		if pc.AnthropicBaseURL == "" {
+			return nil, fmt.Errorf("provider %s lists %s in anthropicModels but sets no anthropicBaseUrl", pc.Name, model)
+		}
+		return pc.anthropicProvider(pc.AnthropicBaseURL, key, model), nil
+	}
+	if pc.WireAPI == "" {
+		switch pc.recommendedAPI(model) {
+		case "generate-content", "interactions":
+			// The list also offers generate-content at the same base URL
+			// for Gemini, the protocol the Google client speaks.
+			if pc.GoogleBaseURL != "" {
+				return pc.googleProvider(pc.GoogleBaseURL, key, model), nil
+			}
+		case "messages":
+			if pc.AnthropicBaseURL != "" {
+				return pc.anthropicProvider(pc.AnthropicBaseURL, key, model), nil
+			}
+		}
+	}
 	switch pc.API {
+	case anthropic.API:
+		return pc.anthropicProvider(pc.BaseURL, key, model), nil
 	case google.API:
 		return pc.googleProvider(pc.BaseURL, key, model), nil
 	case bedrock.API:
@@ -671,6 +712,7 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 			Headers:         pc.Headers,
 			SessionHeader:   pc.SessionHeader,
 			ResponsesModels: pc.ResponsesModels,
+			UsesResponses:   pc.usesResponses,
 			UserAgent:       UserAgent,
 			WireAPI:         pc.WireAPI,
 			ThinkingFormat:  pc.ThinkingFormat,
@@ -710,6 +752,49 @@ func (pc ProviderConfig) googleProvider(baseURL, key, model string) agent.Provid
 		MaxTokens:     pc.MaxTokens,
 		TakesImages:   func() bool { return pc.TakesImages(model) },
 	})
+}
+
+func (pc ProviderConfig) anthropicProvider(baseURL, key, model string) agent.Provider {
+	return anthropic.New(anthropic.Config{
+		Name:          pc.Name,
+		BaseURL:       baseURL,
+		APIKey:        key,
+		Headers:       pc.Headers,
+		SessionHeader: pc.SessionHeader,
+		UserAgent:     UserAgent,
+		MaxTokens:     pc.MaxTokens,
+		TakesImages:   func() bool { return pc.TakesImages(model) },
+	})
+}
+
+// ModelAPI reports the wire API name pc uses for chat model, taking per-model
+// lists, wireApi and the endpoint's recommended_api into account.
+func (pc ProviderConfig) ModelAPI(model string) string {
+	switch {
+	case slices.Contains(pc.GoogleModels, model):
+		return google.API
+	case slices.Contains(pc.AnthropicModels, model):
+		return anthropic.API
+	}
+	if pc.WireAPI == "" {
+		switch pc.recommendedAPI(model) {
+		case "generate-content", "interactions":
+			if pc.GoogleBaseURL != "" {
+				return google.API
+			}
+		case "messages":
+			if pc.AnthropicBaseURL != "" {
+				return anthropic.API
+			}
+		}
+	}
+	if pc.API != "" && pc.API != openai.API {
+		return pc.API
+	}
+	if pc.WireAPI == openai.WireAPIResponses || (pc.WireAPI == "" && (slices.Contains(pc.ResponsesModels, model) || pc.usesResponses(model))) {
+		return openai.ResponsesAPI
+	}
+	return openai.API
 }
 
 // ValidThinking normalizes a requested level against what the provider

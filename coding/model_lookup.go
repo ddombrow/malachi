@@ -56,7 +56,7 @@ func LookupModel(ctx context.Context, settings *Settings, ref string) (ModelDeta
 func (pc ProviderConfig) ListModels(ctx context.Context) ([]ModelDetails, error) {
 	infos, listErr := pc.FetchModelInfo(ctx)
 	var ids []string
-	for _, l := range [][]string{pc.Models, pc.ResponsesModels, pc.GoogleModels, pc.EmbeddingModels, pc.DecisionModels} {
+	for _, l := range [][]string{pc.Models, pc.ResponsesModels, pc.GoogleModels, pc.AnthropicModels, pc.EmbeddingModels, pc.DecisionModels} {
 		for _, id := range l {
 			if !slices.Contains(ids, id) {
 				ids = append(ids, id)
@@ -85,7 +85,7 @@ func (pc ProviderConfig) describe(model string, infos []openai.ModelInfo, listEr
 		ReportsCost:   pc.ReportsCost != nil && *pc.ReportsCost,
 		ListError:     listErr,
 	}
-	for _, l := range [][]string{pc.Models, pc.ResponsesModels, pc.GoogleModels, pc.EmbeddingModels, pc.DecisionModels} {
+	for _, l := range [][]string{pc.Models, pc.ResponsesModels, pc.GoogleModels, pc.AnthropicModels, pc.EmbeddingModels, pc.DecisionModels} {
 		d.Listed = d.Listed || slices.Contains(l, model)
 	}
 	if i := slices.IndexFunc(infos, func(m openai.ModelInfo) bool { return m.ID == model }); i >= 0 {

@@ -3,7 +3,6 @@ package rpc
 import (
 	"encoding/json"
 	"math"
-	"slices"
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/coding"
@@ -51,13 +50,7 @@ type modelWire struct {
 const defaultMaxTokens = 16_384
 
 func modelOf(pc coding.ProviderConfig, model string) modelWire {
-	api := pc.API
-	if api == "" {
-		api = "openai-completions"
-	}
-	if slices.Contains(pc.ResponsesModels, model) {
-		api = "openai-responses"
-	}
+	api := pc.ModelAPI(model)
 	input := []string{"text"}
 	if pc.TakesImages(model) {
 		input = append(input, "image")

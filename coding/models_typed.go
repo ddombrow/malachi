@@ -20,7 +20,7 @@ func (pc ProviderConfig) ModelType(model string) string {
 		return openai.ModelEmbedding
 	case slices.Contains(pc.DecisionModels, model):
 		return openai.ModelDecision
-	case slices.Contains(pc.Models, model), slices.Contains(pc.ResponsesModels, model), slices.Contains(pc.GoogleModels, model):
+	case slices.Contains(pc.Models, model), slices.Contains(pc.ResponsesModels, model), slices.Contains(pc.GoogleModels, model), slices.Contains(pc.AnthropicModels, model):
 		return openai.ModelChat
 	}
 	if infos, ok := cachedModelInfo(pc); ok {
@@ -168,6 +168,23 @@ func (pc ProviderConfig) TakesImages(model string) bool {
 		}
 	}
 	return false
+}
+
+// recommendedAPI is the wire protocol the endpoint's model list recommends
+// for model, or "" when the list has not arrived or did not say.
+func (pc ProviderConfig) recommendedAPI(model string) string {
+	if infos, ok := cachedModelInfo(pc); ok {
+		if i := slices.IndexFunc(infos, func(m openai.ModelInfo) bool { return m.ID == model }); i >= 0 {
+			return infos[i].RecommendedAPI
+		}
+	}
+	return ""
+}
+
+// usesResponses reports whether the endpoint's model list recommends
+// /responses for model.
+func (pc ProviderConfig) usesResponses(model string) bool {
+	return pc.recommendedAPI(model) == openai.WireAPIResponses
 }
 
 // withArticle is a model type with "a" or "an" before it.

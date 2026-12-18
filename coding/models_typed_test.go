@@ -148,15 +148,20 @@ func TestOpenCodeGoTypedModels(t *testing.T) {
 }
 
 // OpenCode Console's preset serves GPT over /responses, Gemini over Google's
-// API and the rest over chat, on the same key as Go, and knows its typed
-// models.
+// API, Claude over Anthropic's API and the rest over chat, on the same key as
+// Go, and knows its typed models.
 func TestOpenCodeConsolePreset(t *testing.T) {
 	pc := (&Settings{}).ProviderConfigs()["opencode"]
 	if pc.APIKeyEnv != "OPENCODE_API_KEY" || !strings.HasPrefix(pc.BaseURL, "https://opencode.ai/inference/") || pc.ReportsCost == nil || !*pc.ReportsCost {
 		t.Fatalf("preset: %+v", pc)
 	}
 	pc.APIKey = "k"
-	for model, want := range map[string]string{"gemini-4-neon": "*google.Provider", "claude-sonnet-5-5": "*openai.Provider", "gpt-6.1-sol": "*openai.Provider"} {
+	for model, want := range map[string]string{
+		"gemini-4-neon":     "*google.Provider",
+		"claude-sonnet-5-5": "*anthropic.Provider",
+		"gpt-6.1-sol":       "*openai.Provider",
+		"deepseek-v4-pro":   "*openai.Provider",
+	} {
 		p, err := pc.NewProvider(model)
 		if err != nil {
 			t.Fatal(err)
@@ -232,8 +237,10 @@ func TestLiveOpenCodeGo(t *testing.T) {
 	}
 	t.Logf("decision: %s, %+v, %d tokens, $%g", dr.Model, dr.Answers, dr.Usage.TotalTokens, dr.Usage.Cost.Total)
 
-	// Chat over Google's Gemini API: a tool call, then its answer.
+	// Chat over Google's Gemini API and Anthropic's Messages API: a tool
+	// call, then its answer.
 	liveToolTurn(t, home, "opencode-go/gemini-4-argon", "low")
+	liveToolTurn(t, home, "opencode-go/claude-haiku-5-5", "low")
 }
 
 // liveToolTurn has the model call a tool, then answer from its result.
@@ -318,6 +325,105 @@ func TestGoogleModelsRouting(t *testing.T) {
 	broken.GoogleBaseURL = ""
 	if _, err := broken.NewProvider("gemini-4-argon"); err == nil {
 		t.Error("googleModels without googleBaseUrl was accepted")
+	}
+}
+
+// A model in anthropicModels is served by the Anthropic Messages client at
+// anthropicBaseUrl; a provider whose api is Anthropic's serves every model
+// that way.
+func TestAnthropicModelsRouting(t *testing.T) {
+	pc := (&Settings{}).ProviderConfigs()["opencode-go"]
+	pc.APIKey = "k"
+	for model, want := range map[string]string{
+		"claude-haiku-5-5": "*anthropic.Provider",
+		"qwen4-max":        "*anthropic.Provider",
+		"minimax-m3":       "*anthropic.Provider",
+		"grok-4.7":         "*openai.Provider",
+	} {
+		p, err := pc.NewProvider(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%T", p); got != want {
+			t.Errorf("%s: %s, want %s", model, got, want)
+		}
+	}
+	if pc.ModelType("claude-haiku-5-5") != "chat" {
+		t.Error("claude-haiku-5-5 is not typed chat")
+	}
+
+	a := (&Settings{Providers: map[string]ProviderConfig{"a": {API: "anthropic-messages", BaseURL: "https://example.invalid/v1"}}}).ProviderConfigs()["a"]
+	if p, err := a.NewProvider("claude-x"); err != nil || fmt.Sprintf("%T", p) != "*anthropic.Provider" {
+		t.Errorf("api anthropic: %T, %v", p, err)
+	}
+
+	broken := pc
+	broken.AnthropicBaseURL = ""
+	if _, err := broken.NewProvider("claude-haiku-5-5"); err == nil {
+		t.Error("anthropicModels without anthropicBaseUrl was accepted")
+	}
+}
+
+// A model list's recommended_api routes models that are not listed in the
+// provider's presets: "messages" to Anthropic, "generate-content" and
+// "interactions" to Google, and "responses" to /responses (even when the
+// provider was created before the list arrived).
+func TestRecommendedAPIRouting(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/models" {
+			_, _ = io.WriteString(w, `{"object":"list","data":[
+				{"id":"new-claude","type":"chat","recommended_api":"messages"},
+				{"id":"new-gemini","type":"chat","recommended_api":"interactions"},
+				{"id":"new-muse","type":"chat","recommended_api":"responses"},
+				{"id":"new-chat","type":"chat","recommended_api":"chat-completions"}
+			]}`)
+			return
+		}
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
+	}))
+	defer srv.Close()
+
+	pc := ProviderConfig{
+		Name:             "rec-" + t.Name(),
+		BaseURL:          srv.URL,
+		APIKey:           "k",
+		AnthropicBaseURL: srv.URL + "/anthropic",
+		GoogleBaseURL:    srv.URL + "/google",
+	}
+	// Make the OpenAI provider before the list arrives; once FetchModelInfo
+	// populates the cache, UsesResponses picks up recommended_api:"responses".
+	museProv, err := pc.NewProvider("new-muse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pc.FetchModelInfo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for range museProv.Stream(context.Background(), agent.Request{Model: "new-muse", Messages: []agent.Message{agent.NewUserText("hi")}}) {
+	}
+	if len(paths) != 1 || paths[0] != "/responses" {
+		t.Errorf("new-muse paths = %v, want [/responses]", paths)
+	}
+
+	for model, want := range map[string]struct{ typ, api string }{
+		"new-claude": {"*anthropic.Provider", "anthropic-messages"},
+		"new-gemini": {"*google.Provider", "google-generative-ai"},
+		"new-muse":   {"*openai.Provider", "openai-responses"},
+		"new-chat":   {"*openai.Provider", "openai-completions"},
+	} {
+		p, err := pc.NewProvider(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%T", p); got != want.typ {
+			t.Errorf("%s provider = %s, want %s", model, got, want.typ)
+		}
+		if got := pc.ModelAPI(model); got != want.api {
+			t.Errorf("%s ModelAPI = %q, want %q", model, got, want.api)
+		}
 	}
 }
 

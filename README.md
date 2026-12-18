@@ -38,7 +38,7 @@ coding/       tools (read, write, edit, bash, fetch, script), MCP servers, syste
 codemode/     scripts that call tools: QuickJS-ng (WebAssembly) under wazero
 mcp/          MCP client over stdio (2026-07-28, falling back to the 2025 handshake)
 sandbox/      what commands and file tools may touch; Seatbelt and Landlock backends
-ai/           providers over raw net/http + SSE (openai-compatible today)
+ai/           providers over raw net/http + SSE (OpenAI, Anthropic, Google, Bedrock, System One)
 agent/        portable brain: messages, events, loop, harness, session tree
 ```
 
@@ -571,15 +571,22 @@ tokens for `minimal` up to 32k for `xhigh`, with the reply's token limit
 raised to make room) and are not sent to other models. Bedrock does not list
 models' context windows, so give them in `contextWindows`.
 
-Google's Gemini API (`generateContent`, streamed) is the other API malachi
-speaks. A provider with `"api": "google-generative-ai"` serves every model
-over it from its `baseUrl`, as Google AI Studio does at
-`https://generativelanguage.googleapis.com/v1beta` with its key in
-`apiKeyEnv`; a provider's `googleModels` sends just those models there, to its
-`googleBaseUrl`. The OpenCode Go preset serves `gemini-4-argon` that way, the
-API OpenCode recommends for it. Thinking levels map to Gemini's low, medium
-and high (Gemini cannot turn thinking off, so `off` asks for low), and Gemini's
-thought signatures go back with the turns they came from.
+Google's Gemini API (`generateContent`, streamed) and Anthropic's Messages
+API (`/messages`, streamed) are the other chat APIs malachi speaks. A
+provider with `"api": "google-generative-ai"` or `"api": "anthropic-messages"`
+serves every model over that API from its `baseUrl`. An OpenAI-compatible
+provider can also route individual models there with `googleModels` /
+`googleBaseUrl` and `anthropicModels` / `anthropicBaseUrl`, or automatically
+from a model list's `recommended_api` (`"messages"`, `"responses"`,
+`"generate-content"`, `"interactions"`). The OpenCode Go and Console presets
+set both, routing Gemini models over Google's API, Claude, Qwen and MiniMax
+Messages models over Anthropic's API, and Responses-only models over
+`/responses`. On Gemini, thinking levels map to low, medium and high (Gemini
+cannot turn thinking off, so `off` asks for low), and thought signatures go
+back with the turns they came from. On Anthropic Messages, Claude 4.6 and
+later use adaptive thinking with `output_config.effort`, earlier Claude and
+non-Claude models use a `budget_tokens` thinking budget, and prompt caching
+is enabled on the system prompt and conversation tail.
 
 Embedding and decision models are not for chat, and a session refuses them.
 A program that embeds malachi calls them through `coding.NewEmbedder(home,
