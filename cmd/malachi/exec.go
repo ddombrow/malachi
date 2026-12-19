@@ -16,6 +16,9 @@ import (
 // timeout(1) and env(1) choose theirs, so a caller can tell them apart from
 // what the command returned in all but the rarest cases.
 const (
+	// The command succeeded in a VM, but some of what it changed was held
+	// from the project, in the clone malachi names (-sandbox vm).
+	exitExecHeld      = 122
 	exitExecTimedOut  = 124 // the command ran past -timeout and was killed
 	exitExecCannotRun = 125 // malachi could not run it: bad flags, no sandbox here
 	// 126, the command could not be started (not found, say), comes from
@@ -53,9 +56,12 @@ func execRun(o execOptions, argv []string) int {
 		return fail("no command: put it after --, as in malachi -exec -- make check")
 	}
 	// The point of -exec is confinement: it never runs a command without
-	// the sandbox, whatever the settings say.
+	// the sandbox, whatever the settings say. A VM is only when asked for.
+	sb := "on"
 	switch o.sandbox {
 	case "", "on":
+	case "vm":
+		sb = "vm"
 	default:
 		return fail("the sandbox cannot be turned off: run the command directly instead")
 	}
@@ -70,7 +76,7 @@ func execRun(o execOptions, argv []string) int {
 	defer stop()
 	res, err := coding.RunCommand(ctx, coding.CommandOptions{
 		Cwd:        cwd,
-		Sandbox:    "on",
+		Sandbox:    sb,
 		Network:    o.network,
 		Loopback:   o.loopback,
 		Readable:   o.readable,
@@ -79,7 +85,15 @@ func execRun(o execOptions, argv []string) int {
 		Output:     os.Stdout,
 		Stderr:     os.Stderr,
 		PrivateTmp: true,
+		Notice:     func(s string) { fmt.Fprintln(os.Stderr, "malachi:", s) },
 	}, argv[0], argv[1:]...)
+	held := false
+	if s := res.Synced; s != nil {
+		// What came back from the VM, and what did not, whatever became of
+		// the command: it is in the project, or in the clone, either way.
+		fmt.Fprintln(os.Stderr, "malachi:", s.Notice())
+		held = len(s.Held) > 0 || s.HeldCommits != nil
+	}
 	switch {
 	case ctx.Err() != nil:
 		fmt.Fprintln(os.Stderr, "malachi: -exec: interrupted")
@@ -95,6 +109,8 @@ func execRun(o execOptions, argv []string) int {
 		return exitExecSignal + res.Signal
 	case res.ExitCode < 0:
 		return fail("%s ended without an exit status", argv[0])
+	case res.ExitCode == 0 && held:
+		return exitExecHeld
 	}
 	return res.ExitCode
 }

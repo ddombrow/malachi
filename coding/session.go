@@ -456,13 +456,7 @@ func Open(opts Options) (_ *Session, err error) {
 	}
 	s.sandboxSet, s.networkSet, s.loopbackSet, s.sandbox = opts.Sandbox, opts.Network, opts.Loopback, sandbox.Build(sbCfg)
 	if s.work != nil {
-		s.sandbox.VMPaths = map[string]string{s.work.clone: s.work.real}
-		image, setup, volumes := opts.Settings.vmProject(s.work.real)
-		if image != "" {
-			s.sandbox.VMImage = image
-		}
-		s.sandbox.VMSetup = setup
-		s.sandbox.VMVolumes = vmVolumes(s.work, s.sandbox.VMImage, setup, volumes)
+		s.work.configureVM(&s.sandbox, opts.Settings)
 	}
 	toolOpts := opts.Settings.ToolOptions()
 	if s.credentials, err = opts.Settings.credentials(); err != nil {

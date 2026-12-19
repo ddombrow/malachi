@@ -143,6 +143,22 @@ malachi could not run it (bad flags, no sandbox on this machine), 126 when it
 could not be started (not found, not executable), 128+n when signal n killed
 it, and 130 when malachi was interrupted.
 
+`-sandbox vm` runs the command in a VM instead, as a
+[VM-mode](#vm-mode-experimental) session's commands run: on a clone of the
+project, in a VM with the project's image, setup and volumes, whose way out
+is malachi's proxy (`-network` turns it on or off). When the command ends,
+what it changed comes back to the project and its commits fast-forward, as
+when a session's run settles, whatever its status. What a session would
+hold (conflicts, held paths such as `.envrc`, commits that cannot
+fast-forward) is held: malachi lists it on stderr and keeps the clone,
+saying where, and exits with 122 when the command itself succeeded. The
+VM's own `/tmp` is the command's temp directory, and `-readable` roots are
+mounted read-only.
+
+```sh
+malachi -exec -sandbox vm -network on -- npm test
+```
+
 ### Run limits
 
 Headless runs (`-p` and `-mode rpc`) can be given a budget, so an unattended
@@ -1413,8 +1429,9 @@ trusts (`SSL_CERT_FILE` and its kin name the bundle). Other hosts' HTTPS
 passes through unread.
 
 Git (the script tool), MCP servers and scripts' other tool calls run on
-your computer under the sandbox as before, on the clone; `-exec` refuses
-VM mode. See `docs/plans/microvm.md` for what is still to come.
+your computer under the sandbox as before, on the clone. `malachi -exec
+-sandbox vm` runs one command this way, without a model (see
+[Running a command under the sandbox](#running-a-command-under-the-sandbox)). See `docs/plans/microvm.md` for what is still to come.
 
 Failures with nowhere else to go — panics, provider errors, and failures to
 write the session file — are appended to `~/.malachi/logs/agent.jsonl`, one

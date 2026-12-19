@@ -114,7 +114,7 @@ func (e WorkspaceSyncedEvent) Notice() string {
 			fmt.Fprintf(&b, "\n  • %s", commitsLine(c))
 		}
 		if e.Kept != "" {
-			fmt.Fprintf(&b, "\nThe session has ended; its clone, with these changes, is kept at %s.", e.Kept)
+			fmt.Fprintf(&b, "\nThe clone, with these changes, is kept at %s.", e.Kept)
 		} else {
 			b.WriteString("\n/apply brings them into the project, /discard puts the project's version back in the VM; both take paths, or all.")
 		}

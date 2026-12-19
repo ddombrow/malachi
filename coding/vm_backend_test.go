@@ -3,6 +3,7 @@
 package coding
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -319,5 +320,42 @@ func TestVMModeKeepsBuildFoldersBetweenSessions(t *testing.T) {
 	}
 	if out := session("cat node_modules/linux.node ~/.cache/c"); strings.TrimSpace(out) != "linux\nwarm" {
 		t.Fatalf("second session found %q, want what the first left", out)
+	}
+}
+
+func TestRunCommandInAVMSyncsBackAndHolds(t *testing.T) {
+	requireVM(t)
+	home, cwd := t.TempDir(), sandbox.Canonical(t.TempDir())
+	write(t, cwd, "a.txt", "alpha")
+	keepNoVolumes(t, cwd)
+	settings := &Settings{}
+	settings.Sandbox.VMImage = "alpine:3.22"
+	var out bytes.Buffer
+	res, err := RunCommand(t.Context(), CommandOptions{
+		Cwd: cwd, Home: home, Settings: settings, Sandbox: "vm", Output: &out,
+	}, "sh", "-c", `cat a.txt > copy.txt; printf %s "$1" > arg.txt; echo all: > Makefile; test -d /Users -o -d /home/$USER && echo host; exit 3`, "sh", "it's one word")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Synced != nil && res.Synced.Kept != "" {
+		t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(res.Synced.Kept)) })
+	}
+	if res.ExitCode != 3 || out.String() != "" {
+		t.Fatalf("exit %d, output %q: want the command's 3, and no host directories", res.ExitCode, out.String())
+	}
+	for name, want := range map[string]string{"copy.txt": "alpha", "arg.txt": "it's one word"} {
+		if got, err := os.ReadFile(filepath.Join(cwd, name)); err != nil || string(got) != want {
+			t.Errorf("%s in the project: %q, %v; want %q", name, got, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "Makefile")); err == nil {
+		t.Error("the Makefile reached the project: it is a held path")
+	}
+	s := res.Synced
+	if s == nil || len(s.Applied) != 2 || len(s.Held) != 1 || s.Held[0].Path != filepath.Join(cwd, "Makefile") || s.Kept == "" {
+		t.Fatalf("synced %+v: want copy.txt and arg.txt applied, the Makefile held, the clone kept", s)
+	}
+	if got, err := os.ReadFile(filepath.Join(s.Kept, "Makefile")); err != nil || string(got) != "all:\n" {
+		t.Errorf("the kept clone's Makefile: %q, %v", got, err)
 	}
 }

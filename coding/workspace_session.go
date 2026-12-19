@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/sandbox"
 )
 
 // workspaceTools are the tools that work on files, and so on the clone in
@@ -23,6 +24,18 @@ func openWorkspace(prev *workspace, cwd string, hidden []string, settings *Setti
 	}
 	held := append(slices.Clone(DefaultHeldPaths), settings.Sandbox.VMHeldPaths...)
 	return newWorkspace(top, hidden, held, settings.Sandbox.VMReview)
+}
+
+// configureVM sets what pol's VM needs to work on w: the clone at the
+// project's path, and the project's image, setup and volumes.
+func (w *workspace) configureVM(pol *sandbox.Policy, settings *Settings) {
+	pol.VMPaths = map[string]string{w.clone: w.real}
+	image, setup, volumes := settings.vmProject(w.real)
+	if image != "" {
+		pol.VMImage = image
+	}
+	pol.VMSetup = setup
+	pol.VMVolumes = vmVolumes(w, pol.VMImage, setup, volumes)
 }
 
 // wrapTools has the file tools among tools work on the clone in VM mode.

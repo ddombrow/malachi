@@ -23,7 +23,8 @@ type CommandOptions struct {
 	Home     string    // malachi's home; default Home()
 	Settings *Settings // default LoadSettings(Home)
 	// Sandbox, Network and Loopback override the settings as Options'
-	// fields do: "on", "off", or empty for the settings.
+	// fields do: "on", "off", or empty for the settings; Sandbox may also
+	// be "vm" (see runInVM).
 	Sandbox, Network, Loopback string
 	// Readable are more directories the command may read, as
 	// Session.AddReadableRoot would allow; hidden paths stay hidden.
@@ -39,6 +40,9 @@ type CommandOptions struct {
 	Output io.Writer
 	// Stderr, when set with Output, receives stderr apart from stdout.
 	Stderr io.Writer
+	// Notice receives lines for the user as the command runs in a VM: an
+	// image being made, a connection refused.
+	Notice func(string)
 	// PrivateTmp gives the command a temp directory of its own, which
 	// TMPDIR, TMP and TEMP point at and which is removed when it ends, in
 	// place of the shared ones (/tmp and the system's), which it may then
@@ -54,6 +58,9 @@ type CommandResult struct {
 	Signal   int    // the signal that killed it, where the OS says
 	Output   []byte // stdout and stderr, when CommandOptions.Output is nil
 	TimedOut bool
+	// Synced is what came back from the VM's clone, or was held, when the
+	// command ran in a VM and anything did; nil otherwise.
+	Synced *WorkspaceSyncedEvent
 }
 
 // RunCommand runs name with args in o.Cwd under the sandbox. Its error is
@@ -89,8 +96,8 @@ func RunCommand(ctx context.Context, o CommandOptions, name string, args ...stri
 		timeout = DefaultBashTimeout
 	}
 	pol := sandbox.Build(cfg)
-	if pol.VM {
-		return res, errors.New("commands run in a VM only in a session, not with -exec; use -sandbox on")
+	if pol.VM && !cfg.Disabled {
+		return runInVM(ctx, o, settings, home, timeout, cwd, name, args)
 	}
 	var tmpEnv []string
 	if o.PrivateTmp {
