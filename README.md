@@ -1395,7 +1395,9 @@ their caches (Go's modules and build cache, npm's, pip's). They are kept
 for the project and image, so the next session starts warm; a new image or
 setup starts afresh. A volume attaches to one VM at a time: a second
 session on the same project, or a VM that replaces one still running a
-job, gets empty folders that go with it, and says so. `malachi -vm-reset`
+job, gets empty folders that go with it, and says so. In plan mode the
+build folders are read-only and the home is the VM's own, gone with it, so
+nothing a plan-mode command writes outlives the session. `malachi -vm-reset`
 removes the project's volumes. On macOS `container volume ls` lists them
 all (labelled `malachi=volume`); on Linux they are sparse disk images in
 `~/.malachi/vm/volumes`.

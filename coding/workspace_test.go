@@ -375,3 +375,14 @@ func TestHostReadPolicyReadsTheProjectAndWritesNothing(t *testing.T) {
 		t.Errorf("%+v: the sandbox and its hidden paths must stay", got)
 	}
 }
+
+func TestPlanModeVMVolumesAreReadOnly(t *testing.T) {
+	normal := sandbox.Policy{VM: true, VMVolumes: []sandbox.VMVolume{{Name: "home"}, {Name: "nm", Path: "/p/node_modules"}}}
+	got := planPolicy(normal, "/tmp/plan", nil).VMVolumes
+	if len(got) != 1 || got[0].Name != "nm" || !got[0].ReadOnly {
+		t.Fatalf("plan mode volumes %+v: want node_modules read-only and no kept home", got)
+	}
+	if normal.VMVolumes[1].ReadOnly {
+		t.Error("plan mode changed the normal policy's volumes")
+	}
+}

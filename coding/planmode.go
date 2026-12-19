@@ -25,12 +25,24 @@ var errPlanModeWritableRoot = errors.New("cannot add a writable root while plan 
 // project, its git directories, the shared temp directory, the caches or any
 // grant. Reads are what the normal policy allows, plus roots (the project and
 // its repository), which the normal policy reads through its writable roots
-// and plan mode must not lose. Hidden paths stay hidden.
+// and plan mode must not lose. Hidden paths stay hidden. The
+// VM volumes are read-only, but for the home, which is not kept.
 func planPolicy(normal sandbox.Policy, tmp string, roots []string) sandbox.Policy {
 	p := normal
 	p.Enabled = true
 	p.Writable = []string{tmp}
 	p.Readable = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(normal.Readable), roots...))))
+	// The VM's volumes outlive it: plan mode reads the project's
+	// (node_modules, a build's target) and does not write them. The home,
+	// which commands write as they start, is the VM's own for plan mode,
+	// gone with it.
+	p.VMVolumes = nil
+	for _, v := range normal.VMVolumes {
+		if v.Path != "" {
+			v.ReadOnly = true
+			p.VMVolumes = append(p.VMVolumes, v)
+		}
+	}
 	return p
 }
 

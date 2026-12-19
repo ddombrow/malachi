@@ -140,7 +140,17 @@ func setup(cfg vmproto.Config) (string, error) {
 		if err := os.MkdirAll(in(d.Target), 0o755); err != nil {
 			return "", err
 		}
-		if err := unix.Mount(dev, in(d.Target), "ext4", unix.MS_NOATIME, ""); err != nil {
+		flags := uintptr(unix.MS_NOATIME)
+		if d.ReadOnly {
+			flags |= unix.MS_RDONLY
+		}
+		err = unix.Mount(dev, in(d.Target), "ext4", flags, "")
+		if err != nil && d.ReadOnly {
+			// A journal left to replay cannot be on a read-only disk:
+			// the volume is read as it was last written out.
+			err = unix.Mount(dev, in(d.Target), "ext4", flags, "noload")
+		}
+		if err != nil {
 			return "", fmt.Errorf("%s on %s: %w", dev, d.Target, err)
 		}
 	}

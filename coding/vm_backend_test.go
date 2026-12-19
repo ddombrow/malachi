@@ -498,6 +498,37 @@ func TestStoppingAVMJobStopsWhatItStarted(t *testing.T) {
 	}
 }
 
+func TestPlanModeCannotWriteTheVMVolumes(t *testing.T) {
+	requireVM(t)
+	w := gitWorkspace(t)
+	cwd := w.real
+	writeFile(t, filepath.Join(cwd, ".gitignore"), "node_modules/\n")
+	if err := os.MkdirAll(filepath.Join(cwd, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keepNoVolumes(t, cwd)
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "1", Name: "bash", Args: map[string]any{"command": "{ echo x > node_modules/f; } 2>/dev/null && echo wrote || echo refused"}}),
+		fake.Text("done"),
+	)
+	opts := testOpts(t, t.TempDir(), cwd, p)
+	opts.NoSession, opts.Sandbox = true, "vm"
+	opts.Settings.Sandbox.VMImage = "alpine:3.22"
+	plan := true
+	opts.PlanMode = &plan
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if out := strings.TrimSpace(lastToolText(t, s)); out != "refused" {
+		t.Fatalf("plan mode wrote the node_modules volume: %q", out)
+	}
+}
+
 func TestRunCommandInAVMReadsTheProjectOnlyThroughTheClone(t *testing.T) {
 	requireVM(t)
 	home, cwd := t.TempDir(), sandbox.Canonical(t.TempDir())

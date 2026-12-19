@@ -58,8 +58,9 @@ type Mount struct {
 
 // Disk is a block device, by its serial.
 type Disk struct {
-	Serial string `json:"serial"`
-	Target string `json:"target"`
+	Serial   string `json:"serial"`
+	Target   string `json:"target"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
 }
 
 // Hello is the agent's first line: the shell commands run with, or why the

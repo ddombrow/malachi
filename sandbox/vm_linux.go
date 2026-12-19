@@ -135,8 +135,8 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 		}
 		v.volumes = append(v.volumes, f)
 		serial := "malachi" + strconv.Itoa(i)
-		cfg.Disks = append(cfg.Disks, krunDisk{ID: serial, Path: f.Name()})
-		agent.Disks = append(agent.Disks, vmproto.Disk{Serial: serial, Target: vol.Path})
+		cfg.Disks = append(cfg.Disks, krunDisk{ID: serial, Path: f.Name(), ReadOnly: vol.ReadOnly})
+		agent.Disks = append(agent.Disks, vmproto.Disk{Serial: serial, Target: vol.Path, ReadOnly: vol.ReadOnly})
 	}
 	if busy {
 		// A volume is one VM's at a time; another has it: another session

@@ -134,7 +134,11 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 		}
 		for _, vol := range spec.Volumes {
 			if volumes {
-				args = append(args, "--mount", "type=volume,source="+vol.Name+",target="+vol.Path)
+				opt := "type=volume,source=" + vol.Name + ",target=" + vol.Path
+				if vol.ReadOnly {
+					opt += ",readonly"
+				}
+				args = append(args, "--mount", opt)
 			} else {
 				args = append(args, "--tmpfs", vol.Path)
 			}
@@ -167,7 +171,9 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 	owner := strconv.Itoa(spec.UID) + ":" + strconv.Itoa(spec.GID)
 	own := []string{VMHome, "/run/malachi", VMHome + "/.gitconfig"}
 	for _, vol := range spec.Volumes {
-		own = append(own, shellQuote(vol.Path))
+		if !vol.ReadOnly {
+			own = append(own, shellQuote(vol.Path))
+		}
 	}
 	// The mounts' tops appear owned by root in the VM, which git takes
 	// for a repository someone else planted; in the VM there is no one

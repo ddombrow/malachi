@@ -99,8 +99,9 @@ type krunShare struct {
 }
 
 type krunDisk struct {
-	ID   string `json:"id"`
-	Path string `json:"path"`
+	ID       string `json:"id"`
+	Path     string `json:"path"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
 }
 
 // krun is libkrun's functions malachi calls.
@@ -242,7 +243,7 @@ func runVMM(path string) int {
 		steps = append(steps, struct {
 			what string
 			r    func() int32
-		}{"disk " + d.Path, func() int32 { return k.addDisk(ctx, d.ID, d.Path, false) }})
+		}{"disk " + d.Path, func() int32 { return k.addDisk(ctx, d.ID, d.Path, d.ReadOnly) }})
 	}
 	var tsi uint32
 	if cfg.Network {

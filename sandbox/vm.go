@@ -79,6 +79,8 @@ type VMVolume struct {
 	// Project is the project's path on the host, for finding its volumes
 	// again (RemoveVMVolumes).
 	Project string
+	// ReadOnly mounts the volume so the VM cannot change it (plan mode).
+	ReadOnly bool
 }
 
 // VMVolumeName names a volume for what parts identify: the project, the
@@ -131,7 +133,7 @@ func (s VMSpec) Key() string {
 		fmt.Fprintf(h, "s%s\x00", c)
 	}
 	for _, v := range s.Volumes {
-		fmt.Fprintf(h, "v%s\x00%s\x00", v.Name, v.Path)
+		fmt.Fprintf(h, "v%s\x00%s\x00%t\x00", v.Name, v.Path, v.ReadOnly)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -220,7 +222,7 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 				continue // in nothing the VM sees
 			}
 		}
-		spec.Volumes = append(spec.Volumes, VMVolume{Name: v.Name, Path: target, Project: v.Project})
+		spec.Volumes = append(spec.Volumes, VMVolume{Name: v.Name, Path: target, Project: v.Project, ReadOnly: v.ReadOnly})
 	}
 	return spec, nil
 }
