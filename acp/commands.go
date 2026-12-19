@@ -120,7 +120,7 @@ func (as *acpSession) command(name, arg string) {
 	case "apply", "discard":
 		var paths []string
 		if arg != "" && arg != "all" {
-			paths = strings.Fields(arg)
+			paths = coding.SplitPaths(arg)
 		}
 		resolve, verb := as.s.ApplyChanges, "Applied"
 		if name == "discard" {

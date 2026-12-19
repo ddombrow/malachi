@@ -1324,14 +1324,16 @@ clone reaches the project, except:
 - a path that runs things outside the VM without anyone choosing to run it,
   or by habit: `.envrc`, editor and agent settings (`.vscode/`, `.zed/`,
   `.idea/`, `.claude/`, `.mcp.json`, `AGENTS.md`), CI and hook managers,
-  `Makefile` and its kin, `package.json` when its scripts change, and links
-  out of the project. `"vmHeldPaths"` adds to the list;
+  `Makefile` and its kin, cargo's and mise's configuration, `package.json`
+  when its scripts, `packageManager` or `gypfile` change, and links out of
+  the project, in any case (`.ENVRC` too). `"vmHeldPaths"` adds to the list;
 - everything, with review on (`"vmReview": true`, or `/review on` for a
   session).
 
 Those are held: malachi lists them, `/changes` shows them again, `/apply`
 brings them into the project and `/discard` puts the project's version back
-in the VM (both take paths, or nothing for all). Over RPC: the
+in the VM (both take paths, quoted when they hold spaces, or nothing for
+all). Over RPC: the
 `workspace_synced` event, and `get_workspace`, `apply_changes` and
 `discard_changes` (`{"paths": [...]}`, or none for all) and `set_review`
 (`{"enabled": true}`). A session that ends with changes held keeps its
@@ -1358,7 +1360,9 @@ from the clone's `.git` but commits reaches your repository.
 **Images.** `"vmImage"` names the image (default
 `buildpack-deps:bookworm-scm`: bash, git and curl, no compilers); pick one
 with the toolchains the project needs, or add them with `"vmSetup"`:
-commands run as root, with the network, on the image, once. The result is
+commands run as root, with the network, on the image, once (on Linux the
+files they make are yours, and a command that gives a file to another user,
+as some packages' install scripts do, fails). The result is
 kept (on macOS as `malachi-image:<hash>`, on Linux in `~/.malachi/vm`), so
 it is made again only when the image or the commands change. `"vmProjects"` sets these for one project, by its path:
 
@@ -1422,14 +1426,18 @@ commands in the VM use it without ever holding it:
 are then withheld from every command. A credential is added only to HTTPS
 requests to its host whose method is in `methods` (GET and HEAD unless you
 list more: a token that may POST is one the model may use to publish) and
-whose path starts with one of `paths` (any, unless listed); others go out
-without it. To add it, the proxy reads those hosts' requests: it presents a
+whose path starts with one of `paths` (any, unless listed; a path that
+climbs out with `..`, or hides it in an escape, gets nothing); others go
+out without it. `host` names one host, or `*.example.com`, never a preset. To add it, the proxy reads those hosts' requests: it presents a
 certificate of an authority malachi makes for the session, which the VM
 trusts (`SSL_CERT_FILE` and its kin name the bundle). Other hosts' HTTPS
 passes through unread.
 
-Git (the script tool), MCP servers and scripts' other tool calls run on
-your computer under the sandbox as before, on the clone. `malachi -exec
+The git tool runs in the VM too: the clone's repository is the VM's to
+configure, and its configuration can name programs git runs. MCP servers
+and scripts' other tool calls run on your computer under the sandbox as
+before, on the clone. VM mode refuses a linked git worktree or a
+submodule, whose `.git` leads to a repository outside the project. `malachi -exec
 -sandbox vm` runs one command this way, without a model (see
 [Running a command under the sandbox](#running-a-command-under-the-sandbox)). See `docs/plans/microvm.md` for what is still to come.
 

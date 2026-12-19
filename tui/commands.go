@@ -164,7 +164,7 @@ func (m *model) command(line string) tea.Cmd {
 	case "apply", "discard":
 		var paths []string
 		if arg != "" && arg != "all" {
-			paths = strings.Fields(arg)
+			paths = coding.SplitPaths(arg)
 		}
 		resolve, verb := m.s.ApplyChanges, "applied"
 		if name == "discard" {

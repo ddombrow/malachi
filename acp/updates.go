@@ -59,6 +59,14 @@ func (as *acpSession) event(e any) {
 		} else {
 			as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock("\n\n**" + e.Notice() + "**\n\n")})
 		}
+	case coding.VMNoticeEvent:
+		// Making an image takes minutes, which would otherwise pass in
+		// silence.
+		as.notice("info", "The session's VM", e.Text)
+	case coding.NetworkEvent:
+		if !e.Allowed {
+			as.notice("warning", "malachi's proxy refused a connection from the VM", e.Notice())
+		}
 	case coding.GitHooksChangedEvent:
 		if as.sv.clientCaps().Session.Notices != nil {
 			as.update(noticeUpdate{SessionUpdate: "notice", Severity: "warning", Title: "A command changed what git runs outside the sandbox", Description: e.Notice()})
@@ -277,4 +285,15 @@ func toolTitle(name string, args map[string]any) string {
 		return server + ": " + tool
 	}
 	return name
+}
+
+// notice tells the user something outside the reply: as a notice where the
+// editor shows them, otherwise in the reply under way, as no other place
+// is seen.
+func (as *acpSession) notice(severity, title, text string) {
+	if as.sv.clientCaps().Session.Notices != nil {
+		as.update(noticeUpdate{SessionUpdate: "notice", Severity: severity, Title: title, Description: text})
+	} else {
+		as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock("\n\n**" + text + "**\n\n")})
+	}
 }
