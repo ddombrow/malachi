@@ -84,7 +84,7 @@ func StartVM(ctx context.Context, spec VMSpec, dir string) (*VM, error) {
 		args = append(args, "--network", "none")
 	}
 	for _, m := range spec.Mounts {
-		opt := "type=bind,source=" + m.Path + ",target=" + m.Path
+		opt := "type=bind,source=" + m.Path + ",target=" + m.guest()
 		if m.ReadOnly {
 			opt += ",readonly"
 		}
@@ -123,6 +123,9 @@ func (v *VM) Name() string { return v.name }
 // own on the host, as the host sandbox's are; cancelling it, or killing its
 // group, also kills what it started in the VM.
 func (v *VM) Command(ctx context.Context, dir string, env []string, script string) (*exec.Cmd, error) {
+	if g := v.spec.guestPath(dir); g != "" {
+		dir = g
+	}
 	envFile, err := v.envFile(vmEnv(v.spec, env))
 	if err != nil {
 		return nil, err
@@ -205,9 +208,12 @@ func vmEnv(spec VMSpec, env []string) []string {
 		if strings.ContainsAny(kv, "\r\n") {
 			continue
 		}
-		if slices.Contains(hostOnlyEnv, strings.ToUpper(name)) &&
-			!slices.ContainsFunc(spec.Mounts, func(m VMMount) bool { return within(value, m.Path) }) {
-			continue
+		if slices.Contains(hostOnlyEnv, strings.ToUpper(name)) {
+			g := spec.guestPath(value)
+			if g == "" {
+				continue
+			}
+			kv = name + "=" + g
 		}
 		out = append(out, kv)
 	}

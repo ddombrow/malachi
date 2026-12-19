@@ -20,7 +20,7 @@ func TestVMSpecMountsOnlyGrantedRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []VMMount{{Path: project}}
+	want := []VMMount{{Path: project, Target: project}}
 	if !slices.Equal(spec.Mounts, want) {
 		t.Fatalf("mounts = %v, want only the project %v: the built-in roots are the host's", spec.Mounts, want)
 	}
@@ -43,7 +43,7 @@ func TestVMSpecModes(t *testing.T) {
 	}
 	// inner is readable only, but inside the writable project: it adds
 	// nothing. other is a mount of its own, read-only.
-	want := []VMMount{{Path: project}, {Path: other, ReadOnly: true}}
+	want := []VMMount{{Path: project, Target: project}, {Path: other, Target: other, ReadOnly: true}}
 	slices.SortFunc(want, func(a, b VMMount) int { return len(a.Path) - len(b.Path) })
 	if !slices.Equal(spec.Mounts, want) {
 		t.Fatalf("mounts = %v, want %v", spec.Mounts, want)
@@ -58,7 +58,7 @@ func TestVMSpecModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(spec.Mounts, VMMount{Path: project, ReadOnly: true}) || !slices.Contains(spec.Mounts, VMMount{Path: inner}) {
+	if !slices.Contains(spec.Mounts, VMMount{Path: project, Target: project, ReadOnly: true}) || !slices.Contains(spec.Mounts, VMMount{Path: inner, Target: inner}) {
 		t.Fatalf("mounts = %v, want the project read-only and %s writable inside it", spec.Mounts, inner)
 	}
 }
@@ -116,5 +116,34 @@ func TestBuildVMNeedsTheSandbox(t *testing.T) {
 	p := Build(Config{Cwd: t.TempDir(), VM: true, Disabled: true})
 	if p.VM {
 		t.Fatal("VM mode with the sandbox off")
+	}
+}
+
+func TestVMSpecMovesRoots(t *testing.T) {
+	clone, _ := vmProject(t)
+	project := "/Users/someone/src/project"
+	p := Build(Config{Cwd: clone, VM: true, NoNet: true})
+	p.VMPaths = map[string]string{clone: project}
+	spec, err := VMSpecFor(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []VMMount{{Path: clone, Target: project}}; !slices.Equal(spec.Mounts, want) {
+		t.Fatalf("mounts = %v, want %v", spec.Mounts, want)
+	}
+	if g := spec.guestPath(filepath.Join(clone, "sub", "f")); g != project+"/sub/f" {
+		t.Fatalf("guest path %q", g)
+	}
+	inner := filepath.Join(clone, "sub")
+	if err := os.Mkdir(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p.Writable = append(p.Writable, inner)
+	p.Readable = append(p.Readable, clone)
+	if spec, _ = VMSpecFor(p); !slices.Contains(spec.Mounts, VMMount{Path: clone, Target: project}) {
+		t.Fatalf("mounts = %v", spec.Mounts)
+	}
+	if g := spec.guestPath("/elsewhere"); g != "" {
+		t.Fatalf("guest path of an unmounted path = %q", g)
 	}
 }

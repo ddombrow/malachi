@@ -141,9 +141,22 @@ func TestVMCancelKillsWhatTheCommandStarted(t *testing.T) {
 
 func TestVMEnv(t *testing.T) {
 	spec := VMSpec{Mounts: []VMMount{{Path: "/work/project"}, {Path: "/work/tmp"}}}
-	got := vmEnv(spec, []string{"PATH=/opt/homebrew/bin", "LANG=C", "TMPDIR=/work/tmp/plan", "GOCACHE=/Users/x/Library/Caches/go-build", "A=1\n2"})
-	want := []string{"LANG=C", "TMPDIR=/work/tmp/plan", "HOME=" + VMHome}
+	spec.Mounts = append(spec.Mounts, VMMount{Path: "/work/clone", Target: "/Users/x/project"})
+	got := vmEnv(spec, []string{"PATH=/opt/homebrew/bin", "LANG=C", "TMPDIR=/work/tmp/plan", "GOCACHE=/Users/x/Library/Caches/go-build", "A=1\n2", "XDG_CACHE_HOME=/work/clone/.cache"})
+	want := []string{"LANG=C", "TMPDIR=/work/tmp/plan", "XDG_CACHE_HOME=/Users/x/project/.cache", "HOME=" + VMHome}
 	if !slices.Equal(got, want) {
 		t.Fatalf("vmEnv = %q, want %q", got, want)
+	}
+}
+
+func TestVMMountsAtAnotherPath(t *testing.T) {
+	clone := Canonical(t.TempDir())
+	target := "/Users/nobody-" + strconv.Itoa(os.Getpid()) + "/project"
+	vm := startTestVM(t, VMSpec{Mounts: []VMMount{{Path: clone, Target: target}}})
+	if out, code := vmRun(t, vm, clone, nil, "pwd; echo hi > f"); code != 0 || out != target {
+		t.Fatalf("a command in the clone ran in %q (exit %d), want %s", out, code, target)
+	}
+	if b, err := os.ReadFile(filepath.Join(clone, "f")); err != nil || string(b) != "hi\n" {
+		t.Fatalf("written at the target, not in the clone: %q %v", b, err)
 	}
 }

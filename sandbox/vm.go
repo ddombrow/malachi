@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 )
 
@@ -34,10 +35,32 @@ type VMSpec struct {
 	UID, GID int
 }
 
-// VMMount is a host directory the VM sees at the same path.
+// VMMount is a host directory the VM sees at Target, which is its own
+// path unless the policy moves it (Policy.VMPaths).
 type VMMount struct {
 	Path     string
+	Target   string
 	ReadOnly bool
+}
+
+// guest is where the VM sees m.
+func (m VMMount) guest() string {
+	if m.Target == "" {
+		return m.Path
+	}
+	return m.Target
+}
+
+// guestPath is where host path p is seen in a VM made with s, or "" when
+// the VM does not see it. The innermost mount holding p decides.
+func (s VMSpec) guestPath(p string) string {
+	for _, m := range slices.Backward(s.Mounts) {
+		if within(p, m.Path) {
+			rel, _ := filepath.Rel(m.Path, p)
+			return filepath.Join(m.guest(), rel)
+		}
+	}
+	return ""
 }
 
 // Key identifies s, for telling whether a running VM still fits a policy.
@@ -45,7 +68,7 @@ func (s VMSpec) Key() string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s\x00%t\x00%d:%d\x00", s.Image, s.Network, s.UID, s.GID)
 	for _, m := range s.Mounts {
-		fmt.Fprintf(h, "m%s\x00%t\x00", m.Path, m.ReadOnly)
+		fmt.Fprintf(h, "m%s\x00%s\x00%t\x00", m.Path, m.Target, m.ReadOnly)
 	}
 	for _, m := range s.Masked {
 		fmt.Fprintf(h, "h%s\x00", m)
@@ -85,7 +108,14 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 		if info, err := os.Stat(path); err != nil || !info.IsDir() {
 			continue
 		}
-		mounts = append(mounts, VMMount{Path: path, ReadOnly: ro})
+		target := path
+		for from, to := range p.VMPaths {
+			if within(path, from) {
+				rel, _ := filepath.Rel(from, path)
+				target = filepath.Join(to, rel)
+			}
+		}
+		mounts = append(mounts, VMMount{Path: path, Target: target, ReadOnly: ro})
 	}
 	slices.SortFunc(mounts, func(a, b VMMount) int {
 		return cmp.Or(cmp.Compare(len(a.Path), len(b.Path)), cmp.Compare(a.Path, b.Path))
@@ -95,7 +125,7 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 	var kept []VMMount
 	for _, m := range mounts {
 		if !slices.ContainsFunc(kept, func(o VMMount) bool {
-			return within(m.Path, o.Path) && (!o.ReadOnly || m.ReadOnly)
+			return within(m.Path, o.Path) && m.guest() == filepath.Join(o.guest(), must(filepath.Rel(o.Path, m.Path))) && (!o.ReadOnly || m.ReadOnly)
 		}) {
 			kept = append(kept, m)
 		}
@@ -116,13 +146,20 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 		case err != nil:
 			continue // nothing there to read
 		case info.IsDir():
-			spec.Masked = append(spec.Masked, h)
+			spec.Masked = append(spec.Masked, spec.guestPath(h))
 		default:
 			return VMSpec{}, fmt.Errorf("%s is hidden but inside %s, which the VM sees, and a single file cannot be hidden there; "+
 				"run malachi in a directory that does not hold it, or use -sandbox on", h, mountHolding(kept, h))
 		}
 	}
 	return spec, nil
+}
+
+func must(rel string, err error) string {
+	if err != nil {
+		return ""
+	}
+	return rel
 }
 
 func mountHolding(mounts []VMMount, path string) string {

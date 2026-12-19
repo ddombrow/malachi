@@ -75,8 +75,12 @@ type Policy struct {
 	// commands (git, MCP servers) stay under the operating system's
 	// sandbox, which the file tools follow too. macOS only, through Apple's
 	// container tool.
-	VM       bool
-	VMImage  string
+	VM      bool
+	VMImage string
+	// VMPaths moves roots in the VM: a root at or under a key is seen in
+	// the VM under the value instead of its own path. A session working on a
+	// clone of the project mounts the clone where the project is.
+	VMPaths  map[string]string
 	Writable []string // roots under which writes are allowed
 	// Private directories (the user's home) are readable only under a
 	// Readable or Writable root. Everything outside them stays readable:
