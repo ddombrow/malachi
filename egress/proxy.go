@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,16 +57,37 @@ type Credential struct {
 	Paths   []string
 }
 
-func (c Credential) applies(method, path string) bool {
+func (c Credential) applies(req *http.Request) bool {
 	methods := c.Methods
 	if len(methods) == 0 {
 		methods = []string{http.MethodGet, http.MethodHead}
 	}
-	if method == http.MethodTrace || !slices.ContainsFunc(methods, func(m string) bool { return strings.EqualFold(m, method) }) {
+	if req.Method == http.MethodTrace || !slices.ContainsFunc(methods, func(m string) bool { return strings.EqualFold(m, req.Method) }) {
 		return false // TRACE would echo the credential back into the VM
 	}
-	return len(c.Paths) == 0 || slices.ContainsFunc(c.Paths, func(p string) bool { return strings.HasPrefix(path, p) })
+	// A method named in a header is one the server may take instead.
+	for _, h := range methodOverrides {
+		if v := req.Header.Get(h); v != "" && !slices.ContainsFunc(methods, func(m string) bool { return strings.EqualFold(m, v) }) {
+			return false
+		}
+	}
+	if len(c.Paths) == 0 {
+		return true
+	}
+	// The path as sent, which the server reads: one that climbs out of a
+	// prefix (/repos/you/../../user), or hides a climb or a slash in an
+	// escape, gets nothing.
+	p := req.URL.EscapedPath()
+	lower := strings.ToLower(p)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") ||
+		strings.Contains(p, "\\") || strings.Contains(p, "//") || path.Clean(p) != strings.TrimSuffix(p, "/") && path.Clean(p) != p {
+		return false
+	}
+	return slices.ContainsFunc(c.Paths, func(prefix string) bool { return strings.HasPrefix(p, prefix) })
 }
+
+// methodOverrides are the headers frameworks take a method from.
+var methodOverrides = []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"}
 
 // Event is one connection, or one request the proxy read.
 type Event struct {
@@ -98,6 +120,16 @@ type Proxy struct {
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
 	closed bool
+	// ctx carries dials and requests under way, which CloseAll cancels.
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// context is what dials and requests started now run under.
+func (p *Proxy) context() context.Context {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ctx
 }
 
 // New returns a proxy that asks rules what to let through and tells log of
@@ -111,6 +143,7 @@ func New(rules func() Rules, log func(Event)) (*Proxy, error) {
 		log = func(Event) {}
 	}
 	p := &Proxy{rules: rules, log: log, ca: authority, allowAddr: PublicAddr, conns: map[net.Conn]struct{}{}}
+	p.ctx, p.cancel = context.WithCancel(context.Background())
 	p.transport = &http.Transport{
 		Proxy:                 nil,
 		DialContext:           p.dial,
@@ -147,10 +180,14 @@ func (p *Proxy) CloseAll() {
 			}
 		}
 	})
+	// Dials and requests under way end too, and later ones start afresh.
+	p.cancel()
+	p.ctx, p.cancel = context.WithCancel(context.Background())
 	p.mu.Unlock()
 	for _, c := range conns {
 		_ = c.Close()
 	}
+	p.transport.CloseIdleConnections()
 }
 
 // Close ends every connection and refuses new ones.
@@ -222,6 +259,13 @@ func refusal(r Rules, host string, port int) string {
 func splitHostPort(hostport string, defaultPort int) (string, int, error) {
 	host, ps, err := net.SplitHostPort(hostport)
 	if err != nil {
+		// Only a name or address without a port takes the default.
+		if strings.HasPrefix(hostport, "[") && strings.HasSuffix(hostport, "]") {
+			hostport = hostport[1 : len(hostport)-1]
+		}
+		if _, perr := netip.ParseAddr(hostport); strings.Contains(hostport, ":") && perr != nil || hostport == "" || strings.ContainsAny(hostport, "[]/ ") {
+			return "", 0, fmt.Errorf("bad host in %q", hostport)
+		}
 		return hostport, defaultPort, nil
 	}
 	port, err := strconv.Atoi(ps)
@@ -284,7 +328,7 @@ func (p *Proxy) connect(c net.Conn, br *bufio.Reader, req *http.Request) {
 		p.intercept(&bufferedConn{Conn: c, r: br}, host, port)
 		return
 	}
-	up, err := p.dial(context.Background(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	up, err := p.dial(p.context(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		ev.Reason = dialReason(err)
 		p.log(ev)
@@ -312,7 +356,9 @@ func (p *Proxy) connect(c net.Conn, br *bufio.Reader, req *http.Request) {
 func credentialsFor(r Rules, host string) []Credential {
 	var out []Credential
 	for _, c := range r.Credentials {
-		if HostAllowed([]string{c.Host}, host) {
+		// A preset names hosts anyone may serve from (a user's GitHub
+		// Pages, raw content): never somewhere a credential goes.
+		if !strings.HasPrefix(c.Host, "@") && HostAllowed([]string{c.Host}, host) {
 			out = append(out, c)
 		}
 	}
@@ -391,15 +437,15 @@ func (p *Proxy) forward(w io.Writer, req *http.Request, scheme, host string, por
 	req.Header.Del("Proxy-Authorization")
 	req.Header.Del("Proxy-Connection")
 	if scheme == "https" {
+		set := map[string]bool{}
 		for _, cr := range credentialsFor(rules, host) {
-			if cr.applies(req.Method, req.URL.Path) {
-				req.Header.Set(cr.Header, cr.Value)
-				ev.Credential = true
-				break
+			if h := http.CanonicalHeaderKey(cr.Header); !set[h] && cr.applies(req) {
+				req.Header.Set(h, cr.Value)
+				set[h], ev.Credential = true, true
 			}
 		}
 	}
-	resp, err := p.transport.RoundTrip(req)
+	resp, err := p.transport.RoundTrip(req.WithContext(p.context()))
 	if err != nil {
 		ev.Reason = dialReason(err)
 		p.log(ev)

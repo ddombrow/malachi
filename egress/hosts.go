@@ -61,5 +61,33 @@ var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 // local service.
 func PublicAddr(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsValid() && a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a)
+	if !a.IsValid() || !a.IsGlobalUnicast() || a.IsPrivate() || cgnat.Contains(a) {
+		return false
+	}
+	// IPv6 that carries an IPv4 address on to it (NAT64, 6to4) is as
+	// public as that address.
+	if v4, ok := embeddedIPv4(a); ok {
+		return PublicAddr(v4)
+	}
+	return true
+}
+
+var (
+	nat64      = netip.MustParsePrefix("64:ff9b::/96")
+	nat64Local = netip.MustParsePrefix("64:ff9b:1::/48")
+	sixToFour  = netip.MustParsePrefix("2002::/16")
+)
+
+// embeddedIPv4 is the IPv4 address an IPv6 one translates to, if any.
+func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
+	b := a.As16()
+	switch {
+	case nat64.Contains(a):
+		return netip.AddrFrom4([4]byte(b[12:16])), true
+	case nat64Local.Contains(a):
+		return netip.Addr{}, true // translates by local rules: never public
+	case sixToFour.Contains(a):
+		return netip.AddrFrom4([4]byte(b[2:6])), true
+	}
+	return netip.Addr{}, false
 }

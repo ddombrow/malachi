@@ -67,6 +67,8 @@ func (s *Settings) credentials() ([]egress.Credential, error) {
 		switch {
 		case c.Host == "" || c.Header == "":
 			return nil, fmt.Errorf("sandbox.credentials[%d] needs a host and a header", i)
+		case strings.HasPrefix(c.Host, "@"):
+			return nil, fmt.Errorf("sandbox.credentials[%d]: %s is a preset of many hosts, some anyone can serve from; name the host the credential is for", i, c.Host)
 		case strings.TrimSpace(v) == "":
 			return nil, fmt.Errorf("sandbox.credentials[%d] (%s): the value %q is empty; set the variables it names (in malachi's .env, say)", i, c.Host, c.Value)
 		}

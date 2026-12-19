@@ -207,8 +207,40 @@ func TestCredentialsAreAddedWithinTheirScope(t *testing.T) {
 	if strings.Contains(string(b), "evil") {
 		t.Fatalf("the client's Host header reached the host with the credential: %q", b)
 	}
-	if (Credential{Methods: []string{"TRACE", "GET"}}).applies("TRACE", "/") {
+	if (Credential{Methods: []string{"TRACE", "GET"}}).applies(httptest.NewRequest("TRACE", "https://h/", nil)) {
 		t.Fatal("a credential applies to TRACE, which echoes it back")
+	}
+}
+
+func TestCredentialPathsCannotBeClimbedOutOf(t *testing.T) {
+	c := Credential{Paths: []string{"/repos/me/"}}
+	for target, want := range map[string]bool{
+		"/repos/me/x":                  true,
+		"/repos/me/x/":                 true,
+		"/repos/me/../../user/emails":  false,
+		"/repos/me/%2e%2e/%2E%2E/user": false,
+		"/repos/me/x%2f..%2f..%2fuser": false,
+		"/repos/me/./x":                false,
+		"/repos/me//x":                 false,
+		"/repos/me\\..\\..\\user":      false,
+		"/repos/other/x":               false,
+	} {
+		req := httptest.NewRequest("GET", "https://api.example"+target, nil)
+		if got := c.applies(req); got != want {
+			t.Errorf("%s: applies = %v, want %v", target, got, want)
+		}
+	}
+	req := httptest.NewRequest("GET", "https://api.example/repos/me/x", nil)
+	req.Header.Set("X-HTTP-Method-Override", "DELETE")
+	if c.applies(req) {
+		t.Error("a GET that asks to be a DELETE got the credential")
+	}
+}
+
+func TestCredentialsNeverGoToPresets(t *testing.T) {
+	r := Rules{Credentials: []Credential{{Host: "@github", Header: "Authorization", Value: "x"}}}
+	if got := credentialsFor(r, "evil.github.io"); len(got) != 0 {
+		t.Fatalf("a credential for a preset went to %v", got)
 	}
 }
 
