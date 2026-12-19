@@ -36,6 +36,9 @@ type sessionVM struct {
 // vms holds a session's VM. It belongs to the jobManager, so a reopened
 // session keeps the VM as it keeps the jobs.
 type vms struct {
+	// store is where a backend keeping images and volumes itself keeps
+	// them: in malachi's home, which the sandbox hides.
+	store   string
 	mu      sync.Mutex
 	current *sessionVM
 	seq     int
@@ -67,7 +70,7 @@ func (m *jobManager) acquireVM(ctx context.Context, pol sandbox.Policy) (*sessio
 		return nil, err
 	}
 	v.seq++
-	vm, err := sandbox.StartVM(ctx, spec, filepath.Join(m.dir, fmt.Sprintf("vm-%d", v.seq)), sandbox.VMOptions{Egress: out, Notify: m.vmNotice})
+	vm, err := sandbox.StartVM(ctx, spec, filepath.Join(m.dir, fmt.Sprintf("vm-%d", v.seq)), sandbox.VMOptions{Egress: out, Notify: m.vmNotice, Store: v.store})
 	if err != nil {
 		return nil, err
 	}

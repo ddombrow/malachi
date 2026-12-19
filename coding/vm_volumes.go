@@ -121,7 +121,17 @@ func linkWithin(top, rel string) bool {
 
 // ResetVMVolumes removes the volumes VM mode keeps for the project holding
 // cwd (its build folders and the VM's home), so the next session there
-// starts afresh, and returns their names.
-func ResetVMVolumes(cwd string) ([]string, error) {
-	return sandbox.RemoveVMVolumes(projectTop(canonicalPath(cwd)))
+// starts afresh, and returns their names. home is malachi's.
+func ResetVMVolumes(home, cwd string) ([]string, error) {
+	return sandbox.RemoveVMVolumes(vmStore(home), projectTop(canonicalPath(cwd)))
+}
+
+// vmStore is where VM images and volumes are kept, on a backend that
+// keeps them itself: in malachi's home, which the sandbox hides, unless
+// MALACHI_VM_STORE names another place (where tests share their images).
+func vmStore(home string) string {
+	if s := os.Getenv("MALACHI_VM_STORE"); s != "" {
+		return s
+	}
+	return filepath.Join(home, "vm")
 }

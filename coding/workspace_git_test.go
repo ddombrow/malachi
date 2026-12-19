@@ -34,8 +34,8 @@ func commitIn(t *testing.T, dir, name, body, msg string) string {
 // gitWorkspace is a workspace on a fresh repository with one commit.
 func gitWorkspace(t *testing.T) *workspace {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("cloning the project needs macOS")
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("cloning the project needs macOS or Linux")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")

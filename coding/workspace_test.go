@@ -13,8 +13,8 @@ import (
 
 func testWorkspace(t *testing.T, files map[string]string, hidden ...string) *workspace {
 	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("cloning the project needs macOS")
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("cloning the project needs macOS or Linux")
 	}
 	real := sandbox.Canonical(t.TempDir())
 	for name, body := range files {

@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !linux
 
 package sandbox
 
@@ -30,8 +30,11 @@ func (*VM) Command(context.Context, string, []string, string) (*exec.Cmd, error)
 	return nil, errNoVM
 }
 
+// Running reports false: there is no VM here.
+func (*VM) Running() bool { return false }
+
 // Close does nothing.
 func (*VM) Close() error { return nil }
 
 // RemoveVMVolumes fails: there is no VM backend here.
-func RemoveVMVolumes(string) ([]string, error) { return nil, errNoVM }
+func RemoveVMVolumes(string, string) ([]string, error) { return nil, errNoVM }

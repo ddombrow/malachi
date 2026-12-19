@@ -489,6 +489,7 @@ func Open(opts Options) (_ *Session, err error) {
 		s.jobs = newJobManager(filepath.Join(spillRoot(), "jobs-"+session.NewID()[:8]))
 	}
 	toolOpts.jobs = s.jobs
+	s.jobs.vms.store = vmStore(s.home)
 	s.jobs.bind(nil) // until the session can report events
 	tools, err := offeredTools(s.wrapTools(CodingTools(s.toolCwd, toolOpts)), opts.Tools)
 	if err != nil {

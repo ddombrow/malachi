@@ -1,12 +1,12 @@
+//go:build darwin || linux
+
 package coding
 
 import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,38 +17,42 @@ import (
 	"github.com/ddombrow/malachi/sandbox"
 )
 
-// runningVMs names the VMs the container tool has running.
-func runningVMs(t *testing.T) []string {
+// requireVM skips without a VM backend here, unless MALACHI_REQUIRE_VM is
+// set, where its absence fails. Sessions share an image store between
+// tests where the backend keeps images itself, so each does not pull them.
+func requireVM(t *testing.T) {
 	t.Helper()
-	out, err := exec.Command("container", "ls", "--quiet").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Fields(string(out))
-}
-
-// waitVM waits for the VM name to be running or not.
-func waitVM(t *testing.T, name string, running bool) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for slices.Contains(runningVMs(t), name) != running {
-		if time.Now().After(deadline) {
-			t.Fatalf("VM %s running = %v, want %v", name, !running, running)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
-func TestVMModeRunsCommandsAndReplacesTheVM(t *testing.T) {
 	if err := sandbox.VMAvailable(); err != nil {
 		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
 			t.Fatal(err)
 		}
 		t.Skipf("no VM here: %v", err)
 	}
+	if os.Getenv("MALACHI_VM_STORE") == "" {
+		if dir, err := os.UserCacheDir(); err == nil {
+			t.Setenv("MALACHI_VM_STORE", filepath.Join(dir, "malachi-test-vm"))
+		}
+	}
+}
+
+// waitVM waits for vm to be running or not.
+func waitVM(t *testing.T, vm *sandbox.VM, running bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for vm.Running() != running {
+		if time.Now().After(deadline) {
+			t.Fatalf("VM %s running = %v, want %v", vm.Name(), !running, running)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func TestVMModeRunsCommandsAndReplacesTheVM(t *testing.T) {
+	requireVM(t)
 	cwd, home := sandbox.Canonical(t.TempDir()), t.TempDir()
 	pol := sandbox.Build(sandbox.Config{Cwd: cwd, Home: home, VM: true, VMImage: "alpine:3.22", NoNet: true})
 	m := newJobManager(t.TempDir())
+	m.vms.store = vmStore(home)
 	closed := false
 	t.Cleanup(func() {
 		if !closed {
@@ -68,7 +72,7 @@ func TestVMModeRunsCommandsAndReplacesTheVM(t *testing.T) {
 	if b, err := os.ReadFile(cwd + "/made"); err != nil || string(b) != "hi\n" {
 		t.Fatalf("the command's file is not in the project: %q %v", b, err)
 	}
-	first := m.vms.current.vm.Name()
+	first := m.vms.current.vm
 
 	// A job keeps the first VM running after the policy moves on.
 	if _, err := run(t, bash, map[string]any{"command": "sleep 300", "description": "Waiting", "background": true}); err != nil {
@@ -78,7 +82,7 @@ func TestVMModeRunsCommandsAndReplacesTheVM(t *testing.T) {
 	if _, err := run(t, bash, map[string]any{"command": "true"}); err != nil {
 		t.Fatal(err)
 	}
-	second := m.vms.current.vm.Name()
+	second := m.vms.current.vm
 	if second == first {
 		t.Fatal("granting a root kept the VM, which was started without it")
 	}
@@ -92,12 +96,7 @@ func TestVMModeRunsCommandsAndReplacesTheVM(t *testing.T) {
 }
 
 func TestVMModeWorksOnACloneAndSyncsBack(t *testing.T) {
-	if err := sandbox.VMAvailable(); err != nil {
-		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
-			t.Fatal(err)
-		}
-		t.Skipf("no VM here: %v", err)
-	}
+	requireVM(t)
 	home, cwd := t.TempDir(), sandbox.Canonical(t.TempDir())
 	write(t, cwd, "a.txt", "alpha")
 	p := fake.New(
@@ -176,12 +175,7 @@ func TestVMModeWorksOnACloneAndSyncsBack(t *testing.T) {
 }
 
 func TestVMModeBringsCommitsBack(t *testing.T) {
-	if err := sandbox.VMAvailable(); err != nil {
-		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
-			t.Fatal(err)
-		}
-		t.Skipf("no VM here: %v", err)
-	}
+	requireVM(t)
 	w := gitWorkspace(t) // for its repository; the session makes its own clone
 	cwd := w.real
 	p := fake.New(
@@ -211,12 +205,7 @@ func TestVMModeBringsCommitsBack(t *testing.T) {
 }
 
 func TestVMModeWayOutFollowsTheSession(t *testing.T) {
-	if err := sandbox.VMAvailable(); err != nil {
-		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
-			t.Fatal(err)
-		}
-		t.Skipf("no VM here: %v", err)
-	}
+	requireVM(t)
 	cwd := sandbox.Canonical(t.TempDir())
 	// Offline: every request here is refused by the proxy before it would
 	// leave the computer.
@@ -293,19 +282,14 @@ func lastToolText(t *testing.T, s *Session) string {
 // kept for the project at top.
 func keepNoVolumes(t *testing.T, top string) {
 	t.Cleanup(func() {
-		if _, err := ResetVMVolumes(top); err != nil {
+		if _, err := ResetVMVolumes(Home(), top); err != nil {
 			t.Errorf("removing the test's VM volumes: %v", err)
 		}
 	})
 }
 
 func TestVMModeKeepsBuildFoldersBetweenSessions(t *testing.T) {
-	if err := sandbox.VMAvailable(); err != nil {
-		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
-			t.Fatal(err)
-		}
-		t.Skipf("no VM here: %v", err)
-	}
+	requireVM(t)
 	w := gitWorkspace(t) // a repository to run in
 	cwd := w.real
 	writeFile(t, filepath.Join(cwd, ".gitignore"), "node_modules/\n")

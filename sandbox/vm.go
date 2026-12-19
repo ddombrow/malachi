@@ -31,6 +31,10 @@ const VMProxy = "127.0.0.1:3128"
 type VMOptions struct {
 	Egress *VMEgress
 	Notify func(string)
+	// Store is a directory of malachi's own where a backend that keeps
+	// images and volumes itself keeps them (libkrun's; Apple's container
+	// tool keeps its own).
+	Store string
 }
 
 // VMEgress is a VM's way out. The VM has no network; a helper in it
