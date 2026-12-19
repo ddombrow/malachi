@@ -92,7 +92,7 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 	if mode != CodeModeOff {
 		var scriptOnly []*agent.Tool
 		if s.toolNames == nil || slices.Contains(s.toolNames, "git") {
-			scriptOnly = gitToolFor(s.Cwd(), s.toolOpts)
+			scriptOnly = s.wrapTools(gitToolFor(s.toolCwd, s.toolOpts))
 		}
 		tools = withScripts(core, scriptOnly, s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode)
 	}

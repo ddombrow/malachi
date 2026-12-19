@@ -275,7 +275,7 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 		// at a limit) ends the run whatever is queued; Abort keeps the
 		// queue for the next prompt. After a run that settled on its own
 		// this does nothing.
-		s.checkGit() // reported before the run is said to be over
+		s.afterWork() // reported before the run is said to be over
 		s.endRunIfIdle(ctx, true)
 	}()
 
@@ -290,6 +290,8 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 	if ctx.Err() != nil {
 		return
 	}
+	// The VM sees what you changed since the last run.
+	s.syncWorkspace()
 	s.diag.NewRun()
 	if ans != nil {
 		budget.setAnswerTool(ans.tool.Name)
@@ -334,7 +336,7 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 				continue
 			}
 		}
-		s.checkGit() // reported before the run is said to be over
+		s.afterWork() // reported before the run is said to be over
 		if h := s.hooks; h != nil && h.beforeSettle != nil {
 			h.beforeSettle()
 		}

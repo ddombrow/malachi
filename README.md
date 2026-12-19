@@ -219,6 +219,10 @@ to cancel, and use `/help` for the full command list.
 | `/allow-read <dir>` | Let the model read an existing directory in your home for this session only |
 | `/allow-write <dir>` | Add an existing directory as writable for this session only |
 | `/network [on\|off]` | Switch commands' network access for this session (`ctrl+o` toggles it) |
+| `/changes` | VM mode: list the changes from the VM held for you |
+| `/apply [paths]` | VM mode: bring held changes into the project (all without paths) |
+| `/discard [paths]` | VM mode: put the project's version back in the VM (all without paths) |
+| `/review [on\|off]` | VM mode: hold every change from the VM until you apply it |
 | `/mcp [server]`, `/mcp restart <server>` | Show MCP servers; restart one now |
 | `/sidebar` | Show or hide the sidebar (`ctrl+s`) |
 | `/diff` | Show or hide uncommitted changes beside the transcript (`ctrl+g`): a summary of the files, then each file's diff with an `[ ask ]` that puts it in the prompt |
@@ -1275,14 +1279,45 @@ What it does not stop:
 `-sandbox vm`, or `"vm": true` in the `sandbox` settings, runs shell commands
 and background jobs in a Linux VM of the session's own, through Apple's
 [container](https://github.com/apple/container) tool (macOS on Apple
-silicon; run `container system start` once). The VM sees the project at its
-own path, plus the roots you granted in settings or with `/allow-read` and
-`/allow-write`, and nothing else of your computer: none of the built-in
-toolchain and cache directories, no home directory but its own. Hidden
-directories inside the project are covered with empty ones; a hidden file
-inside it keeps the VM from starting. With the network off the VM has only
-its own loopback. Commands run as your user id, so files they write are
-yours.
+silicon; run `container system start` once), and has the session work on a
+copy of the project rather than the project.
+
+**The clone.** When the session opens, malachi clones the project (the
+repository holding the working directory, or the directory itself) into
+the temp directory. The clone is APFS copy-on-write, so it takes no space
+until something changes. Hidden paths are left out. The VM sees the clone
+at the project's own path, and the file tools read and write the clone,
+so the model sees only the project's paths. The VM also sees the roots you
+granted in settings or with `/allow-read` and `/allow-write`, and nothing
+else of your computer: none of the built-in toolchain and cache
+directories, no home directory but its own. With the network off it has
+only its own loopback. Commands run as your user id.
+
+**Syncing.** When a run starts, what you changed in the project reaches the
+clone. When a run settles, or a background job ends, what changed in the
+clone reaches the project, except:
+
+- a file you changed too (a conflict, never overwritten);
+- a path that runs things outside the VM without anyone choosing to run it,
+  or by habit: `.envrc`, editor and agent settings (`.vscode/`, `.zed/`,
+  `.idea/`, `.claude/`, `.mcp.json`, `AGENTS.md`), CI and hook managers,
+  `Makefile` and its kin, `package.json` when its scripts change, and links
+  out of the project. `"vmHeldPaths"` adds to the list;
+- everything, with review on (`"vmReview": true`, or `/review on` for a
+  session).
+
+Those are held: malachi lists them, `/changes` shows them again, `/apply`
+brings them into the project and `/discard` puts the project's version back
+in the VM (both take paths, or nothing for all). Over RPC: the
+`workspace_synced` event, and `get_workspace`, `apply_changes` and
+`discard_changes` (`{"paths": [...]}`, or none for all) and `set_review`
+(`{"enabled": true}`). A session that ends with changes held keeps its
+clone and says where.
+
+What git ignores is not synced (build output made in the VM stays there),
+and neither is `.git`: commits made in the VM stay in the clone, and what
+they changed arrives in the project as uncommitted changes. Hooks and
+configuration written there never reach your repository.
 
 `"vmImage"` names the image (default `buildpack-deps:bookworm-scm`: bash,
 git and curl, no compilers); pick one with the toolchains the project
@@ -1291,11 +1326,9 @@ first time, and stops when the session ends. Its mounts and network are
 fixed when it starts, so turning the network on, granting a root or plan
 mode starts a new one; the old one stops once its jobs have.
 
-Only shell commands move. The file tools, git, scripts' tool calls and MCP
-servers run on your computer under the sandbox as before, and `-exec` refuses
-VM mode. The project is mounted read-write, so what commands write there is
-written at once, as without the VM; a step that reviews changes before they
-reach the project is planned (`docs/plans/microvm.md`).
+Git (the script tool), MCP servers and scripts' other tool calls run on
+your computer under the sandbox as before, on the clone; `-exec` refuses
+VM mode. See `docs/plans/microvm.md` for what is still to come.
 
 Failures with nowhere else to go — panics, provider errors, and failures to
 write the session file — are appended to `~/.malachi/logs/agent.jsonl`, one

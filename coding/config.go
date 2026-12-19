@@ -424,6 +424,11 @@ type SandboxSettings struct {
 	// compilers. Experimental.
 	VM      bool   `json:"vm,omitempty"`
 	VMImage string `json:"vmImage,omitempty"`
+	// VMReview holds every change the session makes in VM mode until you
+	// apply it (/review switches it for a session). VMHeldPaths add to the
+	// paths whose changes always wait for you (DefaultHeldPaths).
+	VMReview    bool     `json:"vmReview,omitempty"`
+	VMHeldPaths []string `json:"vmHeldPaths,omitempty"`
 }
 
 // SandboxConfig is the sandbox these settings describe for a project in cwd,

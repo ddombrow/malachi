@@ -1,10 +1,17 @@
 # Commands in a microVM
 
-Stage 1 is built: `-sandbox vm` (or `"sandbox": {"vm": true}`) runs shell
-commands and background jobs in an Apple `container` VM of the session's
-own, with the project and granted roots mounted directly (`sandbox/vm.go`,
-`sandbox/vm_darwin.go`, `coding/vm.go`). The rest is still to do. This plan runs commands in a lightweight virtual machine, one
-for each session, and brings their changes back to the project through a
+Stages 1 and 2 are built, but for bringing commits back. `-sandbox vm`
+(or `"sandbox": {"vm": true}`) runs shell commands and background jobs in
+an Apple `container` VM of the session's own (`sandbox/vm.go`,
+`sandbox/vm_darwin.go`, `coding/vm.go`). The session works on an APFS clone
+of the project that the VM sees at the project's path, with file tools
+mapped onto it, synced both ways when a run starts and settles, and held
+changes settled with `/apply`, `/discard` and `/review`
+(`coding/workspace.go`). `.git` is not synced yet: commits stay in the
+clone and arrive as uncommitted changes. The rest is still to do.
+
+This plan runs commands in a lightweight virtual machine, one for each
+session, and brings their changes back to the project through a
 checked step. The Seatbelt and Landlock sandboxes stay as the fallback.
 
 ## Why

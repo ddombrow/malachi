@@ -30,6 +30,10 @@ const helpText = `Commands:
   /allow-read <dir>   allow reading a directory in your home for this session
   /allow-write <dir>  allow writes to a directory for this session
   /network [on|off]   show, or turn commands' network access on or off (ctrl+o)
+  /changes            VM mode: list the changes from the VM held for you
+  /apply [paths|all]  VM mode: bring held changes into the project
+  /discard [paths|all] VM mode: put the project's version back in the VM
+  /review [on|off]    VM mode: hold every change from the VM until you apply it
   /skills             list skills: the model reads one when a task matches
   /skill:<name> [msg] send a skill's instructions, with msg as the request
   /mcp [server]       show MCP servers: status, roots, tools
@@ -148,6 +152,34 @@ func (m *model) command(line string) tea.Cmd {
 		return m.printDim(fmt.Sprintf("Added writable root %s for this session. Model-run tools can modify or delete its contents.", root))
 	case "network":
 		return m.networkCommand(arg)
+	case "changes":
+		st, ok := m.s.Workspace()
+		if !ok {
+			return m.printErr(errors.New("no clone of the project: that is VM mode (-sandbox vm)"))
+		}
+		if len(st.Held) == 0 {
+			return m.printDim("no changes from the VM are held")
+		}
+		return m.printDim(coding.WorkspaceSyncedEvent{Held: st.Held}.Notice())
+	case "apply", "discard":
+		var paths []string
+		if arg != "" && arg != "all" {
+			paths = strings.Fields(arg)
+		}
+		resolve, verb := m.s.ApplyChanges, "applied"
+		if name == "discard" {
+			resolve, verb = m.s.DiscardChanges, "discarded"
+		}
+		done, err := resolve(paths)
+		if err != nil {
+			return m.printErr(err)
+		}
+		if len(done) == 0 {
+			return m.printDim("no changes from the VM are held")
+		}
+		return m.printDim(verb + ": " + strings.Join(done, ", "))
+	case "review":
+		return m.reviewCommand(arg)
 	case "diff":
 		return m.toggleDiff()
 	case "sidebar":
@@ -669,6 +701,30 @@ func (m *model) networkCommand(arg string) tea.Cmd {
 		return m.printDim(state() + ", from the next command, for this session")
 	}
 	return m.printErr(fmt.Errorf("usage: /network [on|off]"))
+}
+
+func (m *model) reviewCommand(arg string) tea.Cmd {
+	st, ok := m.s.Workspace()
+	if !ok {
+		return m.printErr(errors.New("no clone of the project: that is VM mode (-sandbox vm)"))
+	}
+	switch strings.ToLower(arg) {
+	case "":
+		if st.Review {
+			return m.printDim("review on: changes from the VM wait for /apply (/review off to bring them automatically)")
+		}
+		return m.printDim("review off: changes from the VM reach the project when a run ends, but for conflicts and paths that run things (/review on to hold them all)")
+	case "on", "off":
+		on := strings.EqualFold(arg, "on")
+		if err := m.s.SetReview(on); err != nil {
+			return m.printErr(err)
+		}
+		if on {
+			return m.printDim("review on for this session: changes from the VM wait for /apply")
+		}
+		return m.printDim("review off for this session: changes from the VM reach the project when a run ends")
+	}
+	return m.printErr(errors.New("usage: /review [on|off]"))
 }
 
 // describeSkills lists the session's skills and what was skipped.

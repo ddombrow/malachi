@@ -197,6 +197,56 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			return
 		}
 		sv.ok(id, typ, sandboxOf(s.Sandbox()))
+	case "get_workspace":
+		// A malachi extension: in VM mode, the clone of the project the
+		// session works on, and the changes from it held for the user.
+		st, ok := s.Workspace()
+		if !ok {
+			sv.fail(id, typ, "no clone of the project: that is VM mode (-sandbox vm)")
+			return
+		}
+		sv.ok(id, typ, st)
+	case "apply_changes", "discard_changes":
+		// Malachi extensions: settle held changes at paths, or all of them
+		// without paths. Answers with the workspace as it is then.
+		var paths []string
+		if raw, present := cmd["paths"]; present {
+			list, ok := raw.([]any)
+			if !ok {
+				sv.fail(id, typ, "paths must be an array of strings")
+				return
+			}
+			for _, p := range list {
+				str, ok := p.(string)
+				if !ok || str == "" {
+					sv.fail(id, typ, "paths must be an array of strings")
+					return
+				}
+				paths = append(paths, str)
+			}
+		}
+		resolve := s.ApplyChanges
+		if typ == "discard_changes" {
+			resolve = s.DiscardChanges
+		}
+		if _, err := resolve(paths); err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		st, _ := s.Workspace()
+		sv.ok(id, typ, st)
+	case "set_review":
+		on, ok := cmd["enabled"].(bool)
+		if !ok {
+			sv.fail(id, typ, "enabled must be a boolean")
+			return
+		}
+		if err := s.SetReview(on); err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		st, _ := s.Workspace()
+		sv.ok(id, typ, st)
 	case "add_writable_root":
 		path, err := requiredString(cmd, "path")
 		if err != nil {

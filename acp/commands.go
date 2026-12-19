@@ -18,6 +18,10 @@ var commands = []command{
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "codemode", Description: "Show or set the code mode: off, on, explore (read, grep and glob only through scripts), or strict (only the script tool is offered)", Input: &commandInput{Hint: "off, on, explore or strict"}},
 	{Name: "plan", Description: "Show, or set, plan mode: a read-only workspace, and no write or edit tools", Input: &commandInput{Hint: "on or off"}},
+	{Name: "changes", Description: "VM mode: list the changes from the VM held for you"},
+	{Name: "apply", Description: "VM mode: bring held changes from the VM into the project", Input: &commandInput{Hint: "paths, or all"}},
+	{Name: "discard", Description: "VM mode: put the project's version of held changes back in the VM", Input: &commandInput{Hint: "paths, or all"}},
+	{Name: "review", Description: "VM mode: show, or set, whether every change from the VM waits for /apply", Input: &commandInput{Hint: "on or off"}},
 	{Name: "autocompact", Description: "Show or set, for this session, the room automatic compaction keeps for the reply", Input: &commandInput{Hint: "tokens or default"}},
 }
 
@@ -103,6 +107,50 @@ func (as *acpSession) command(name, arg string) {
 			msg = "Plan mode is now " + planModeWord(on) + ", from the next prompt."
 		default:
 			msg = "Usage: /plan [on|off]"
+		}
+	case "changes":
+		switch st, ok := as.s.Workspace(); {
+		case !ok:
+			msg = "No clone of the project: that is VM mode (-sandbox vm)."
+		case len(st.Held) == 0:
+			msg = "No changes from the VM are held."
+		default:
+			msg = "```text\n" + coding.WorkspaceSyncedEvent{Held: st.Held}.Notice() + "\n```"
+		}
+	case "apply", "discard":
+		var paths []string
+		if arg != "" && arg != "all" {
+			paths = strings.Fields(arg)
+		}
+		resolve, verb := as.s.ApplyChanges, "Applied"
+		if name == "discard" {
+			resolve, verb = as.s.DiscardChanges, "Discarded"
+		}
+		done, err := resolve(paths)
+		switch {
+		case err != nil:
+			msg = "Not done: " + err.Error()
+		case len(done) == 0:
+			msg = "No changes from the VM are held."
+		default:
+			msg = verb + ": " + strings.Join(done, ", ")
+		}
+	case "review":
+		switch strings.ToLower(arg) {
+		case "":
+			if st, ok := as.s.Workspace(); !ok {
+				msg = "No clone of the project: that is VM mode (-sandbox vm)."
+			} else {
+				msg = "Review is " + planModeWord(st.Review) + ". Set it with /review on or /review off."
+			}
+		case "on", "off":
+			if err := as.s.SetReview(strings.EqualFold(arg, "on")); err != nil {
+				msg = "Not changed: " + err.Error()
+				break
+			}
+			msg = "Review is now " + strings.ToLower(arg) + " for this session."
+		default:
+			msg = "Usage: /review [on|off]"
 		}
 	case "autocompact":
 		switch strings.ToLower(arg) {

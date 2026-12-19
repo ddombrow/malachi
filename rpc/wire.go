@@ -410,6 +410,9 @@ func eventJSON(e any) ([]byte, error) {
 	if jc, ok := e.(coding.JobsChangedEvent); ok {
 		return json.Marshal(map[string]any{"type": "jobs_changed", "jobs": jobsOf(jc.State)})
 	}
+	if ws, ok := e.(coding.WorkspaceSyncedEvent); ok {
+		return json.Marshal(map[string]any{"type": "workspace_synced", "applied": nonNil(ws.Applied), "held": ws.Held, "kept": ws.Kept})
+	}
 	if gc, ok := e.(coding.GitHooksChangedEvent); ok {
 		return json.Marshal(map[string]any{"type": "git_hooks_changed", "repo": gc.Repo, "changes": gc.Changes})
 	}
@@ -422,4 +425,12 @@ func eventJSON(e any) ([]byte, error) {
 		return json.Marshal(fields)
 	}
 	return raw, nil
+}
+
+// nonNil is s, or an empty slice for nil, so JSON says [] rather than null.
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
 }

@@ -50,6 +50,15 @@ func (as *acpSession) event(e any) {
 		as.update(as.toolEnd(e.ToolCallID, e.ToolName, e.Result, e.IsError))
 	case coding.AgentSettledEvent:
 		as.finish()
+	case coding.WorkspaceSyncedEvent:
+		if len(e.Held) == 0 {
+			break // the changes are in the project, where the editor sees them
+		}
+		if as.sv.clientCaps().Session.Notices != nil {
+			as.update(noticeUpdate{SessionUpdate: "notice", Severity: "warning", Title: "Changes from the VM are held", Description: e.Notice()})
+		} else {
+			as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock("\n\n**" + e.Notice() + "**\n\n")})
+		}
 	case coding.GitHooksChangedEvent:
 		if as.sv.clientCaps().Session.Notices != nil {
 			as.update(noticeUpdate{SessionUpdate: "notice", Severity: "warning", Title: "A command changed what git runs outside the sandbox", Description: e.Notice()})

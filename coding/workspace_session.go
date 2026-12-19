@@ -1,0 +1,107 @@
+package coding
+
+import (
+	"errors"
+	"os"
+	"slices"
+
+	"github.com/ddombrow/malachi/agent"
+)
+
+// workspaceTools are the tools that work on files, and so on the clone in
+// VM mode. bash and jobs run in the VM, which sees the clone at the
+// project's paths already.
+var workspaceTools = []string{"read", "grep", "glob", "edit", "write", "git"}
+
+// openWorkspace is the clone a VM-mode session in cwd works on: prev, the
+// replaced session's, when it is of the same project, otherwise a new one
+// of the repository holding cwd, or of cwd outside one.
+func openWorkspace(prev *workspace, cwd string, hidden []string, settings *Settings) (*workspace, error) {
+	top := cwd
+	if repo, ok := findRepo(cwd); ok {
+		if home, err := os.UserHomeDir(); err != nil || !withinPath(canonicalPath(home), repo.Top) {
+			top = repo.Top
+		}
+	}
+	if prev != nil && prev.real == top {
+		return prev, nil
+	}
+	held := append(slices.Clone(DefaultHeldPaths), settings.Sandbox.VMHeldPaths...)
+	return newWorkspace(top, hidden, held, settings.Sandbox.VMReview)
+}
+
+// wrapTools has the file tools among tools work on the clone in VM mode.
+func (s *Session) wrapTools(tools []*agent.Tool) []*agent.Tool {
+	if s.work == nil {
+		return tools
+	}
+	out := slices.Clone(tools)
+	for i, t := range out {
+		if slices.Contains(workspaceTools, t.Name) {
+			out[i] = s.work.wrap(t)
+		}
+	}
+	return out
+}
+
+// syncWorkspace brings changes between the project and the clone, and
+// reports what reached the project and what is held.
+func (s *Session) syncWorkspace() {
+	if s.work == nil {
+		return
+	}
+	applied, heldChanged := s.work.sync()
+	if len(applied) > 0 || heldChanged {
+		s.emit(WorkspaceSyncedEvent{Applied: applied, Held: s.work.state().Held})
+	}
+}
+
+var errNoWorkspace = errors.New("the session is not working on a clone of the project: that is VM mode (-sandbox vm)")
+
+// Workspace reports the clone the session works on; ok is false outside VM
+// mode.
+func (s *Session) Workspace() (st WorkspaceState, ok bool) {
+	if s.work == nil {
+		return WorkspaceState{}, false
+	}
+	return s.work.state(), true
+}
+
+// ApplyChanges brings held changes at paths, or all of them, from the
+// clone into the project, and returns the project paths it changed. It is
+// for the user: no tool calls it.
+func (s *Session) ApplyChanges(paths []string) ([]string, error) {
+	return s.resolveChanges(paths, true)
+}
+
+// DiscardChanges puts the project's version of held changes at paths, or
+// all of them, back in the clone. It is for the user: no tool calls it.
+func (s *Session) DiscardChanges(paths []string) ([]string, error) {
+	return s.resolveChanges(paths, false)
+}
+
+func (s *Session) resolveChanges(paths []string, toProject bool) ([]string, error) {
+	if s.work == nil {
+		return nil, errNoWorkspace
+	}
+	done, err := s.work.resolve(paths, toProject)
+	if len(done) > 0 {
+		ev := WorkspaceSyncedEvent{Held: s.work.state().Held}
+		if toProject {
+			ev.Applied = done
+		}
+		s.emit(ev)
+	}
+	return done, err
+}
+
+// SetReview turns review on or off: on, nothing the session changes reaches
+// the project until the user applies it. It is for the user: no tool calls
+// it.
+func (s *Session) SetReview(on bool) error {
+	if s.work == nil {
+		return errNoWorkspace
+	}
+	s.work.setReview(on)
+	return nil
+}

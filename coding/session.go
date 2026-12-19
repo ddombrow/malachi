@@ -101,6 +101,8 @@ type Options struct {
 	// git is the replaced session's watch on what git runs, so a change
 	// made just before /new is still reported.
 	git *gitWatch
+	// work is the replaced session's clone of the project, in VM mode.
+	work *workspace
 }
 
 // Session is the coding-agent environment around a Harness: tools rooted at
@@ -131,13 +133,18 @@ type Session struct {
 	// planMode is whether plan mode is on; planTmp is the private temp
 	// directory it writes to, and planRoots what it keeps readable. See
 	// planmode.go.
-	planMode   bool
-	planTmp    string
-	planRoots  []string
-	codeMode   codeModeCounter
-	mcp        *MCPManager
-	jobs       *jobManager // background jobs; nil once handed to a reopened session
-	git        *gitWatch   // what git runs outside the sandbox; see gitwatch.go
+	planMode  bool
+	planTmp   string
+	planRoots []string
+	codeMode  codeModeCounter
+	mcp       *MCPManager
+	jobs      *jobManager // background jobs; nil once handed to a reopened session
+	git       *gitWatch   // what git runs outside the sandbox; see gitwatch.go
+	// work is the clone of the project the session works on in VM mode,
+	// and toolCwd the clone's counterpart of cwd, where tools work; see
+	// workspace.go. Without VM mode, work is nil and toolCwd is cwd.
+	work       *workspace
+	toolCwd    string
 	header     []*session.Entry
 	persistErr error
 	diag       *Diagnostics
@@ -285,7 +292,8 @@ func newSessionPath(dir string) string {
 }
 
 // Open builds a coding session, resuming one if requested.
-func Open(opts Options) (*Session, error) {
+func Open(opts Options) (_ *Session, err error) {
+	opened := false
 	switch strings.ToLower(strings.TrimSpace(opts.Trust)) {
 	case "", "yes", "no":
 		if opts.Trust != "" {
@@ -408,21 +416,48 @@ func Open(opts Options) (*Session, error) {
 	// never deletes files the new one points at.
 	sweepSpill(spillRoot(), time.Now())
 	s.spillDir = filepath.Join(spillRoot(), sessionID+"-"+session.NewID()[:8])
-	sbCfg := opts.Settings.SandboxConfig(cwd, opts.Home)
-	addRepoRoots(&sbCfg, cwd)
 	s.skillFilter = opts.Skills
 	s.skills = s.findSkills()
 	s.skillRoots = skillRoots(s.skills.Skills)
-	sbCfg.Readable = append(sbCfg.Readable, s.skillRoots...)
-	if err := applySandboxOverrides(&sbCfg, opts.Sandbox, opts.Network, opts.Loopback); err != nil {
+	sandboxFor := func(dir string) (sandbox.Config, error) {
+		c := opts.Settings.SandboxConfig(dir, opts.Home)
+		addRepoRoots(&c, dir)
+		c.Readable = append(c.Readable, s.skillRoots...)
+		return c, applySandboxOverrides(&c, opts.Sandbox, opts.Network, opts.Loopback)
+	}
+	sbCfg, err := sandboxFor(cwd)
+	if err != nil {
 		return nil, err
 	}
+	s.toolCwd = cwd
+	if sbCfg.VM && !sbCfg.Disabled {
+		// In VM mode the session works on a clone of the project, under
+		// the same rules as the project would be.
+		if s.work, err = openWorkspace(opts.work, cwd, sandbox.Build(sbCfg).Hidden, opts.Settings); err != nil {
+			return nil, err
+		}
+		if s.work != opts.work {
+			// A clone made for a session that fails to open is nobody's.
+			defer func() {
+				if !opened {
+					_ = os.RemoveAll(s.work.dir)
+				}
+			}()
+		}
+		s.toolCwd = s.work.toClone(cwd)
+		if sbCfg, err = sandboxFor(s.toolCwd); err != nil {
+			return nil, err
+		}
+	}
 	s.sandboxSet, s.networkSet, s.loopbackSet, s.sandbox = opts.Sandbox, opts.Network, opts.Loopback, sandbox.Build(sbCfg)
+	if s.work != nil {
+		s.sandbox.VMPaths = map[string]string{s.work.clone: s.work.real}
+	}
 	toolOpts := opts.Settings.ToolOptions()
 	toolOpts.SpillDir = s.spillDir
 	toolOpts.Sandbox = s.sandboxPolicy
 	toolOpts.planTemp = s.planTempDir
-	s.planTmp, s.planRoots = planTempDirFor(s.spillDir), planRootsOf(cwd)
+	s.planTmp, s.planRoots = planTempDirFor(s.spillDir), planRootsOf(s.toolCwd)
 	s.planMode = opts.Settings.PlanMode
 	if opts.PlanMode != nil {
 		s.planMode = *opts.PlanMode
@@ -440,7 +475,7 @@ func Open(opts Options) (*Session, error) {
 	}
 	toolOpts.jobs = s.jobs
 	s.jobs.bind(nil) // until the session can report events
-	tools, err := offeredTools(CodingTools(cwd, toolOpts), opts.Tools)
+	tools, err := offeredTools(s.wrapTools(CodingTools(s.toolCwd, toolOpts)), opts.Tools)
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +508,7 @@ func Open(opts Options) (*Session, error) {
 			cfg, err = LoadMCPConfig(s.home)
 			cfg = cfg.with(opts.ExtraMCPServers)
 		}
-		s.mcp = newMCPManager(cfg, err, cwd, toolOpts, s.sandboxPolicy, s.diag)
+		s.mcp = newMCPManager(cfg, err, s.toolCwd, toolOpts, s.sandboxPolicy, s.diag)
 	}
 	s.mcp.bind(s.sandboxPolicy, nil, codeMode)
 	s.mcp.setReadOnly(s.planMode)
@@ -582,6 +617,7 @@ func Open(opts Options) (*Session, error) {
 	// used to stay blank until the first reply arrived. Size it locally now,
 	// once the sampler it feeds exists.
 	s.estimateContext()
+	opened = true
 	return s, nil
 }
 
@@ -1107,6 +1143,15 @@ func (s *Session) Close() {
 	if s.jobs != nil {
 		s.jobs.Close()
 	}
+	if s.work != nil {
+		// What the last commands and jobs left reaches the project, or is
+		// held; a clone holding changes is kept, and named.
+		s.syncWorkspace()
+		if kept := s.work.close(); kept != "" {
+			s.emit(WorkspaceSyncedEvent{Held: s.work.state().Held, Kept: kept})
+			s.Flush() // the last word, before the bus closes
+		}
+	}
 	s.bus.close()
 	_ = os.RemoveAll(s.spillDir)
 }
@@ -1144,14 +1189,14 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 		opts.Model = s.Provider().Name + "/" + s.Model()
 		opts.ThinkingLevel = s.ThinkingLevel()
 	}
-	opts.mcp, opts.jobs, opts.git = s.mcp, s.jobs, s.git
+	opts.mcp, opts.jobs, opts.git, opts.work = s.mcp, s.jobs, s.git, s.work
 	next, err := Open(opts)
 	if err != nil {
 		s.mcp.bind(s.sandboxPolicy, s.mcpChanged, s.CodeMode().Enabled)
 		s.jobs.bind(s.jobsChanged)
 		return nil, err
 	}
-	s.mcp, s.jobs = nil, nil // handed over
+	s.mcp, s.jobs, s.work = nil, nil, nil // handed over
 	s.Close()
 	return next, nil
 }
@@ -1343,7 +1388,14 @@ func withinPath(path, root string) bool {
 
 func (s *Session) jobsChanged() {
 	s.emit(JobsChangedEvent{State: s.Jobs()})
-	s.checkGit() // a job that ended may have left something behind
+	s.afterWork() // a job that ended may have left something behind
+}
+
+// afterWork reports what commands left: changes from the VM, and what they
+// changed in what git runs.
+func (s *Session) afterWork() {
+	s.syncWorkspace()
+	s.checkGit()
 }
 
 // checkGit reports what commands changed in what git runs outside the

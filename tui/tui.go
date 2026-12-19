@@ -652,6 +652,14 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		m.syncMCP(ev.State)
 	case coding.JobsChangedEvent:
 		m.syncJobs(ev.State)
+	case coding.WorkspaceSyncedEvent:
+		notice := ev.Notice()
+		if len(ev.Held) == 0 {
+			return m.printDim(notice)
+		}
+		return m.print(func(r *renderer) string {
+			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
+		})
 	case coding.GitHooksChangedEvent:
 		notice := ev.Notice()
 		return m.print(func(r *renderer) string {
