@@ -21,7 +21,11 @@ func cloneInto(src *os.File, root *os.Root, name string, perm os.FileMode) error
 	}
 	defer dir.Close()
 	if unix.Fclonefileat(int(src.Fd()), int(dir.Fd()), filepath.Base(name), unix.CLONE_NOFOLLOW) == nil {
-		return root.Chmod(name, perm)
+		err := root.Chmod(name, perm)
+		if err != nil {
+			_ = root.Remove(name)
+		}
+		return err
 	}
 	return copyInto(src, root, name, perm, nil)
 }

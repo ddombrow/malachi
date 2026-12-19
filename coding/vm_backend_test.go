@@ -497,3 +497,27 @@ func TestStoppingAVMJobStopsWhatItStarted(t *testing.T) {
 		t.Fatalf("%s of the job's processes still run in the VM", out)
 	}
 }
+
+func TestRunCommandInAVMReadsTheProjectOnlyThroughTheClone(t *testing.T) {
+	requireVM(t)
+	home, cwd := t.TempDir(), sandbox.Canonical(t.TempDir())
+	writeFile(t, filepath.Join(cwd, "sub", "a.txt"), "a")
+	keepNoVolumes(t, cwd)
+	settings := &Settings{}
+	settings.Sandbox.VMImage = "alpine:3.22"
+	var out bytes.Buffer
+	// A readable folder of the project is the clone's, which the command
+	// writes, and not the project's own mounted over it.
+	res, err := RunCommand(t.Context(), CommandOptions{
+		Cwd: cwd, Home: home, Settings: settings, Sandbox: "vm", Readable: []string{"sub"}, Output: &out,
+	}, "sh", "-c", "echo b > sub/b.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 {
+		t.Fatalf("exit %d: %s", res.ExitCode, out.String())
+	}
+	if got := readFile(t, filepath.Join(cwd, "sub", "b.txt")); got != "b\n" {
+		t.Fatalf("sub/b.txt in the project: %q", got)
+	}
+}

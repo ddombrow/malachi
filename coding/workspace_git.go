@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -166,6 +167,40 @@ func readSmall(dir, rel string) (string, error) {
 	var buf [256]byte
 	n, _ := f.Read(buf[:])
 	return strings.TrimSpace(string(buf[:n])), nil
+}
+
+// maxIndex bounds the clone's index malachi copies to read.
+const maxIndex = 1 << 30
+
+// copyCloneIndex copies the clone's index into a file of malachi's own and
+// returns its path; with no index, the path of none.
+func (w *workspace) copyCloneIndex() (string, error) {
+	dst := filepath.Join(w.dir, "vm-index")
+	_ = os.Remove(dst)
+	src, err := openIn(w.clone, filepath.Join(".git", "index"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return dst, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("cannot read the VM's git index: %w", err)
+	}
+	defer src.Close()
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	n, err := io.Copy(f, io.LimitReader(src, maxIndex+1))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && n > maxIndex {
+		err = errors.New("the VM's git index is too large")
+	}
+	if err != nil {
+		_ = os.Remove(dst)
+		return "", err
+	}
+	return dst, nil
 }
 
 func openNoLinks(dir, rel string) (*os.File, error) { return openIn(dir, rel) }
@@ -371,7 +406,15 @@ func (w *workspace) commitsToClone(realNow, cloneNow gitHead) error {
 		if err != nil {
 			return err
 		}
-		env = append(env, "GIT_INDEX_FILE="+filepath.Join(w.clone, ".git", "index"))
+		// A copy of the VM's index, made through the clone's root: git
+		// opens GIT_INDEX_FILE as a path, which a link there would take
+		// anywhere.
+		index, err := w.copyCloneIndex()
+		if err != nil {
+			return err
+		}
+		defer os.Remove(index)
+		env = append(env, "GIT_INDEX_FILE="+index)
 		if _, err := w.runGit(env, nil, "diff-index", "--cached", "--quiet", cloneNow.sha); err != nil {
 			w.heldCommits = &HeldCommits{Branch: shortBranch(cloneNow.ref), Reason: "staged", Detail: "the VM has staged changes, so your commits wait to reach it"}
 			return nil

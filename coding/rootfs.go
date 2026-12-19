@@ -3,9 +3,11 @@ package coding
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // The clone is the VM's to write, while malachi reads and writes it on the
@@ -72,20 +74,50 @@ func writeUnder(dir, rel string, data []byte, perm os.FileMode) error {
 	return err
 }
 
-// openIn opens the regular file rel under dir, through no link out of dir.
+// openIn opens the regular file rel under dir, through no link out of dir
+// and not through a link at rel itself. Opening does not wait: a FIFO the
+// VM put there would otherwise hold malachi until someone wrote to it.
 func openIn(dir, rel string) (*os.File, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	// The root follows a link at rel within it, O_NOFOLLOW or not: what
+	// was opened must be what was there before, which was no link.
+	before, err := root.Lstat(rel)
 	if err != nil {
 		return nil, err
 	}
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+	if !before.Mode().IsRegular() {
+		return nil, &os.PathError{Op: "open", Path: filepath.Join(dir, rel), Err: os.ErrInvalid}
+	}
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
 		f.Close()
 		return nil, &os.PathError{Op: "open", Path: filepath.Join(dir, rel), Err: os.ErrInvalid}
 	}
 	return f, nil
+}
+
+// errTooBig is a file past what readIn was asked to read.
+var errTooBig = errors.New("file too large")
+
+// readIn reads the regular file rel under dir as openIn opens it, and
+// fails with errTooBig past max bytes: a file the VM grows as it is read
+// cannot make malachi read without end.
+func readIn(dir, rel string, max int64) ([]byte, error) {
+	f, err := openIn(dir, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err == nil && int64(len(data)) > max {
+		err = errTooBig
+	}
+	return data, err
 }

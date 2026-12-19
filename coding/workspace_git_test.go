@@ -215,3 +215,19 @@ func TestVMModeRefusesALinkedWorktree(t *testing.T) {
 		t.Fatalf("a linked worktree was cloned: %v", err)
 	}
 }
+
+func TestTheClonesIndexIsReadThroughNoLink(t *testing.T) {
+	w := gitWorkspace(t)
+	outside := filepath.Join(t.TempDir(), "index")
+	writeFile(t, outside, "not the VM's")
+	index := filepath.Join(w.clone, ".git", "index")
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, index); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := w.copyCloneIndex(); err == nil {
+		t.Fatalf("copied the index through a link out of the clone, to %s", p)
+	}
+}

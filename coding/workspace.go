@@ -398,7 +398,7 @@ func (w *workspace) sync() (applied []string, commits int, heldChanged bool) {
 				applied = append(applied, filepath.Join(w.real, filepath.FromSlash(rel)))
 			}
 		default: // both
-			if sameContent(filepath.Join(w.real, rel), filepath.Join(w.clone, rel)) {
+			if w.sameContent(rel) {
 				w.record(rel)
 			} else {
 				w.held[rel] = w.heldChange(rel, nowClone, "conflict", "")
@@ -420,7 +420,7 @@ func (w *workspace) holdReason(rel string) (reason, detail string) {
 		return "review", ""
 	}
 	if heldPath(w.heldPaths, rel) {
-		if isPackageJSON(rel) && !scriptsChanged(filepath.Join(w.real, rel), filepath.Join(w.clone, rel)) {
+		if isPackageJSON(rel) && !w.scriptsChanged(rel) {
 			return "", ""
 		}
 		return "held", ""
@@ -482,18 +482,23 @@ func linkLeaves(rel, target string) bool {
 
 func isPackageJSON(rel string) bool { return strings.EqualFold(path.Base(rel), "package.json") }
 
-// scriptsChanged reports whether two package.json files differ in what
-// runs things (runningKeys), or cannot be compared.
-func scriptsChanged(a, b string) bool {
-	read := func(p string) ([]byte, bool) {
-		data, err := os.ReadFile(p)
+// maxPackageJSON is the largest package.json compared: past it, the two
+// sides cannot be told the same.
+const maxPackageJSON = 16 << 20
+
+// scriptsChanged reports whether the package.json at rel differs, between
+// the project and the clone, in what runs things (runningKeys), or cannot
+// be compared.
+func (w *workspace) scriptsChanged(rel string) bool {
+	read := func(dir string) ([]byte, bool) {
+		data, err := readIn(dir, filepath.FromSlash(rel), maxPackageJSON)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, true
 		}
 		return data, err == nil
 	}
-	da, okA := read(a)
-	db, okB := read(b)
+	da, okA := read(w.real)
+	db, okB := read(w.clone)
 	return !okA || !okB || packageRunsDiffer(da, db)
 }
 
@@ -657,9 +662,12 @@ func sameEntry(a, b map[string]entry, rel string) bool {
 	return inA == inB && x == y
 }
 
-func sameContent(a, b string) bool {
-	ea, okA := stat(a)
-	eb, okB := stat(b)
+// sameContent reports whether rel is the same file or link in the project
+// and the clone.
+func (w *workspace) sameContent(rel string) bool {
+	rel = filepath.FromSlash(rel)
+	ea, okA := stat(filepath.Join(w.real, rel))
+	eb, okB := stat(filepath.Join(w.clone, rel))
 	switch {
 	case !okA || !okB:
 		return okA == okB
@@ -668,8 +676,8 @@ func sameContent(a, b string) bool {
 	case ea.size != eb.size:
 		return false
 	}
-	x, err1 := os.ReadFile(a)
-	y, err2 := os.ReadFile(b)
+	x, err1 := readIn(w.real, rel, ea.size)
+	y, err2 := readIn(w.clone, rel, eb.size)
 	return err1 == nil && err2 == nil && bytes.Equal(x, y)
 }
 
@@ -781,13 +789,13 @@ func (w *workspace) wrap(t *agent.Tool) *agent.Tool {
 	wrapped.Execute = func(ctx context.Context, id string, args map[string]any, onUpdate func(agent.ToolResult)) (agent.ToolResult, error) {
 		moved := maps.Clone(args)
 		if p, ok := moved["path"].(string); ok {
-			moved["path"] = w.toClone(resolveIfAbs(p))
+			moved["path"] = w.argToClone(p)
 		}
 		if ps, ok := moved["paths"].([]any); ok {
 			out := make([]any, len(ps))
 			for i, p := range ps {
 				if s, ok := p.(string); ok {
-					out[i] = w.toClone(resolveIfAbs(s))
+					out[i] = w.argToClone(s)
 				} else {
 					out[i] = p
 				}
@@ -805,6 +813,28 @@ func (w *workspace) wrap(t *agent.Tool) *agent.Tool {
 		return w.resultToReal(r), err
 	}
 	return &wrapped
+}
+
+// argToClone moves a path the model gave into the clone when it names
+// something in the project, by any path that leads there: /tmp/proj for a
+// project at /private/tmp/proj, or a link to the project. Links inside the
+// project are left for the tool to follow in the clone.
+func (w *workspace) argToClone(p string) string {
+	p = resolveIfAbs(p)
+	if !filepath.IsAbs(p) || withinPath(p, w.real) {
+		return w.toClone(p)
+	}
+	for dir := p; ; {
+		if sandbox.Canonical(dir) == w.real {
+			rel, _ := filepath.Rel(dir, p)
+			return filepath.Join(w.clone, rel)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return p
+		}
+		dir = parent
+	}
 }
 
 // resolveIfAbs expands ~ in p, which is otherwise left as given: a

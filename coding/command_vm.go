@@ -23,11 +23,15 @@ import (
 // and named in CommandResult.Synced.
 func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home string, timeout time.Duration, cwd, name string, args []string) (CommandResult, error) {
 	res := CommandResult{ExitCode: -1}
+	// move takes a root to where the VM sees it: once there is a clone, a
+	// root in the project is the clone's, which the VM sees at the
+	// project's path, never the project itself.
+	move := func(p string) string { return p }
 	config := func(dir string) (sandbox.Config, error) {
 		c := settings.SandboxConfig(dir, home)
 		addRepoRoots(&c, dir)
 		for _, r := range o.Readable {
-			c.Readable = append(c.Readable, resolvePath(cwd, r))
+			c.Readable = append(c.Readable, move(resolvePath(cwd, r)))
 		}
 		return c, applySandboxOverrides(&c, o.Sandbox, o.Network, o.Loopback)
 	}
@@ -47,6 +51,7 @@ func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home str
 		return res, err
 	}
 	dir := work.toClone(cwd)
+	move = func(p string) string { return work.toClone(sandbox.Canonical(p)) }
 	if cfg, err = config(dir); err != nil {
 		_ = os.RemoveAll(work.dir)
 		return res, err

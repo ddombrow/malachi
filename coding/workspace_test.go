@@ -1,12 +1,15 @@
 package coding
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ddombrow/malachi/sandbox"
 )
@@ -295,6 +298,62 @@ func TestSplitPaths(t *testing.T) {
 	want := []string{"a.txt", "my file.txt", "its", "b c.txt"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+func TestReadInRefusesWhatIsNotAPlainFile(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("FIFOs")
+	}
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret")
+	writeFile(t, outside, "the host's")
+	writeFile(t, filepath.Join(dir, "big"), "0123456789")
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("big", filepath.Join(dir, "in")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := readIn(dir, "fifo", 100); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("read a FIFO")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a FIFO waited for a writer")
+	}
+	for _, name := range []string{"out", "in"} {
+		if b, err := readIn(dir, name, 100); err == nil {
+			t.Errorf("read %q through the link %s", b, name)
+		}
+	}
+	if _, err := readIn(dir, "big", 5); !errors.Is(err, errTooBig) {
+		t.Errorf("past the limit: %v, want errTooBig", err)
+	}
+}
+
+func TestPathsToTheProjectByAnotherNameReachTheClone(t *testing.T) {
+	w := testWorkspace(t, map[string]string{"a.txt": "a"})
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(w.real, alias); err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{
+		filepath.Join(alias, "a.txt"):  filepath.Join(w.clone, "a.txt"),
+		filepath.Join(alias, "new/b"):  filepath.Join(w.clone, "new/b"),
+		filepath.Join(w.real, "a.txt"): filepath.Join(w.clone, "a.txt"),
+		"rel/c":                        "rel/c",
+		"/elsewhere/d":                 "/elsewhere/d",
+	} {
+		if got := w.argToClone(in); got != want {
+			t.Errorf("argToClone(%s) = %s, want %s", in, got, want)
+		}
 	}
 }
 
