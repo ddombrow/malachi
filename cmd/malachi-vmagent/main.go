@@ -1,0 +1,371 @@
+//go:build linux
+
+// Command malachi-vmagent is the program a libkrun VM runs, as root: it
+// sets the VM up as malachi asks (vmproto.Config), connects out to malachi,
+// serves the VM's way out on its loopback, and runs the commands malachi
+// sends as the user. It is built for Linux and shipped inside malachi
+// (go tool task vmagent), which adds it to the VM's root from memory.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/ddombrow/malachi/sandbox/vmproto"
+	"github.com/hashicorp/yamux"
+	"github.com/mdlayher/vsock"
+	"golang.org/x/sys/unix"
+)
+
+func main() {
+	var cfg vmproto.Config
+	b, err := os.ReadFile(vmproto.ConfigPath)
+	if err == nil {
+		err = json.Unmarshal(b, &cfg)
+	}
+	conn, derr := vsock.Dial(vsock.Host, vmproto.NetPort, nil)
+	if derr != nil {
+		fmt.Fprintln(os.Stderr, "malachi-vmagent: cannot reach malachi:", derr)
+		os.Exit(1)
+	}
+	var hello vmproto.Hello
+	if err == nil {
+		hello.Shell, err = setup(cfg)
+	}
+	// Listening before saying hello, so a command sent at once finds us.
+	var cmds net.Listener
+	if err == nil {
+		cmds, err = vsock.Listen(vmproto.CmdPort, nil)
+	}
+	if err != nil {
+		hello.Error = err.Error()
+	}
+	b, _ = json.Marshal(hello)
+	if _, err := conn.Write(append(b, '\n')); err != nil || hello.Error != "" {
+		time.Sleep(time.Second) // for the line to be read before the VM goes
+		os.Exit(1)
+	}
+	ycfg := yamux.DefaultConfig()
+	ycfg.LogOutput = io.Discard
+	sess, err := yamux.Client(conn, ycfg)
+	if err != nil {
+		os.Exit(1)
+	}
+	if cfg.Proxy != "" {
+		ln, err := net.Listen("tcp", cfg.Proxy)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "malachi-vmagent:", err)
+			os.Exit(1)
+		}
+		go serveProxy(ln, sess)
+	}
+	go func() {
+		<-sess.CloseChan() // malachi went away: so does the VM
+		os.Exit(0)
+	}()
+	for {
+		c, err := cmds.Accept()
+		if err != nil {
+			continue
+		}
+		go serveCommand(c, cfg)
+	}
+}
+
+// root is where the VM's root is put together, when the image is read-only.
+const root = "/run/malachi/root"
+
+// setup puts the VM together and returns the shell commands run with. With
+// the image read-only, the root is the image under a layer in memory, at
+// root, which the agent then makes its own.
+func setup(cfg vmproto.Config) (string, error) {
+	r := "/"
+	if !cfg.Writable {
+		r = root
+		if err := unix.Mount("tmpfs", "/run", "tmpfs", 0, "mode=0755"); err != nil {
+			return "", fmt.Errorf("tmpfs: %w", err)
+		}
+		for _, d := range []string{"/run/malachi/upper", "/run/malachi/work", root} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return "", err
+			}
+		}
+		if err := unix.Mount("overlay", root, "overlay", 0, "lowerdir=/,upperdir=/run/malachi/upper,workdir=/run/malachi/work"); err != nil {
+			return "", fmt.Errorf("the layer over the image: %w", err)
+		}
+	}
+	in := func(p string) string { return filepath.Join(r, p) }
+	type fs struct{ src, target, kind, opts string }
+	for _, m := range []fs{{"proc", "/proc", "proc", ""}, {"sysfs", "/sys", "sysfs", ""}, {"devtmpfs", "/dev", "devtmpfs", ""},
+		{"devpts", "/dev/pts", "devpts", "newinstance,ptmxmode=0666,mode=0620"}, {"tmpfs", "/dev/shm", "tmpfs", "mode=1777"}} {
+		_ = os.MkdirAll(in(m.target), 0o755)
+		if err := unix.Mount(m.src, in(m.target), m.kind, 0, m.opts); err != nil && !errors.Is(err, unix.EBUSY) {
+			return "", fmt.Errorf("%s: %w", m.target, err)
+		}
+	}
+	for _, m := range cfg.Mounts {
+		var flags uintptr
+		if m.ReadOnly {
+			flags = unix.MS_RDONLY
+		}
+		if err := os.MkdirAll(in(m.Target), 0o755); err != nil {
+			return "", err
+		}
+		if err := unix.Mount(m.Tag, in(m.Target), "virtiofs", flags, ""); err != nil {
+			return "", fmt.Errorf("%s: %w", m.Target, err)
+		}
+	}
+	for _, d := range cfg.Disks {
+		dev, err := diskBySerial(d.Serial)
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(in(d.Target), 0o755); err != nil {
+			return "", err
+		}
+		if err := unix.Mount(dev, in(d.Target), "ext4", unix.MS_NOATIME, ""); err != nil {
+			return "", fmt.Errorf("%s on %s: %w", dev, d.Target, err)
+		}
+	}
+	for _, p := range cfg.Masked {
+		if err := os.MkdirAll(in(p), 0o755); err != nil {
+			return "", err
+		}
+		if err := unix.Mount("tmpfs", in(p), "tmpfs", 0, "mode=0755,size=1m"); err != nil {
+			return "", fmt.Errorf("hiding %s: %w", p, err)
+		}
+	}
+	for _, p := range cfg.Scratch {
+		if err := os.MkdirAll(in(p), 0o755); err != nil {
+			return "", err
+		}
+		if err := unix.Mount("tmpfs", in(p), "tmpfs", 0, fmt.Sprintf("mode=0755,uid=%d,gid=%d", cfg.UID, cfg.GID)); err != nil {
+			return "", fmt.Errorf("%s: %w", p, err)
+		}
+	}
+	if cfg.Home != "" {
+		if err := os.MkdirAll(in(cfg.Home), 0o755); err != nil {
+			return "", err
+		}
+		// The mounts' tops appear owned by root, which git takes for a
+		// repository someone else planted; in the VM there is no one else.
+		gc := in(filepath.Join(cfg.Home, ".gitconfig"))
+		if err := os.WriteFile(gc, []byte("[safe]\n\tdirectory = *\n"), 0o644); err != nil {
+			return "", err
+		}
+		for _, p := range []string{in(cfg.Home), gc} {
+			if err := os.Lchown(p, cfg.UID, cfg.GID); err != nil {
+				return "", err
+			}
+		}
+	}
+	if cfg.CACert != "" {
+		if err := installCA(in, cfg.CACert); err != nil {
+			return "", fmt.Errorf("the proxy's authority: %w", err)
+		}
+	}
+	if r != "/" {
+		if err := unix.Chroot(r); err != nil {
+			return "", err
+		}
+	}
+	if err := os.Chdir("/"); err != nil {
+		return "", err
+	}
+	if err := loopbackUp(); err != nil {
+		return "", fmt.Errorf("loopback: %w", err)
+	}
+	if _, err := os.Stat("/bin/bash"); err == nil {
+		return "/bin/bash", nil
+	}
+	return "/bin/sh", nil
+}
+
+// diskBySerial is the device whose serial is serial.
+func diskBySerial(serial string) (string, error) {
+	for range 50 { // devices may take a moment to appear
+		names, _ := filepath.Glob("/sys/block/vd*")
+		for _, n := range names {
+			b, err := os.ReadFile(filepath.Join(n, "serial"))
+			if err == nil && strings.TrimSpace(string(b)) == serial {
+				return "/dev/" + filepath.Base(n), nil
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return "", fmt.Errorf("no disk %s", serial)
+}
+
+// installCA writes the CA and a bundle with the system's authorities, and
+// adds it to the system's bundle, for programs that read only that.
+func installCA(in func(string) string, pem string) error {
+	if err := os.MkdirAll(in("/etc/malachi"), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(in("/etc/malachi/ca.pem"), []byte(pem), 0o644); err != nil {
+		return err
+	}
+	var sys string
+	var bundle []byte
+	for _, f := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"} {
+		if b, err := os.ReadFile(in(f)); err == nil {
+			sys, bundle = f, b
+			break
+		}
+	}
+	if sys == "" {
+		sys = "/etc/ssl/certs/ca-certificates.crt"
+		_ = os.MkdirAll(in(filepath.Dir(sys)), 0o755)
+	}
+	if err := os.WriteFile(in("/etc/malachi/ca-bundle.pem"), append(append(bundle, '\n'), pem...), 0o644); err != nil {
+		return err
+	}
+	// Through the link the system's bundle may be (Alpine's).
+	target, err := filepath.EvalSymlinks(in(sys))
+	if err != nil {
+		target = in(sys)
+	}
+	return os.WriteFile(target, append(append(bundle, '\n'), pem...), 0o644)
+}
+
+// loopbackUp brings up the loopback, which the kernel then gives
+// 127.0.0.1 and ::1.
+func loopbackUp() error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq("lo")
+	if err != nil {
+		return err
+	}
+	if err := unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr); err != nil {
+		return err
+	}
+	ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
+	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
+}
+
+func serveProxy(ln net.Listener, sess *yamux.Session) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer c.Close()
+			s, err := sess.Open()
+			if err != nil {
+				return
+			}
+			defer s.Close()
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				_, _ = io.Copy(s, c)
+				_ = s.Close()
+			})
+			_, _ = io.Copy(c, s)
+			if tc, ok := c.(*net.TCPConn); ok {
+				_ = tc.CloseWrite()
+			}
+			wg.Wait()
+		}()
+	}
+}
+
+// frameWriter sends what a command writes as frames of one kind.
+type frameWriter struct {
+	mu   *sync.Mutex
+	w    io.Writer
+	kind byte
+}
+
+func (f frameWriter) Write(b []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := vmproto.WriteFrame(f.w, f.kind, b); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// serveCommand runs one command, as its request asks, in a process group
+// of its own, which is killed if malachi hangs up first (the command was
+// cancelled).
+func serveCommand(c net.Conn, cfg vmproto.Config) {
+	defer c.Close()
+	br := bufio.NewReader(c)
+	line, err := br.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	var req vmproto.Request
+	var mu sync.Mutex
+	if err := json.Unmarshal(line, &req); err != nil || len(req.Argv) == 0 && !req.Shutdown {
+		_ = vmproto.WriteFrame(c, vmproto.Stderr, []byte("malachi-vmagent: bad request\n"))
+		_ = vmproto.WriteFrame(c, vmproto.Exit, []byte{0, 0, 0, 125})
+		return
+	}
+	if req.Shutdown {
+		shutdown(cfg)
+		_ = vmproto.WriteFrame(c, vmproto.Exit, []byte{0, 0, 0, 0})
+		return
+	}
+	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
+	cmd.Dir, cmd.Env = req.Dir, req.Env
+	cmd.Stdout = frameWriter{&mu, c, vmproto.Stdout}
+	cmd.Stderr = frameWriter{&mu, c, vmproto.Stderr}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: uint32(req.UID), Gid: uint32(req.GID), NoSetGroups: true}}
+	cmd.WaitDelay = 2 * time.Second
+	status := 0
+	if err := cmd.Start(); err != nil {
+		mu.Lock()
+		_ = vmproto.WriteFrame(c, vmproto.Stderr, []byte(err.Error()+"\n"))
+		mu.Unlock()
+		status = 127
+	} else {
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(io.Discard, br) // returns when malachi hangs up
+			select {
+			case <-done:
+			default:
+				_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
+			}
+		}()
+		_ = cmd.Wait()
+		close(done)
+		ws, _ := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		switch {
+		case ws.Signaled():
+			status = 128 + int(ws.Signal())
+		default:
+			status = ws.ExitStatus()
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	_ = vmproto.WriteFrame(c, vmproto.Exit, []byte{byte(status >> 24), byte(status >> 16), byte(status >> 8), byte(status)})
+}
+
+// shutdown writes out what the disks hold, before the VM is stopped: the
+// host kills it, and what the guest had not written would be lost.
+func shutdown(cfg vmproto.Config) {
+	unix.Sync()
+	for i := len(cfg.Disks) - 1; i >= 0; i-- {
+		_ = unix.Unmount(cfg.Disks[i].Target, unix.MNT_DETACH)
+	}
+	unix.Sync()
+}

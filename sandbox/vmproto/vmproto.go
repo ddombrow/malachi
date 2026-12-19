@@ -1,0 +1,117 @@
+// Package vmproto is what malachi and its agent in a libkrun VM
+// (cmd/malachi-vmagent) say to each other. It imports nothing else in
+// this module, so the agent does not take in the sandbox package, which
+// embeds it.
+//
+// The agent connects out to the host on NetPort when it has set the VM up,
+// sends a Hello line, and then carries a yamux session over the
+// connection, opening a stream for each connection to the proxy it serves
+// in the VM. Commands come in on CmdPort, one connection each: a Request
+// line, then Frames back until the exit.
+package vmproto
+
+import (
+	"encoding/binary"
+	"errors"
+	"io"
+)
+
+// The vsock ports of the agent's connections.
+const (
+	CmdPort = 1000 // the host connects to the agent to run a command
+	NetPort = 1001 // the agent connects to the host
+)
+
+// ConfigPath is where the agent finds its Config, as JSON, in the VM's root
+// as it starts. (The environment would carry it on the kernel's command
+// line, which is short.)
+const ConfigPath = "/malachi-vmagent.json"
+
+// Config is how the agent sets the VM up.
+type Config struct {
+	// Writable: the root is writable and is the VM's, to make an image;
+	// otherwise it is the image, read-only, under a layer in memory.
+	Writable bool `json:"writable,omitempty"`
+	// Mounts are shared directories, parents before what they hold.
+	Mounts []Mount `json:"mounts,omitempty"`
+	// Disks are block devices, found by serial, mounted as ext4.
+	Disks []Disk `json:"disks,omitempty"`
+	// Masked are paths covered by an empty file system that is root's;
+	// Scratch, by one that is the user's (volumes in use elsewhere).
+	Masked  []string `json:"masked,omitempty"`
+	Scratch []string `json:"scratch,omitempty"`
+	UID     int      `json:"uid"`
+	GID     int      `json:"gid"`
+	Home    string   `json:"home"`
+	// CACert, in PEM, is an authority to trust besides the system's.
+	CACert string `json:"caCert,omitempty"`
+	// Proxy is where the agent serves the way out ("" for none).
+	Proxy string `json:"proxy,omitempty"`
+}
+
+// Mount is a shared directory, by its virtio-fs tag.
+type Mount struct {
+	Tag      string `json:"tag"`
+	Target   string `json:"target"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
+}
+
+// Disk is a block device, by its serial.
+type Disk struct {
+	Serial string `json:"serial"`
+	Target string `json:"target"`
+}
+
+// Hello is the agent's first line: the shell commands run with, or why the
+// VM could not be set up.
+type Hello struct {
+	Shell string `json:"shell,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// Request is a command to run, or, with Shutdown, that the VM is to stop:
+// the agent writes out what the disks hold and answers with an exit.
+type Request struct {
+	Shutdown bool     `json:"shutdown,omitempty"`
+	Argv     []string `json:"argv"`
+	Dir      string   `json:"dir"`
+	Env      []string `json:"env"`
+	UID      int      `json:"uid"`
+	GID      int      `json:"gid"`
+}
+
+// Frame kinds.
+const (
+	Stdout byte = 1
+	Stderr byte = 2
+	Exit   byte = 3 // 4 bytes: the exit status (128+n for signal n)
+)
+
+// WriteFrame writes one frame.
+func WriteFrame(w io.Writer, kind byte, data []byte) error {
+	var head [5]byte
+	head[0] = kind
+	binary.BigEndian.PutUint32(head[1:], uint32(len(data)))
+	if _, err := w.Write(append(head[:], data...)); err != nil {
+		return err
+	}
+	return nil
+}
+
+// maxFrame bounds a frame read.
+const maxFrame = 1 << 20
+
+// ReadFrame reads one frame.
+func ReadFrame(r io.Reader) (byte, []byte, error) {
+	var head [5]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return 0, nil, err
+	}
+	n := binary.BigEndian.Uint32(head[1:])
+	if n > maxFrame {
+		return 0, nil, errors.New("vmproto: frame too large")
+	}
+	data := make([]byte, n)
+	_, err := io.ReadFull(r, data)
+	return head[0], data, err
+}
