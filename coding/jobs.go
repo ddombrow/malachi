@@ -259,6 +259,14 @@ func (j *job) stop() {
 	j.mu.Lock()
 	j.stopped = true
 	j.mu.Unlock()
+	if j.policy.VM {
+		// The process on the host only passes the command to the VM:
+		// cancelling it stops what the command started there, which
+		// signalling the host process does not (see sandbox.VM.Command).
+		j.cancel()
+		<-j.done
+		return
+	}
 	_ = syscall.Kill(-j.cmd.Process.Pid, syscall.SIGTERM)
 	select {
 	case <-j.done:

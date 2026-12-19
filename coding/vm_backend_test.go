@@ -462,3 +462,38 @@ func TestVMModeDiffReadsTheProjectOnTheHost(t *testing.T) {
 		}
 	}
 }
+
+func TestStoppingAVMJobStopsWhatItStarted(t *testing.T) {
+	requireVM(t)
+	cwd := sandbox.Canonical(t.TempDir())
+	keepNoVolumes(t, cwd)
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "1", Name: "bash", Args: map[string]any{"command": "sleep 301 & sleep 302", "background": true}}),
+		fake.Text("started"),
+		fake.ToolCalls("", fake.Call{ID: "2", Name: "bash", Args: map[string]any{"command": "ps -o args | grep -c '^sleep 30[12]' || true"}}),
+		fake.Text("done"),
+	)
+	opts := testOpts(t, t.TempDir(), cwd, p)
+	opts.NoSession, opts.Sandbox = true, "vm"
+	opts.Settings.Sandbox.VMImage = "alpine:3.22"
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Prompt(context.Background(), "start"); err != nil {
+		t.Fatal(err)
+	}
+	jobs := s.jobs.list()
+	if len(jobs) != 1 {
+		t.Fatalf("%d jobs", len(jobs))
+	}
+	time.Sleep(time.Second) // for both sleeps to start
+	jobs[0].stop()
+	if err := s.Prompt(context.Background(), "look"); err != nil {
+		t.Fatal(err)
+	}
+	if out := strings.TrimSpace(lastToolText(t, s)); out != "0" {
+		t.Fatalf("%s of the job's processes still run in the VM", out)
+	}
+}

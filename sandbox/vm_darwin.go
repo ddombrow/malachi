@@ -408,10 +408,15 @@ func (v *VM) Running() bool {
 // Name is v's name for the container tool.
 func (v *VM) Name() string { return v.name }
 
+// vmStopGrace is how long a cancelled command's processes in the VM have to
+// exit once asked, before they are killed.
+const vmStopGrace = 2 * time.Second
+
 // Command returns a command that runs script with v's shell in dir, inside
 // v, with env (adjusted by vmEnv). The command is in a process group of its
-// own on the host, as the host sandbox's are; cancelling it, or killing its
-// group, also kills what it started in the VM.
+// own on the host, as the host sandbox's are. Cancelling it stops what it
+// started in the VM; signalling it on the host reaches only the command's
+// first process there.
 func (v *VM) Command(ctx context.Context, dir string, env []string, script string) (*exec.Cmd, error) {
 	if g := v.spec.guestPath(dir); g != "" {
 		dir = g
@@ -434,12 +439,16 @@ func (v *VM) Command(ctx context.Context, dir string, env []string, script strin
 		v.name, "/bin/sh", "-c", wrapper, "sh", v.shell, "-c", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {
-		kill, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		kill, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		// As the command's user, never root: the file is the command's to
-		// write, and could name any process.
-		_ = exec.CommandContext(kill, vmTool, "exec", "--user", user, v.name,
-			"/bin/sh", "-c", `p=$(cat `+pidFile+` 2>/dev/null) && kill -9 -"$p"; rm -f `+pidFile).Run()
+		// write, and could name any process. The group is asked to stop,
+		// and given vmStopGrace, as a job on the host is; killing the
+		// container tool alone would leave it running.
+		stop := `p=$(cat ` + pidFile + ` 2>/dev/null) && { kill -TERM -"$p" 2>/dev/null; i=0; ` +
+			`while kill -0 -"$p" 2>/dev/null && [ $i -lt ` + strconv.Itoa(int(vmStopGrace/(100*time.Millisecond))) + ` ]; do sleep 0.1; i=$((i+1)); done; ` +
+			`kill -9 -"$p" 2>/dev/null; }; rm -f ` + pidFile
+		_ = exec.CommandContext(kill, vmTool, "exec", "--user", user, v.name, "/bin/sh", "-c", stop).Run()
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 2 * time.Second

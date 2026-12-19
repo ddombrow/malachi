@@ -71,9 +71,9 @@ type Policy struct {
 	Services []string
 	// VM runs shell commands in a Linux virtual machine of the session's
 	// own, made from the image VMImage, that sees only the roots the user
-	// granted (see VMSpecFor) and none of the built-in defaults. Other
-	// commands (git, MCP servers) stay under the operating system's
-	// sandbox, which the file tools follow too. macOS (Apple's container
+	// granted (see VMSpecFor) and none of the built-in defaults. MCP
+	// servers stay under the operating system's sandbox, which the file
+	// tools follow too; a session working on a clone runs git in the VM. macOS (Apple's container
 	// tool) and Linux (libkrun) only.
 	VM      bool
 	VMImage string
