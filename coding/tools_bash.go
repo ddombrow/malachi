@@ -688,7 +688,8 @@ func failureHint(p sandbox.Policy, command, output string) (denial, hint string)
 // model asks instead of retrying or working around it.
 func sandboxHint(p sandbox.Policy) string {
 	if p.VM {
-		network := " The network is on."
+		network := " The network is on, but only over HTTP and HTTPS through the proxy HTTP_PROXY and HTTPS_PROXY name, to the hosts the user allows; " +
+			"there is no DNS or other connection, and the proxy's refusals say why."
 		if !p.Network {
 			network = " The network is off but for the VM's own loopback: commands can serve on a port and reach each other's servers, nothing else."
 		}

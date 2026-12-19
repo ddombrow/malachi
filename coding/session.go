@@ -20,6 +20,7 @@ import (
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/agent/session"
 	"github.com/ddombrow/malachi/ai/openai"
+	"github.com/ddombrow/malachi/egress"
 	"github.com/ddombrow/malachi/sandbox"
 )
 
@@ -127,9 +128,13 @@ type Session struct {
 
 	// sbMu guards the sandbox policy, which tools read as they run; it is
 	// separate from mu so a tool never waits on session bookkeeping.
-	sbMu     sync.Mutex
-	sandbox  sandbox.Policy
-	spillDir string // full output of truncated commands; removed on Close
+	sbMu    sync.Mutex
+	sandbox sandbox.Policy
+	// netHosts and credentials are what the VM's proxy allows and adds
+	// (egress.go), from settings.
+	netHosts    []string
+	credentials []egress.Credential
+	spillDir    string // full output of truncated commands; removed on Close
 	// planMode is whether plan mode is on; planTmp is the private temp
 	// directory it writes to, and planRoots what it keeps readable. See
 	// planmode.go.
@@ -454,6 +459,10 @@ func Open(opts Options) (_ *Session, err error) {
 		s.sandbox.VMPaths = map[string]string{s.work.clone: s.work.real}
 	}
 	toolOpts := opts.Settings.ToolOptions()
+	if s.credentials, err = opts.Settings.credentials(); err != nil {
+		return nil, err
+	}
+	s.netHosts = toolOpts.FetchHosts
 	toolOpts.SpillDir = s.spillDir
 	toolOpts.Sandbox = s.sandboxPolicy
 	toolOpts.planTemp = s.planTempDir
@@ -610,6 +619,7 @@ func Open(opts Options) (_ *Session, err error) {
 	})
 	s.mcp.bind(s.sandboxPolicy, s.mcpChanged, codeMode)
 	s.jobs.bind(s.jobsChanged)
+	s.jobs.bindNet(s.egressRules, s.netEvent)
 	if freshMCP {
 		s.mcp.startAll()
 	}
@@ -1195,6 +1205,7 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	if err != nil {
 		s.mcp.bind(s.sandboxPolicy, s.mcpChanged, s.CodeMode().Enabled)
 		s.jobs.bind(s.jobsChanged)
+		s.jobs.bindNet(s.egressRules, s.netEvent)
 		return nil, err
 	}
 	s.mcp, s.jobs, s.work = nil, nil, nil // handed over
@@ -1255,8 +1266,9 @@ func stateOf(p sandbox.Policy) SandboxState {
 
 // SetNetwork turns sandboxed commands' network access on or off for the
 // rest of the session (and sessions it reopens into). It takes effect from
-// the next command; one already running keeps what it started with. It is
-// for the user: no tool calls it.
+// the next command; one already running keeps what it started with, but in
+// VM mode, where the way out follows the policy, turned off it ends their
+// connections at once. It is for the user: no tool calls it.
 func (s *Session) SetNetwork(on bool) error {
 	// Servers' staleness follows the policy; reported after sbMu is free.
 	defer s.emitMCP()
@@ -1269,6 +1281,8 @@ func (s *Session) SetNetwork(on bool) error {
 	s.networkSet = "off"
 	if on {
 		s.networkSet = "on"
+	} else {
+		s.jobs.cutNet()
 	}
 	s.emitSandboxLocked()
 	return nil

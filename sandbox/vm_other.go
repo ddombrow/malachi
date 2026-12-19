@@ -17,7 +17,7 @@ func VMAvailable() error { return errNoVM }
 type VM struct{}
 
 // StartVM fails: there is no VM backend here.
-func StartVM(context.Context, VMSpec, string) (*VM, error) { return nil, errNoVM }
+func StartVM(context.Context, VMSpec, string, *VMEgress) (*VM, error) { return nil, errNoVM }
 
 // Spec is what v was made with.
 func (*VM) Spec() VMSpec { return VMSpec{} }

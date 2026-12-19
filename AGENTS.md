@@ -19,14 +19,18 @@ sandbox/   what commands and file tools may touch, and the OS backends that
            confine commands. Imports nothing else in this module.
 codemode/  scripts that call tools: QuickJS-ng compiled to WASI (quickjs.wasm,
            rebuilt by `go tool task wasm`) run under wazero. Imports agent only.
+egress/    the proxy that is a VM's way out: allowlists, public addresses
+           only, credentials added on the host. Imports nothing else in this module.
 mcp/       MCP client over stdio: protocol negotiation (2026-07-28 with a
            fallback to the 2025 initialize handshake), tools/list, tools/call.
            Imports agent only.
-coding/    coding tools, system prompt, config, coding.Session. Imports agent, ai, sandbox and codemode.
+coding/    coding tools, system prompt, config, coding.Session. Imports agent, ai, sandbox, codemode and egress.
 tui/       Bubble Tea frontend. Consumes coding.Session events and state.
 rpc/       headless JSONL protocol (tau/Pi RPC mode). Consumes coding.Session events and state.
 acp/       Agent Client Protocol v1 for editors (Zed). Consumes coding.Session events and state.
-cmd/       entrypoints.
+cmd/       entrypoints. cmd/malachi-vmnet runs inside the VM; it is built
+           into sandbox/vmnet-linux-arm64 by `go tool task vmnet`, which
+           must be rerun when it changes.
 ```
 
 `agent` must never import `ai`, `coding`, `tui`, `rpc`, or any terminal/rendering library.

@@ -660,6 +660,19 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		return m.print(func(r *renderer) string {
 			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
 		})
+	case coding.NetworkEvent:
+		// A connection that went through plainly is not news; a refusal,
+		// or your credential used, is.
+		switch {
+		case !ev.Allowed:
+			notice := ev.Notice()
+			return m.print(func(r *renderer) string {
+				return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
+			})
+		case ev.Credential:
+			return m.printDim(ev.Notice())
+		}
+		return nil
 	case coding.GitHooksChangedEvent:
 		notice := ev.Notice()
 		return m.print(func(r *renderer) string {

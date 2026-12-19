@@ -1,0 +1,152 @@
+package coding
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/ddombrow/malachi/egress"
+	"github.com/ddombrow/malachi/sandbox"
+)
+
+// In VM mode the VM has no network: its way out is a proxy in malachi
+// (package egress), which follows the session's network setting as it
+// changes, reaches only the hosts the user allowed (sandbox.fetchHosts)
+// at public addresses, adds the credentials the user configured
+// (sandbox.credentials) so the VM uses them without holding them, and
+// reports every connection (NetworkEvent).
+
+// NetworkEvent reports a connection from the VM, or a request the proxy
+// read. It is a malachi addition.
+type NetworkEvent struct {
+	egress.Event
+}
+
+// Notice is the event as a line for the user.
+func (e NetworkEvent) Notice() string {
+	target := e.Host
+	if e.Port != 80 && e.Port != 443 {
+		target = fmt.Sprintf("%s:%d", e.Host, e.Port)
+	}
+	if e.Method != "" {
+		target = e.Method + " " + target + e.Path
+	}
+	switch {
+	case !e.Allowed:
+		return "network: refused " + target + ": " + e.Reason
+	case e.Credential:
+		return fmt.Sprintf("network: %s (%d) with your credential", target, e.Status)
+	case e.Status != 0:
+		return fmt.Sprintf("network: %s (%d)", target, e.Status)
+	}
+	return "network: " + target
+}
+
+// CredentialSetting is a credential the VM's proxy adds for you: Header
+// set to Value (with $NAME or ${NAME} taken from malachi's environment,
+// such as its .env) on HTTPS requests to Host whose method is in Methods
+// (GET and HEAD unless listed) and path starts with one of Paths (any
+// unless listed).
+type CredentialSetting struct {
+	Host    string   `json:"host"`
+	Header  string   `json:"header"`
+	Value   string   `json:"value"`
+	Methods []string `json:"methods,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+}
+
+// credentials are the settings' credentials as the proxy takes them, or
+// what is wrong with one: no host or header, or a value that comes out
+// empty (its variable is not set), which would only fail later as a
+// refusal from the host.
+func (s *Settings) credentials() ([]egress.Credential, error) {
+	var out []egress.Credential
+	for i, c := range s.Sandbox.Credentials {
+		v := os.ExpandEnv(c.Value)
+		switch {
+		case c.Host == "" || c.Header == "":
+			return nil, fmt.Errorf("sandbox.credentials[%d] needs a host and a header", i)
+		case strings.TrimSpace(v) == "":
+			return nil, fmt.Errorf("sandbox.credentials[%d] (%s): the value %q is empty; set the variables it names (in malachi's .env, say)", i, c.Host, c.Value)
+		}
+		out = append(out, egress.Credential{Host: c.Host, Header: c.Header, Value: v, Methods: c.Methods, Paths: c.Paths})
+	}
+	return out, nil
+}
+
+// netOut is the way out of a jobManager's VMs. Its proxy lasts as long
+// as the manager, so a reopened session keeps it, and its authority.
+type netOut struct {
+	mu    sync.Mutex
+	proxy *egress.Proxy
+	rules func() egress.Rules
+	log   func(egress.Event)
+}
+
+// bindNet sets what the proxy lets through and who hears of it. Until a
+// session binds them, nothing goes through.
+func (m *jobManager) bindNet(rules func() egress.Rules, log func(egress.Event)) {
+	m.net.mu.Lock()
+	m.net.rules, m.net.log = rules, log
+	m.net.mu.Unlock()
+}
+
+// vmEgress is the way out for a new VM, starting the proxy the first time.
+func (m *jobManager) vmEgress() (*sandbox.VMEgress, error) {
+	n := &m.net
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.proxy == nil {
+		p, err := egress.New(func() egress.Rules {
+			n.mu.Lock()
+			rules := n.rules
+			n.mu.Unlock()
+			if rules == nil {
+				return egress.Rules{}
+			}
+			return rules()
+		}, func(e egress.Event) {
+			n.mu.Lock()
+			log := n.log
+			n.mu.Unlock()
+			if log != nil {
+				log(e)
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		n.proxy = p
+	}
+	return &sandbox.VMEgress{Serve: n.proxy.ServeConn, CACert: n.proxy.CACert()}, nil
+}
+
+// cutNet ends the connections under way, for the network turned off.
+func (m *jobManager) cutNet() {
+	m.net.mu.Lock()
+	p := m.net.proxy
+	m.net.mu.Unlock()
+	if p != nil {
+		p.CloseAll()
+	}
+}
+
+func (m *jobManager) closeNet() {
+	m.net.mu.Lock()
+	p := m.net.proxy
+	m.net.proxy = nil
+	m.net.mu.Unlock()
+	if p != nil {
+		p.Close()
+	}
+}
+
+// egressRules is what the VM's proxy lets through now.
+func (s *Session) egressRules() egress.Rules {
+	s.sbMu.Lock()
+	defer s.sbMu.Unlock()
+	return egress.Rules{Enabled: s.sandbox.Network, Hosts: s.netHosts, Credentials: s.credentials}
+}
+
+func (s *Session) netEvent(e egress.Event) { s.emit(NetworkEvent{e}) }

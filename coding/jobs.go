@@ -49,8 +49,10 @@ type jobManager struct {
 	// tried again: commands then get a namespace each (see commandLocked).
 	loopback    *sandbox.LoopbackSession
 	loopbackErr error
-	// vms is the VM commands run in with the sandbox in VM mode.
+	// vms is the VM commands run in with the sandbox in VM mode, and net
+	// their way out.
 	vms vms
+	net netOut
 	// life ends every job when the manager is closed.
 	life   context.Context
 	cancel context.CancelFunc
@@ -342,6 +344,7 @@ func (m *jobManager) Close() {
 		_ = loopback.Close()
 	}
 	m.closeVMs()
+	m.closeNet()
 	if m.dir != "" {
 		_ = os.RemoveAll(m.dir)
 	}

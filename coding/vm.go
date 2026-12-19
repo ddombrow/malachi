@@ -16,9 +16,10 @@ import (
 // and background jobs run in a Linux VM of the session's own, which sees
 // only the project and the roots the user granted (sandbox.VMSpecFor). The
 // VM starts with the first command and stops when the session ends. Its
-// mounts and network are fixed when it starts, so a policy that changes
-// them (the network turned on, a root granted, plan mode) gets a new VM;
-// the old one stops once nothing runs in it.
+// mounts are fixed when it starts, so a policy that changes them (a root
+// granted, plan mode) gets a new VM; the old one stops once nothing runs
+// in it. It has no network of its own; its way out follows the policy
+// (egress.go).
 //
 // Everything else stays as it is: the file tools run in malachi and follow
 // the policy, and git, scripts' tool calls and MCP servers run under the
@@ -61,8 +62,12 @@ func (m *jobManager) acquireVM(ctx context.Context, pol sandbox.Policy) (*sessio
 		c.users++
 		return c, nil
 	}
+	out, err := m.vmEgress()
+	if err != nil {
+		return nil, err
+	}
 	v.seq++
-	vm, err := sandbox.StartVM(ctx, spec, filepath.Join(m.dir, fmt.Sprintf("vm-%d", v.seq)))
+	vm, err := sandbox.StartVM(ctx, spec, filepath.Join(m.dir, fmt.Sprintf("vm-%d", v.seq)), out)
 	if err != nil {
 		return nil, err
 	}

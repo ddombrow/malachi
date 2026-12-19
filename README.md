@@ -756,7 +756,8 @@ like a command's connection. It never connects to loopback, private,
 link-local (including the cloud metadata address `169.254.169.254`) or
 shared-address-space hosts, checking the address actually dialed, after DNS
 and on every redirect, and it ignores proxy variables. To limit it further,
-list the hosts it may reach:
+list the hosts it may reach (presets such as `@go` and `@github` stand for a
+toolchain's hosts; in VM mode the list limits commands too):
 
 ```json
 { "sandbox": { "fetchHosts": ["pkg.go.dev", "*.github.com"] } }
@@ -1290,8 +1291,7 @@ at the project's own path, and the file tools read and write the clone,
 so the model sees only the project's paths. The VM also sees the roots you
 granted in settings or with `/allow-read` and `/allow-write`, and nothing
 else of your computer: none of the built-in toolchain and cache
-directories, no home directory but its own. With the network off it has
-only its own loopback. Commands run as your user id.
+directories, no home directory but its own. Commands run as your user id.
 
 **Syncing.** When a run starts, what you changed in the project reaches the
 clone. When a run settles, or a background job ends, what changed in the
@@ -1335,9 +1335,41 @@ from the clone's `.git` but commits reaches your repository.
 `"vmImage"` names the image (default `buildpack-deps:bookworm-scm`: bash,
 git and curl, no compilers); pick one with the toolchains the project
 needs. The VM starts with the first command, which pulls the image the
-first time, and stops when the session ends. Its mounts and network are
-fixed when it starts, so turning the network on, granting a root or plan
-mode starts a new one; the old one stops once its jobs have.
+first time, and stops when the session ends. Its mounts are fixed when it
+starts, so granting a root or plan mode starts a new one; the old one stops
+once its jobs have.
+
+**Network.** The VM has no network of its own: not the internet, not your
+computer, not your local network. Its one way out is a proxy in malachi,
+which commands find through `HTTP_PROXY` and `HTTPS_PROXY` (a helper in
+the VM carries each connection to malachi over the container tool's own
+channel). The proxy follows `/network` at once: turned off, it also ends
+connections under way. With the network on it lets through HTTP and HTTPS
+(ports 80 and 443) to the hosts in `sandbox.fetchHosts` (any public host
+when empty), at public addresses only, checked after DNS; no DNS, ssh or
+other connection gets out. Presets name what toolchains need: `@go`,
+`@npm`, `@pypi`, `@crates`, `@github`. Refused connections are shown in the
+TUI, and every connection is reported over RPC (the `network` event).
+
+**Credentials.** The proxy can add a credential to requests for you, so
+commands in the VM use it without ever holding it:
+
+```json
+{ "sandbox": { "credentials": [
+  { "host": "api.github.com", "header": "Authorization", "value": "Bearer ${GITHUB_TOKEN}",
+    "methods": ["GET", "HEAD"], "paths": ["/repos/you/project/"] }
+] } }
+```
+
+`value` takes variables from malachi's environment (its `.env`, say), which
+are then withheld from every command. A credential is added only to HTTPS
+requests to its host whose method is in `methods` (GET and HEAD unless you
+list more: a token that may POST is one the model may use to publish) and
+whose path starts with one of `paths` (any, unless listed); others go out
+without it. To add it, the proxy reads those hosts' requests: it presents a
+certificate of an authority malachi makes for the session, which the VM
+trusts (`SSL_CERT_FILE` and its kin name the bundle). Other hosts' HTTPS
+passes through unread.
 
 Git (the script tool), MCP servers and scripts' other tool calls run on
 your computer under the sandbox as before, on the clone; `-exec` refuses
@@ -1356,6 +1388,8 @@ Tasks live in `Taskfile.yml` and run through the pinned tool, so no global
 install is needed: `go tool task` lists them; `go tool task build`, `lint`,
 and `test` are the usual loop. `go tool task wasm` rebuilds
 `codemode/quickjs.wasm` from the pinned QuickJS-ng source (it needs zig).
+`go tool task vmnet` rebuilds `sandbox/vmnet-linux-arm64`, the VM's way out
+(`cmd/malachi-vmnet`), which malachi embeds.
 `go tool task live` calls real models: OpenCode Go's embedding, decision and
 Gemini models; structured answers from OpenCode Go's and OpenRouter's chat
 models (`MALACHI_LIVE_ANSWER_MODELS`, comma separated, picks them); and

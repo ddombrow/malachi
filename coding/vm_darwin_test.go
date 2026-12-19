@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/ai/fake"
 	"github.com/ddombrow/malachi/sandbox"
 )
@@ -44,8 +46,8 @@ func TestVMModeRunsCommandsAndReplacesTheVM(t *testing.T) {
 		}
 		t.Skipf("no VM here: %v", err)
 	}
-	cwd := sandbox.Canonical(t.TempDir())
-	pol := sandbox.Build(sandbox.Config{Cwd: cwd, Home: t.TempDir(), VM: true, VMImage: "alpine:3.22", NoNet: true})
+	cwd, home := sandbox.Canonical(t.TempDir()), t.TempDir()
+	pol := sandbox.Build(sandbox.Config{Cwd: cwd, Home: home, VM: true, VMImage: "alpine:3.22", NoNet: true})
 	m := newJobManager(t.TempDir())
 	closed := false
 	t.Cleanup(func() {
@@ -72,13 +74,13 @@ func TestVMModeRunsCommandsAndReplacesTheVM(t *testing.T) {
 	if _, err := run(t, bash, map[string]any{"command": "sleep 300", "description": "Waiting", "background": true}); err != nil {
 		t.Fatal(err)
 	}
-	pol.Network = true
+	pol = sandbox.Build(sandbox.Config{Cwd: cwd, Home: home, VM: true, VMImage: "alpine:3.22", NoNet: true, Readable: []string{sandbox.Canonical(t.TempDir())}})
 	if _, err := run(t, bash, map[string]any{"command": "true"}); err != nil {
 		t.Fatal(err)
 	}
 	second := m.vms.current.vm.Name()
 	if second == first {
-		t.Fatal("turning the network on kept the VM, which was started without it")
+		t.Fatal("granting a root kept the VM, which was started without it")
 	}
 	waitVM(t, first, true)
 	m.stopRunning()
@@ -204,4 +206,82 @@ func TestVMModeBringsCommitsBack(t *testing.T) {
 	if st := gitIn(t, cwd, "status", "--porcelain"); st != "" {
 		t.Fatalf("not clean:\n%s", st)
 	}
+}
+
+func TestVMModeWayOutFollowsTheSession(t *testing.T) {
+	if err := sandbox.VMAvailable(); err != nil {
+		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
+			t.Fatal(err)
+		}
+		t.Skipf("no VM here: %v", err)
+	}
+	cwd := sandbox.Canonical(t.TempDir())
+	// Offline: every request here is refused by the proxy before it would
+	// leave the computer.
+	curl := "curl -sS -o /dev/null -w '%{http_code}' https://example.com/ 2>&1; echo; curl -sS http://example.com/ 2>&1 | head -1"
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "1", Name: "bash", Args: map[string]any{"command": curl}}), fake.Text("off"),
+		fake.ToolCalls("", fake.Call{ID: "2", Name: "bash", Args: map[string]any{"command": curl}}), fake.Text("on"),
+	)
+	opts := testOpts(t, t.TempDir(), cwd, p)
+	opts.NoSession = true
+	opts.Sandbox = "vm"
+	opts.Settings.Sandbox.VMImage = sandbox.DefaultVMImage // has curl
+	opts.Settings.Sandbox.FetchHosts = []string{"only.example.org"}
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	var mu sync.Mutex
+	var events []NetworkEvent
+	s.Subscribe(func(e any) {
+		if ne, ok := e.(NetworkEvent); ok {
+			mu.Lock()
+			events = append(events, ne)
+			mu.Unlock()
+		}
+	})
+	check := func(prompt, reason string) {
+		t.Helper()
+		mu.Lock()
+		events = nil
+		mu.Unlock()
+		if err := s.Prompt(context.Background(), prompt); err != nil {
+			t.Fatal(err)
+		}
+		out := lastToolText(t, s)
+		if !strings.Contains(out, "403") || !strings.Contains(out, reason) {
+			t.Fatalf("%s: the command saw %q, want refusals saying %q", prompt, out, reason)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(events) != 2 || events[0].Allowed || events[0].Host != "example.com" || !strings.Contains(events[1].Reason, reason) {
+			t.Fatalf("%s: events %+v", prompt, events)
+		}
+	}
+	check("off", "the network is off")
+	if err := s.SetNetwork(true); err != nil {
+		t.Fatal(err)
+	}
+	check("on", "the host is not allowed")
+}
+
+// lastToolText is the text of the session's last tool result.
+func lastToolText(t *testing.T, s *Session) string {
+	t.Helper()
+	msgs := s.Harness.Messages()
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if r, ok := msgs[i].(*agent.ToolResultMessage); ok {
+			var b strings.Builder
+			for _, c := range r.Content {
+				if tc, ok := c.(*agent.TextContent); ok {
+					b.WriteString(tc.Text)
+				}
+			}
+			return b.String()
+		}
+	}
+	t.Fatal("no tool result")
+	return ""
 }

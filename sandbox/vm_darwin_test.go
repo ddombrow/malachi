@@ -1,8 +1,11 @@
 package sandbox
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +34,11 @@ func requireVM(t *testing.T) {
 
 func startTestVM(t *testing.T, spec VMSpec) *VM {
 	t.Helper()
+	return startTestVMOut(t, spec, nil)
+}
+
+func startTestVMOut(t *testing.T, spec VMSpec, out *VMEgress) *VM {
+	t.Helper()
 	requireVM(t)
 	if spec.Image == "" {
 		spec.Image = vmTestImage
@@ -38,7 +46,7 @@ func startTestVM(t *testing.T, spec VMSpec) *VM {
 	spec.UID, spec.GID = os.Getuid(), os.Getgid()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	vm, err := StartVM(ctx, spec, filepath.Join(t.TempDir(), "vm"))
+	vm, err := StartVM(ctx, spec, filepath.Join(t.TempDir(), "vm"), out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,10 +153,16 @@ func TestVMCancelKillsWhatTheCommandStarted(t *testing.T) {
 func TestVMEnv(t *testing.T) {
 	spec := VMSpec{Mounts: []VMMount{{Path: "/work/project"}, {Path: "/work/tmp"}}}
 	spec.Mounts = append(spec.Mounts, VMMount{Path: "/work/clone", Target: "/Users/x/project"})
-	got := vmEnv(spec, []string{"PATH=/opt/homebrew/bin", "LANG=C", "TMPDIR=/work/tmp/plan", "GOCACHE=/Users/x/Library/Caches/go-build", "A=1\n2", "XDG_CACHE_HOME=/work/clone/.cache"})
+	env := []string{"PATH=/opt/homebrew/bin", "LANG=C", "TMPDIR=/work/tmp/plan", "GOCACHE=/Users/x/Library/Caches/go-build", "A=1\n2",
+		"XDG_CACHE_HOME=/work/clone/.cache", "https_proxy=http://corp:8080", "SSL_CERT_FILE=/etc/corp.pem"}
+	got := vmEnv(spec, env, false)
 	want := []string{"LANG=C", "TMPDIR=/work/tmp/plan", "XDG_CACHE_HOME=/Users/x/project/.cache", "HOME=" + VMHome}
 	if !slices.Equal(got, want) {
 		t.Fatalf("vmEnv = %q, want %q", got, want)
+	}
+	got = vmEnv(spec, env, true)
+	if !slices.Contains(got, "HTTPS_PROXY=http://"+VMProxy) || !slices.Contains(got, "https_proxy=http://"+VMProxy) || !slices.Contains(got, "SSL_CERT_FILE="+vmBundlePath) {
+		t.Fatalf("with a way out, vmEnv = %q", got)
 	}
 }
 
@@ -170,4 +184,37 @@ func TestVMGitTrustsTheMounts(t *testing.T) {
 	if out, code := vmRun(t, vm, project, nil, "git init -q && git status --short && echo ok"); code != 0 || !strings.HasSuffix(out, "ok") {
 		t.Fatalf("git in a mount: %q exit %d", out, code)
 	}
+}
+
+// TestVMWayOut: a VM has no network, only the helper, which carries
+// connections to the host's Serve; and the CA given is trusted there.
+func TestVMWayOut(t *testing.T) {
+	project := Canonical(t.TempDir())
+	ca := []byte("-----BEGIN CERTIFICATE-----\nMALACHITESTCA\n-----END CERTIFICATE-----\n")
+	served := make(chan string, 4)
+	vm := startTestVMOut(t, VMSpec{Mounts: []VMMount{{Path: project}}}, &VMEgress{CACert: ca, Serve: func(c net.Conn) {
+		defer c.Close()
+		line, _ := bufio.NewReader(c).ReadString('\n')
+		served <- strings.TrimSpace(line)
+		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nvia malachi\r\n")
+	}})
+	out, code := vmRun(t, vm, project, nil, "wget -qO- http://example.com/x")
+	if code != 0 || !strings.Contains(out, "via malachi") {
+		t.Fatalf("through the way out: %q exit %d", out, code)
+	}
+	if got := <-served; got != "GET http://example.com/x HTTP/1.1" {
+		t.Fatalf("the host was asked %q", got)
+	}
+	if out, code := vmRun(t, vm, project, nil, "unset http_proxy HTTP_PROXY; wget -T 3 -qO- http://1.1.1.1/ 2>&1"); code == 0 {
+		t.Fatalf("the VM reached the internet by itself: %q", out)
+	}
+	if out, _ := vmRun(t, vm, project, nil, "grep -c MALACHITESTCA $SSL_CERT_FILE /etc/ssl/certs/ca-certificates.crt; echo > /etc/malachi/ca.pem 2>/dev/null || echo protected"); !strings.Contains(out, "protected") ||
+		strings.Count(out, ":1") != 2 {
+		t.Fatalf("the CA in the VM: %q", out)
+	}
+	vmRun(t, vm, project, nil, "pkill -9 malachi-vmnet; kill -9 $(pidof malachi-vmnet)")
+	if out, code := vmRun(t, vm, project, nil, "wget -qO- http://example.com/again"); code != 0 || !strings.Contains(out, "via malachi") {
+		t.Fatalf("a command stopped the way out: %q exit %d", out, code)
+	}
+	<-served
 }

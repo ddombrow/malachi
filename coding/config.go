@@ -429,6 +429,9 @@ type SandboxSettings struct {
 	// paths whose changes always wait for you (DefaultHeldPaths).
 	VMReview    bool     `json:"vmReview,omitempty"`
 	VMHeldPaths []string `json:"vmHeldPaths,omitempty"`
+	// Credentials are headers the VM's proxy adds to requests for you, so
+	// commands there use them without holding them (CredentialSetting).
+	Credentials []CredentialSetting `json:"credentials,omitempty"`
 }
 
 // SandboxConfig is the sandbox these settings describe for a project in cwd,
@@ -480,6 +483,9 @@ func (s *Settings) ToolOptions() ToolOptions {
 			o.HideEnv = append(o.HideEnv, pc.APIKeyEnv)
 		}
 		o.HideEnv = append(o.HideEnv, referencedEnvNames(pc.APIKey)...)
+	}
+	for _, c := range s.Sandbox.Credentials { // the proxy holds them, commands do not
+		o.HideEnv = append(o.HideEnv, referencedEnvNames(c.Value)...)
 	}
 	switch {
 	case s.BashTimeoutSeconds < 0:

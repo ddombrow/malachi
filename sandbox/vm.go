@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,13 +20,26 @@ const DefaultVMImage = "buildpack-deps:bookworm-scm"
 // so nothing written there reaches the host.
 const VMHome = "/home/malachi"
 
+// VMProxy is the address in a VM where commands find their way out, which
+// HTTP_PROXY and HTTPS_PROXY name there.
+const VMProxy = "127.0.0.1:3128"
+
+// VMEgress is a VM's way out. The VM has no network; a helper in it
+// listens on VMProxy and carries each connection to Serve, on the host,
+// which decides what it reaches. CACert, in PEM, is an authority the VM
+// trusts besides its own, for a proxy that reads HTTPS requests.
+type VMEgress struct {
+	Serve  func(net.Conn)
+	CACert []byte
+}
+
 // VMSpec is what a session's VM is made with. Two policies with the same
-// spec can share a VM; a change in the spec (the network turned on, a root
-// granted, plan mode) needs a new one, since mounts and networking are
-// fixed when a VM starts.
+// spec can share a VM; a change in the spec (a root granted, plan mode)
+// needs a new one, since mounts are fixed when a VM starts. The network is
+// not in it: a VM has none of its own, only a way out through malachi
+// (VMEgress), which follows the policy as it changes.
 type VMSpec struct {
-	Image   string
-	Network bool
+	Image string
 	// Mounts are host directories the VM sees at the same paths, parents
 	// before what they hold.
 	Mounts []VMMount
@@ -66,7 +80,7 @@ func (s VMSpec) guestPath(p string) string {
 // Key identifies s, for telling whether a running VM still fits a policy.
 func (s VMSpec) Key() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%t\x00%d:%d\x00", s.Image, s.Network, s.UID, s.GID)
+	fmt.Fprintf(h, "%s\x00%d:%d\x00", s.Image, s.UID, s.GID)
 	for _, m := range s.Mounts {
 		fmt.Fprintf(h, "m%s\x00%s\x00%t\x00", m.Path, m.Target, m.ReadOnly)
 	}
@@ -133,7 +147,7 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 	if len(kept) == 0 {
 		return VMSpec{}, fmt.Errorf("the policy grants no directory for the VM to see")
 	}
-	spec := VMSpec{Image: p.VMImage, Network: p.Network, Mounts: kept, UID: os.Getuid(), GID: os.Getgid()}
+	spec := VMSpec{Image: p.VMImage, Mounts: kept, UID: os.Getuid(), GID: os.Getgid()}
 	if spec.Image == "" {
 		spec.Image = DefaultVMImage
 	}

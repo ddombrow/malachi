@@ -414,6 +414,15 @@ func eventJSON(e any) ([]byte, error) {
 		return json.Marshal(map[string]any{"type": "workspace_synced", "applied": nonNil(ws.Applied), "commits": ws.Commits,
 			"held": nonNil(ws.Held), "heldCommits": ws.HeldCommits, "kept": ws.Kept})
 	}
+	if ne, ok := e.(coding.NetworkEvent); ok {
+		// A malachi extension: a connection from the VM, or a request its
+		// proxy read.
+		b, err := json.Marshal(ne.Event)
+		if err != nil {
+			return nil, err
+		}
+		return append([]byte(`{"type":"network",`), b[1:]...), nil
+	}
 	if gc, ok := e.(coding.GitHooksChangedEvent); ok {
 		return json.Marshal(map[string]any{"type": "git_hooks_changed", "repo": gc.Repo, "changes": gc.Changes})
 	}

@@ -1,6 +1,6 @@
 # Commands in a microVM
 
-Stages 1 and 2 are built. `-sandbox vm` (or `"sandbox": {"vm": true}`)
+Stages 1 to 4 are built. `-sandbox vm` (or `"sandbox": {"vm": true}`)
 runs shell commands and background jobs in an Apple `container` VM of the
 session's own (`sandbox/vm.go`, `sandbox/vm_darwin.go`, `coding/vm.go`).
 The session works on an APFS clone of the project that the VM sees at the
@@ -8,7 +8,10 @@ project's path, with file tools mapped onto it, synced both ways when a run
 starts and settles, and held changes settled with `/apply`, `/discard` and
 `/review` (`coding/workspace.go`). Commits travel too, by fast-forward,
 without git ever running in the clone on the host
-(`coding/workspace_git.go`). The rest is still to do.
+(`coding/workspace_git.go`). The VM has no network; its way out is a
+proxy in malachi (`egress/`, `coding/egress.go`), reached through a helper
+in the VM (`cmd/malachi-vmnet`) over `container exec`'s standard input and
+output. The rest is still to do.
 
 This plan runs commands in a lightweight virtual machine, one for each
 session, and brings their changes back to the project through a
@@ -127,11 +130,21 @@ the model cannot change it: it decides what leaves the VM.
 
 ### Network
 
-The VM is on a host-only network. Its one way out is a proxy malachi runs on
-the host, listening on the bridge address only. The proxy applies the network
-toggle and `sandbox.fetchHosts`-style allowlists, and adds credentials to
-requests itself, so a command can make an authenticated call without the key
-being anywhere in the VM.
+The VM has no network (`--network none`). Its one way out is a proxy malachi
+runs on the host. A host-only network was the first idea, but anything on
+the Mac listening on all interfaces is reachable from one, and closing that
+takes a `pf` rule, so root. Instead a static helper in the VM listens on
+`127.0.0.1:3128` and multiplexes connections (yamux) over the standard
+input and output of a `container exec`, which measured about 400 MB/s. It
+runs as nobody, so commands cannot stop it.
+
+The proxy applies the network toggle at once, the `sandbox.fetchHosts`
+allowlist (with presets), ports 80 and 443, and public addresses only,
+checked after DNS. It adds credentials itself, scoped to methods (GET and
+HEAD by default) and path prefixes, so a command can make an authenticated
+call without the key being anywhere in the VM. For that it reads the
+requests to those hosts only, with a certificate from a per-session
+authority the VM trusts; other HTTPS passes through as a tunnel.
 
 ## Open questions
 

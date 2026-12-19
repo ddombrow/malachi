@@ -115,6 +115,9 @@ type PromptOptions struct {
 const vmNotice = "Shell commands (bash and background jobs) run in a Linux virtual machine, not on the user's computer. " +
 	"It sees the project at the same path, so files you write are there for commands and the other way round, " +
 	"but nothing else of the user's machine: its tools and caches are the VM's own, and its home directory is " + sandbox.VMHome + ". " +
+	"It reaches the network, when the user turns it on, only over HTTP and HTTPS through a proxy that HTTP_PROXY and HTTPS_PROXY " +
+	"already name, to the hosts the user allows: no DNS, ssh or other connection. Credentials the user configured are added " +
+	"by the proxy; you never see them, so do not ask for tokens or look for them. " +
 	"If a command needs a toolchain the VM lacks, tell the user, who can choose the VM's image; do not try to reach the host."
 
 // planModeNotice tells the model it is in plan mode. The sandbox, not this

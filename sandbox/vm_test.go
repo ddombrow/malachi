@@ -24,8 +24,8 @@ func TestVMSpecMountsOnlyGrantedRoots(t *testing.T) {
 	if !slices.Equal(spec.Mounts, want) {
 		t.Fatalf("mounts = %v, want only the project %v: the built-in roots are the host's", spec.Mounts, want)
 	}
-	if spec.Image != DefaultVMImage || spec.Network {
-		t.Fatalf("image %q network %v, want the default image and no network", spec.Image, spec.Network)
+	if spec.Image != DefaultVMImage {
+		t.Fatalf("image %q, want the default image", spec.Image)
 	}
 }
 
@@ -103,12 +103,13 @@ func TestVMSpecKey(t *testing.T) {
 	a, _ := VMSpecFor(p)
 	p.Network = true
 	b, _ := VMSpecFor(p)
-	if a.Key() == b.Key() {
-		t.Fatal("turning the network on kept the key: the running VM would be reused without it")
-	}
-	b.Network = false
 	if a.Key() != b.Key() {
-		t.Fatal("equal specs have different keys")
+		t.Fatal("turning the network on changed the key: the VM's way out follows the policy, so the VM can stay")
+	}
+	p.Readable = append(p.Readable, Canonical(t.TempDir()))
+	c, _ := VMSpecFor(p)
+	if a.Key() == c.Key() {
+		t.Fatal("granting a root kept the key: the running VM would be reused without it")
 	}
 }
 
