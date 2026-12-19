@@ -78,18 +78,37 @@ func (s *Settings) credentials() ([]egress.Credential, error) {
 // netOut is the way out of a jobManager's VMs. Its proxy lasts as long
 // as the manager, so a reopened session keeps it, and its authority.
 type netOut struct {
-	mu    sync.Mutex
-	proxy *egress.Proxy
-	rules func() egress.Rules
-	log   func(egress.Event)
+	mu     sync.Mutex
+	proxy  *egress.Proxy
+	rules  func() egress.Rules
+	log    func(egress.Event)
+	notice func(string)
 }
 
-// bindNet sets what the proxy lets through and who hears of it. Until a
-// session binds them, nothing goes through.
-func (m *jobManager) bindNet(rules func() egress.Rules, log func(egress.Event)) {
+// bindVM sets what the proxy lets through, who hears of it, and who hears
+// of the VM's notices (VMNoticeEvent). Until a session binds them, nothing
+// goes through.
+func (m *jobManager) bindVM(rules func() egress.Rules, log func(egress.Event), notice func(string)) {
 	m.net.mu.Lock()
-	m.net.rules, m.net.log = rules, log
+	m.net.rules, m.net.log, m.net.notice = rules, log, notice
 	m.net.mu.Unlock()
+}
+
+// vmNotice passes a notice from starting a VM to the bound session.
+func (m *jobManager) vmNotice(text string) {
+	m.net.mu.Lock()
+	notice := m.net.notice
+	m.net.mu.Unlock()
+	if notice != nil {
+		notice(text)
+	}
+}
+
+// VMNoticeEvent tells of something about the session's VM that takes a
+// while (making its image) or goes otherwise than set up (its volumes in
+// use elsewhere). It is a malachi addition.
+type VMNoticeEvent struct {
+	Text string `json:"text"`
 }
 
 // vmEgress is the way out for a new VM, starting the proxy the first time.
@@ -150,3 +169,5 @@ func (s *Session) egressRules() egress.Rules {
 }
 
 func (s *Session) netEvent(e egress.Event) { s.emit(NetworkEvent{e}) }
+
+func (s *Session) vmNoticeEvent(text string) { s.emit(VMNoticeEvent{Text: text}) }

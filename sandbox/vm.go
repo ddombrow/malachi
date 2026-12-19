@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // DefaultVMImage is the image a session's VM is made from when the user
@@ -23,6 +24,14 @@ const VMHome = "/home/malachi"
 // VMProxy is the address in a VM where commands find their way out, which
 // HTTP_PROXY and HTTPS_PROXY name there.
 const VMProxy = "127.0.0.1:3128"
+
+// VMOptions are what starting a VM takes besides its spec: its way out,
+// if any, and who hears of what takes a while or goes otherwise than
+// asked (Notify may be nil).
+type VMOptions struct {
+	Egress *VMEgress
+	Notify func(string)
+}
 
 // VMEgress is a VM's way out. The VM has no network; a helper in it
 // listens on VMProxy and carries each connection to Serve, on the host,
@@ -45,8 +54,35 @@ type VMSpec struct {
 	Mounts []VMMount
 	// Masked are hidden directories inside Mounts, covered in the VM by
 	// an empty file system of the VM's own.
-	Masked   []string
+	Masked []string
+	// Setup are commands run as root, with the network, on Image to make
+	// the image the VM runs: the toolchains a project needs. The result is
+	// kept, by Image and Setup, so they run once.
+	Setup []string
+	// Volumes are disks of the VM's own, at paths in the VM.
+	Volumes  []VMVolume
 	UID, GID int
+}
+
+// VMVolume is a disk of the VM's own that outlives it, under Name: what
+// the VM writes at Path goes there, not to the mount Path is in. In a
+// policy Path is a host path the VM sees (a project's node_modules, whose
+// copy on the host holds macOS binaries) or "" for the VM's home, where
+// tools keep their caches; in a VMSpec it is the path in the VM.
+type VMVolume struct {
+	Name string
+	Path string
+	// Project is the project's path on the host, for finding its volumes
+	// again (RemoveVMVolumes).
+	Project string
+}
+
+// VMVolumeName names a volume for what parts identify: the project, the
+// image, the folder. Volumes are named for what they hold, so a session on
+// the same project finds its predecessor's.
+func VMVolumeName(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return "malachi-" + hex.EncodeToString(sum[:8])
 }
 
 // VMMount is a host directory the VM sees at Target, which is its own
@@ -86,6 +122,12 @@ func (s VMSpec) Key() string {
 	}
 	for _, m := range s.Masked {
 		fmt.Fprintf(h, "h%s\x00", m)
+	}
+	for _, c := range s.Setup {
+		fmt.Fprintf(h, "s%s\x00", c)
+	}
+	for _, v := range s.Volumes {
+		fmt.Fprintf(h, "v%s\x00%s\x00", v.Name, v.Path)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -165,6 +207,16 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 			return VMSpec{}, fmt.Errorf("%s is hidden but inside %s, which the VM sees, and a single file cannot be hidden there; "+
 				"run malachi in a directory that does not hold it, or use -sandbox on", h, mountHolding(kept, h))
 		}
+	}
+	spec.Setup = slices.Clone(p.VMSetup)
+	for _, v := range p.VMVolumes {
+		target := VMHome
+		if v.Path != "" {
+			if target = spec.guestPath(v.Path); target == "" {
+				continue // in nothing the VM sees
+			}
+		}
+		spec.Volumes = append(spec.Volumes, VMVolume{Name: v.Name, Path: target, Project: v.Project})
 	}
 	return spec, nil
 }

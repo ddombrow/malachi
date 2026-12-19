@@ -3,6 +3,8 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -46,7 +48,7 @@ func startTestVMOut(t *testing.T, spec VMSpec, out *VMEgress) *VM {
 	spec.UID, spec.GID = os.Getuid(), os.Getgid()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	vm, err := StartVM(ctx, spec, filepath.Join(t.TempDir(), "vm"), out)
+	vm, err := StartVM(ctx, spec, filepath.Join(t.TempDir(), "vm"), VMOptions{Egress: out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +158,7 @@ func TestVMEnv(t *testing.T) {
 	env := []string{"PATH=/opt/homebrew/bin", "LANG=C", "TMPDIR=/work/tmp/plan", "GOCACHE=/Users/x/Library/Caches/go-build", "A=1\n2",
 		"XDG_CACHE_HOME=/work/clone/.cache", "https_proxy=http://corp:8080", "SSL_CERT_FILE=/etc/corp.pem"}
 	got := vmEnv(spec, env, false)
-	want := []string{"LANG=C", "TMPDIR=/work/tmp/plan", "XDG_CACHE_HOME=/Users/x/project/.cache", "HOME=" + VMHome}
+	want := []string{"LANG=C", "TMPDIR=/work/tmp/plan", "XDG_CACHE_HOME=/Users/x/project/.cache", "GOMODCACHE=" + VMHome + "/go/pkg/mod", "HOME=" + VMHome}
 	if !slices.Equal(got, want) {
 		t.Fatalf("vmEnv = %q, want %q", got, want)
 	}
@@ -217,4 +219,92 @@ func TestVMWayOut(t *testing.T) {
 		t.Fatalf("a command stopped the way out: %q exit %d", out, code)
 	}
 	<-served
+}
+
+// testVolume is a volume name the test removes after.
+func testVolume(t *testing.T, name string) string {
+	t.Helper()
+	name = VMVolumeName(t.Name(), name, strconv.Itoa(os.Getpid()))
+	t.Cleanup(func() { _ = exec.Command(vmTool, "volume", "rm", name).Run() })
+	return name
+}
+
+func TestVMVolumesOutliveTheVMAndHideTheHostsCopy(t *testing.T) {
+	requireVM(t)
+	project := Canonical(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(project, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "node_modules", "darwin.node"), []byte("mac"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nm, home := testVolume(t, "nm"), testVolume(t, "home")
+	spec := VMSpec{Mounts: []VMMount{{Path: project}}, Volumes: []VMVolume{{Name: home, Path: VMHome}, {Name: nm, Path: filepath.Join(project, "node_modules")}}}
+	vm := startTestVM(t, spec)
+	if out, code := vmRun(t, vm, project, nil, "ls node_modules | grep -v lost+found; echo linux > node_modules/linux.node && mkdir -p ~/.cache && echo warm > ~/.cache/c && echo ok"); code != 0 || out != "ok" {
+		t.Fatalf("in the volumes: %q exit %d (the host's copy must not show, and they must be writable by the user)", out, code)
+	}
+	if _, err := os.Stat(filepath.Join(project, "node_modules", "linux.node")); err == nil {
+		t.Fatal("the VM's build folder reached the host")
+	}
+	_ = vm.Close()
+	vm = startTestVM(t, spec)
+	if out, _ := vmRun(t, vm, project, nil, "cat node_modules/linux.node ~/.cache/c"); out != "linux\nwarm" {
+		t.Fatalf("the next VM found %q, want what the last one left", out)
+	}
+}
+
+func TestVMVolumesInUseFallBackToEmptyFolders(t *testing.T) {
+	requireVM(t)
+	project := Canonical(t.TempDir())
+	home := testVolume(t, "home")
+	spec := VMSpec{Mounts: []VMMount{{Path: project}}, Volumes: []VMVolume{{Name: home, Path: VMHome}}}
+	first := startTestVM(t, spec)
+	vmRun(t, first, project, nil, "echo kept > ~/f")
+	var notices []string
+	spec.Image, spec.UID, spec.GID = vmTestImage, os.Getuid(), os.Getgid()
+	second, err := StartVM(context.Background(), spec, filepath.Join(t.TempDir(), "vm"), VMOptions{Notify: func(s string) { notices = append(notices, s) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	if len(notices) != 1 || !strings.Contains(notices[0], "in use") {
+		t.Fatalf("notices %q", notices)
+	}
+	if out, code := vmRun(t, second, project, nil, "ls ~; touch ~/x && echo writable"); code != 0 || out != "writable" && !strings.HasSuffix(out, "\nwritable") || strings.Contains(out, "f\n") {
+		t.Fatalf("the second VM's home: %q exit %d, want empty and writable", out, code)
+	}
+}
+
+func TestVMSetupMakesTheImageOnce(t *testing.T) {
+	requireVM(t)
+	project := Canonical(t.TempDir())
+	setup := []string{"echo " + t.Name() + strconv.Itoa(os.Getpid()) + " > /etc/made-by-setup", "chmod 644 /etc/made-by-setup"}
+	sum := sha256.Sum256([]byte(vmTestImage + "\x00" + strings.Join(setup, "\x00")))
+	ref := "malachi-image:" + hex.EncodeToString(sum[:8])
+	t.Cleanup(func() { _ = exec.Command(vmTool, "image", "rm", ref).Run() })
+	start := func() (*VM, []string) {
+		var notices []string
+		spec := VMSpec{Image: vmTestImage, Mounts: []VMMount{{Path: project}}, Setup: setup, UID: os.Getuid(), GID: os.Getgid()}
+		vm, err := StartVM(context.Background(), spec, filepath.Join(t.TempDir(), "vm"), VMOptions{Notify: func(s string) { notices = append(notices, s) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = vm.Close() })
+		return vm, notices
+	}
+	vm, notices := start()
+	if len(notices) != 1 || !strings.Contains(notices[0], "making the VM's image") {
+		t.Fatalf("first start: notices %q", notices)
+	}
+	if out, _ := vmRun(t, vm, project, nil, "cat /etc/made-by-setup"); !strings.HasPrefix(out, t.Name()) {
+		t.Fatalf("the setup's file: %q", out)
+	}
+	if _, notices = start(); len(notices) != 0 {
+		t.Fatalf("second start made the image again: %q", notices)
+	}
+	bad := VMSpec{Image: vmTestImage, Mounts: []VMMount{{Path: project}}, Setup: []string{"echo oops >&2; exit 3"}, UID: os.Getuid(), GID: os.Getgid()}
+	if _, err := StartVM(context.Background(), bad, filepath.Join(t.TempDir(), "vm"), VMOptions{}); err == nil || !strings.Contains(err.Error(), "oops") {
+		t.Fatalf("a failing setup: %v", err)
+	}
 }

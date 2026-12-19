@@ -457,6 +457,12 @@ func Open(opts Options) (_ *Session, err error) {
 	s.sandboxSet, s.networkSet, s.loopbackSet, s.sandbox = opts.Sandbox, opts.Network, opts.Loopback, sandbox.Build(sbCfg)
 	if s.work != nil {
 		s.sandbox.VMPaths = map[string]string{s.work.clone: s.work.real}
+		image, setup, volumes := opts.Settings.vmProject(s.work.real)
+		if image != "" {
+			s.sandbox.VMImage = image
+		}
+		s.sandbox.VMSetup = setup
+		s.sandbox.VMVolumes = vmVolumes(s.work, s.sandbox.VMImage, setup, volumes)
 	}
 	toolOpts := opts.Settings.ToolOptions()
 	if s.credentials, err = opts.Settings.credentials(); err != nil {
@@ -619,7 +625,7 @@ func Open(opts Options) (_ *Session, err error) {
 	})
 	s.mcp.bind(s.sandboxPolicy, s.mcpChanged, codeMode)
 	s.jobs.bind(s.jobsChanged)
-	s.jobs.bindNet(s.egressRules, s.netEvent)
+	s.jobs.bindVM(s.egressRules, s.netEvent, s.vmNoticeEvent)
 	if freshMCP {
 		s.mcp.startAll()
 	}
@@ -1205,7 +1211,7 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	if err != nil {
 		s.mcp.bind(s.sandboxPolicy, s.mcpChanged, s.CodeMode().Enabled)
 		s.jobs.bind(s.jobsChanged)
-		s.jobs.bindNet(s.egressRules, s.netEvent)
+		s.jobs.bindVM(s.egressRules, s.netEvent, s.vmNoticeEvent)
 		return nil, err
 	}
 	s.mcp, s.jobs, s.work = nil, nil, nil // handed over

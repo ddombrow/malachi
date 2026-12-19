@@ -118,7 +118,8 @@ const vmNotice = "Shell commands (bash and background jobs) run in a Linux virtu
 	"It reaches the network, when the user turns it on, only over HTTP and HTTPS through a proxy that HTTP_PROXY and HTTPS_PROXY " +
 	"already name, to the hosts the user allows: no DNS, ssh or other connection. Credentials the user configured are added " +
 	"by the proxy; you never see them, so do not ask for tokens or look for them. " +
-	"If a command needs a toolchain the VM lacks, tell the user, who can choose the VM's image; do not try to reach the host."
+	"Build folders such as node_modules, .venv and target, and the home directory's caches, are the VM's own and kept between sessions. " +
+	"If a command needs a toolchain the VM lacks, tell the user, who can choose the VM's image or add setup commands; do not try to reach the host."
 
 // planModeNotice tells the model it is in plan mode. The sandbox, not this
 // text, is what stops writes. A session with a Role is told only what

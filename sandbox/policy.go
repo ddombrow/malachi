@@ -80,8 +80,14 @@ type Policy struct {
 	// VMPaths moves roots in the VM: a root at or under a key is seen in
 	// the VM under the value instead of its own path. A session working on a
 	// clone of the project mounts the clone where the project is.
-	VMPaths  map[string]string
-	Writable []string // roots under which writes are allowed
+	VMPaths map[string]string
+	// VMSetup are commands run as root on VMImage to make the image the
+	// VM is made from (see VMSpec.Setup). VMVolumes are disks of the VM's
+	// own that outlive it (VMVolume). The session sets both, from the
+	// user's settings.
+	VMSetup   []string
+	VMVolumes []VMVolume
+	Writable  []string // roots under which writes are allowed
 	// Private directories (the user's home) are readable only under a
 	// Readable or Writable root. Everything outside them stays readable:
 	// commands need the system's files to run at all, and private data

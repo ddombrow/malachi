@@ -17,12 +17,7 @@ var workspaceTools = []string{"read", "grep", "glob", "edit", "write", "git"}
 // replaced session's, when it is of the same project, otherwise a new one
 // of the repository holding cwd, or of cwd outside one.
 func openWorkspace(prev *workspace, cwd string, hidden []string, settings *Settings) (*workspace, error) {
-	top := cwd
-	if repo, ok := findRepo(cwd); ok {
-		if home, err := os.UserHomeDir(); err != nil || !withinPath(canonicalPath(home), repo.Top) {
-			top = repo.Top
-		}
-	}
+	top := projectTop(cwd)
 	if prev != nil && prev.real == top {
 		return prev, nil
 	}
@@ -106,4 +101,15 @@ func (s *Session) SetReview(on bool) error {
 	}
 	s.work.setReview(on)
 	return nil
+}
+
+// projectTop is the directory VM mode clones for a session in cwd: the
+// repository holding it, unless that holds the home directory, else cwd.
+func projectTop(cwd string) string {
+	if repo, ok := findRepo(cwd); ok {
+		if home, err := os.UserHomeDir(); err != nil || !withinPath(canonicalPath(home), repo.Top) {
+			return repo.Top
+		}
+	}
+	return cwd
 }

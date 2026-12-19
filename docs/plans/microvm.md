@@ -1,6 +1,6 @@
 # Commands in a microVM
 
-Stages 1 to 4 are built. `-sandbox vm` (or `"sandbox": {"vm": true}`)
+Stages 1 to 5 are built. `-sandbox vm` (or `"sandbox": {"vm": true}`)
 runs shell commands and background jobs in an Apple `container` VM of the
 session's own (`sandbox/vm.go`, `sandbox/vm_darwin.go`, `coding/vm.go`).
 The session works on an APFS clone of the project that the VM sees at the
@@ -11,7 +11,9 @@ without git ever running in the clone on the host
 (`coding/workspace_git.go`). The VM has no network; its way out is a
 proxy in malachi (`egress/`, `coding/egress.go`), reached through a helper
 in the VM (`cmd/malachi-vmnet`) over `container exec`'s standard input and
-output. The rest is still to do.
+output. Build folders and the VM's home are volumes kept for the project
+and image, and `vmSetup` makes an image once, by `container commit`
+(`coding/vm_volumes.go`). The rest is still to do.
 
 This plan runs commands in a lightweight virtual machine, one for each
 session, and brings their changes back to the project through a
@@ -148,18 +150,17 @@ authority the VM trusts; other HTTPS passes through as a tunnel.
 
 ## Open questions
 
-- **Host services on all interfaces are reachable** from the host-only
-  network: development servers, AirPlay on ports 5000 and 7000, anything
-  Docker publishes. The proxy does not close these. Closing them needs a
-  packet filter rule for the bridge, and a way to set that up that is not
-  malachi asking for root on every start.
 - **Never use `container`'s `[machine]` mode.** It is set here with
   `homeMount = "rw"`; separate containers with explicit mounts are what this
   plan assumes.
 - **The default kernel** is Kata's 6.18 debug build. Pick and pin one.
-- **Images.** Pulls fetched every platform (2 minutes for `golang:1.27-alpine`).
-  Pull for the host's platform only, and decide how a project says what
-  toolchains it needs: a base image plus setup commands, cached.
+- **Images** are pulled for `linux/arm64` only. A project's toolchains are
+  a base image plus setup commands (`vmSetup`, `vmProjects`), run once and
+  committed; setup runs with the network, outside the proxy, as the user
+  wrote it. A project file cannot name them: the model writes those.
+- **Volumes attach to one VM at a time.** A second session on a project
+  gets empty folders instead. Sharing would need a file server in front of
+  the volume, or one VM per project that sessions share.
 - **Running as root in the guest.** Tests that expect permission errors
   passed as root and so failed. Commands should run as an ordinary user
   matching the host's uid.

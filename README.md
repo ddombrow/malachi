@@ -1332,12 +1332,42 @@ malachi copies commits with git in your repository, reading the clone's
 objects as data, and reads and writes the clone's refs as files. Nothing
 from the clone's `.git` but commits reaches your repository.
 
-`"vmImage"` names the image (default `buildpack-deps:bookworm-scm`: bash,
-git and curl, no compilers); pick one with the toolchains the project
-needs. The VM starts with the first command, which pulls the image the
-first time, and stops when the session ends. Its mounts are fixed when it
-starts, so granting a root or plan mode starts a new one; the old one stops
-once its jobs have.
+**Images.** `"vmImage"` names the image (default
+`buildpack-deps:bookworm-scm`: bash, git and curl, no compilers); pick one
+with the toolchains the project needs, or add them with `"vmSetup"`:
+commands run as root, with the network, on the image, once. The result is
+kept as `malachi-image:<hash>`, so it is made again only when the image or
+the commands change. `"vmProjects"` sets these for one project, by its path:
+
+```json
+{ "sandbox": {
+  "vm": true,
+  "vmSetup": ["apt-get update && apt-get install -y --no-install-recommends build-essential"],
+  "vmProjects": {
+    "~/src/api": { "image": "golang:1.27", "setup": ["go install golang.org/x/tools/gopls@latest"] },
+    "~/src/web": { "image": "node:24", "volumes": ["packages/app/node_modules"] }
+  }
+} }
+```
+
+The VM starts with the first command, which pulls the image (for Linux on
+arm64 only) or makes it the first time, and stops when the session ends.
+Its mounts are fixed when it starts, so granting a root or plan mode
+starts a new one; the old one stops once its jobs have.
+
+**Build folders and caches.** The project's `node_modules` (with a
+`package.json`), `.venv` (with a `pyproject.toml`, `requirements.txt`,
+`setup.py` or `uv.lock`) and `target` (with a `Cargo.toml`), when git
+ignores them, and the folders `"vmVolumes"` lists, are disks of the VM's
+own: the VM does not see your copies, built for macOS, and what it builds
+there never reaches the project. So is the VM's home, where tools keep
+their caches (Go's modules and build cache, npm's, pip's). They are kept
+for the project and image, so the next session starts warm; a new image or
+setup starts afresh. A volume attaches to one VM at a time: a second
+session on the same project, or a VM that replaces one still running a
+job, gets empty folders that go with it, and says so. `malachi -vm-reset`
+removes the project's volumes; `container volume ls` lists them all
+(labelled `malachi=volume`).
 
 **Network.** The VM has no network of its own: not the internet, not your
 computer, not your local network. Its one way out is a proxy in malachi,

@@ -90,6 +90,7 @@ func run() int {
 	flag.Var(&readable, "readable", "with -exec: a directory the command may read besides the default ones; repeatable")
 	flag.Var(&envNames, "env", "with -exec: an environment variable to pass to the command besides the default ones (API keys never pass); repeatable")
 	flag.BoolVar(cont, "continue", false, "same as -c")
+	vmReset := flag.Bool("vm-reset", false, "remove the volumes -sandbox vm keeps for this directory's project (its build folders and the VM's home, with their caches), so the next session starts afresh, and exit")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: malachi [flags] [prompt]\n\n")
 		flag.PrintDefaults()
@@ -97,6 +98,24 @@ func run() int {
 	positional := parseInterspersed(os.Args[1:])
 	if *version {
 		fmt.Println("malachi", coding.Version)
+		return 0
+	}
+	if *vmReset {
+		dir := *cwd
+		if dir == "" {
+			dir, _ = os.Getwd()
+		}
+		removed, err := coding.ResetVMVolumes(dir)
+		for _, name := range removed {
+			fmt.Println("removed", name)
+		}
+		if len(removed) == 0 && err == nil {
+			fmt.Println("no VM volumes are kept for this project")
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "malachi:", err)
+			return 1
+		}
 		return 0
 	}
 	switch *mode {
@@ -418,6 +437,9 @@ func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec)
 		// session's last word, naming the clone kept with them, is shown.
 		if ws, ok := e.(coding.WorkspaceSyncedEvent); ok && ws.Kept != "" {
 			fmt.Fprintln(os.Stderr, "malachi:", ws.Notice())
+		}
+		if vn, ok := e.(coding.VMNoticeEvent); ok {
+			fmt.Fprintln(os.Stderr, "malachi: VM:", vn.Text)
 		}
 		if rl, ok := e.(coding.RunLimitReachedEvent); ok {
 			limit = &rl

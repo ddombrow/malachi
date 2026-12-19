@@ -67,7 +67,7 @@ func (m *jobManager) acquireVM(ctx context.Context, pol sandbox.Policy) (*sessio
 		return nil, err
 	}
 	v.seq++
-	vm, err := sandbox.StartVM(ctx, spec, filepath.Join(m.dir, fmt.Sprintf("vm-%d", v.seq)), out)
+	vm, err := sandbox.StartVM(ctx, spec, filepath.Join(m.dir, fmt.Sprintf("vm-%d", v.seq)), sandbox.VMOptions{Egress: out, Notify: m.vmNotice})
 	if err != nil {
 		return nil, err
 	}

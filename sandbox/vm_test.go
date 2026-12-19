@@ -148,3 +148,32 @@ func TestVMSpecMovesRoots(t *testing.T) {
 		t.Fatalf("guest path of an unmounted path = %q", g)
 	}
 }
+
+func TestVMSpecVolumesAndSetup(t *testing.T) {
+	project, p := vmProject(t)
+	clone := Canonical(t.TempDir())
+	p.Writable = append(p.Writable, clone)
+	p.VMPaths = map[string]string{clone: "/Users/x/project"}
+	p.VMSetup = []string{"apk add go"}
+	p.VMVolumes = []VMVolume{{Name: "home"}, {Name: "nm", Path: filepath.Join(clone, "node_modules")}, {Name: "out", Path: "/elsewhere/x"}}
+	spec, err := VMSpecFor(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []VMVolume{{Name: "home", Path: VMHome}, {Name: "nm", Path: "/Users/x/project/node_modules"}}
+	if !slices.Equal(spec.Volumes, want) || !slices.Equal(spec.Setup, p.VMSetup) {
+		t.Fatalf("volumes %v setup %v, want %v and the policy's setup", spec.Volumes, spec.Setup, want)
+	}
+	_ = project
+	a := spec.Key()
+	p.VMSetup = nil
+	b, _ := VMSpecFor(p)
+	p.VMSetup, p.VMVolumes = []string{"apk add go"}, p.VMVolumes[:1]
+	c, _ := VMSpecFor(p)
+	if a == b.Key() || a == c.Key() {
+		t.Fatal("a change of setup or volumes kept the key")
+	}
+	if VMVolumeName("p", "i", "node_modules") == VMVolumeName("p", "i", "target") || !strings.HasPrefix(VMVolumeName("x"), "malachi-") {
+		t.Fatal("volume names")
+	}
+}

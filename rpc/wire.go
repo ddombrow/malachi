@@ -414,6 +414,9 @@ func eventJSON(e any) ([]byte, error) {
 		return json.Marshal(map[string]any{"type": "workspace_synced", "applied": nonNil(ws.Applied), "commits": ws.Commits,
 			"held": nonNil(ws.Held), "heldCommits": ws.HeldCommits, "kept": ws.Kept})
 	}
+	if vn, ok := e.(coding.VMNoticeEvent); ok {
+		return json.Marshal(map[string]any{"type": "vm_notice", "text": vn.Text})
+	}
 	if ne, ok := e.(coding.NetworkEvent); ok {
 		// A malachi extension: a connection from the VM, or a request its
 		// proxy read.

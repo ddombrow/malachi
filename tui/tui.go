@@ -660,6 +660,11 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		return m.print(func(r *renderer) string {
 			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
 		})
+	case coding.VMNoticeEvent:
+		notice := "VM: " + ev.Text
+		return m.print(func(r *renderer) string {
+			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
+		})
 	case coding.NetworkEvent:
 		// A connection that went through plainly is not news; a refusal,
 		// or your credential used, is.

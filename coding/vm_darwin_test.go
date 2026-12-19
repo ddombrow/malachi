@@ -110,6 +110,7 @@ func TestVMModeWorksOnACloneAndSyncsBack(t *testing.T) {
 	opts.NoSession = true
 	opts.Sandbox = "vm"
 	opts.Settings.Sandbox.VMImage = "alpine:3.22"
+	keepNoVolumes(t, cwd)
 	s, err := Open(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -192,6 +193,7 @@ func TestVMModeBringsCommitsBack(t *testing.T) {
 	opts.NoSession = true
 	opts.Sandbox = "vm"
 	opts.Settings.Sandbox.VMImage = sandbox.DefaultVMImage // has git
+	keepNoVolumes(t, cwd)
 	s, err := Open(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +230,7 @@ func TestVMModeWayOutFollowsTheSession(t *testing.T) {
 	opts.Sandbox = "vm"
 	opts.Settings.Sandbox.VMImage = sandbox.DefaultVMImage // has curl
 	opts.Settings.Sandbox.FetchHosts = []string{"only.example.org"}
+	keepNoVolumes(t, cwd)
 	s, err := Open(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -284,4 +287,53 @@ func lastToolText(t *testing.T, s *Session) string {
 	}
 	t.Fatal("no tool result")
 	return ""
+}
+
+// keepNoVolumes removes, after the test, the volumes a session in VM mode
+// kept for the project at top.
+func keepNoVolumes(t *testing.T, top string) {
+	t.Cleanup(func() {
+		if _, err := ResetVMVolumes(top); err != nil {
+			t.Errorf("removing the test's VM volumes: %v", err)
+		}
+	})
+}
+
+func TestVMModeKeepsBuildFoldersBetweenSessions(t *testing.T) {
+	if err := sandbox.VMAvailable(); err != nil {
+		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
+			t.Fatal(err)
+		}
+		t.Skipf("no VM here: %v", err)
+	}
+	w := gitWorkspace(t) // a repository to run in
+	cwd := w.real
+	writeFile(t, filepath.Join(cwd, ".gitignore"), "node_modules/\n")
+	writeFile(t, filepath.Join(cwd, "package.json"), "{}")
+	writeFile(t, filepath.Join(cwd, "node_modules", "mac.node"), "built for macOS")
+	keepNoVolumes(t, cwd)
+	session := func(command string) string {
+		p := fake.New(fake.ToolCalls("", fake.Call{ID: "1", Name: "bash", Args: map[string]any{"command": command}}), fake.Text("done"))
+		opts := testOpts(t, t.TempDir(), cwd, p)
+		opts.NoSession, opts.Sandbox = true, "vm"
+		opts.Settings.Sandbox.VMImage = "alpine:3.22"
+		s, err := Open(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if err := s.Prompt(context.Background(), "go"); err != nil {
+			t.Fatal(err)
+		}
+		return lastToolText(t, s)
+	}
+	if out := session("ls node_modules | grep -v lost+found; echo linux > node_modules/linux.node; mkdir -p ~/.cache; echo warm > ~/.cache/c; echo ok"); strings.TrimSpace(out) != "ok" {
+		t.Fatalf("first session: %q (the host's node_modules must not show)", out)
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "node_modules", "linux.node")); err == nil {
+		t.Fatal("the VM's node_modules reached the project")
+	}
+	if out := session("cat node_modules/linux.node ~/.cache/c"); strings.TrimSpace(out) != "linux\nwarm" {
+		t.Fatalf("second session found %q, want what the first left", out)
+	}
 }

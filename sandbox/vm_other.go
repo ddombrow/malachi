@@ -17,7 +17,7 @@ func VMAvailable() error { return errNoVM }
 type VM struct{}
 
 // StartVM fails: there is no VM backend here.
-func StartVM(context.Context, VMSpec, string, *VMEgress) (*VM, error) { return nil, errNoVM }
+func StartVM(context.Context, VMSpec, string, VMOptions) (*VM, error) { return nil, errNoVM }
 
 // Spec is what v was made with.
 func (*VM) Spec() VMSpec { return VMSpec{} }
@@ -32,3 +32,6 @@ func (*VM) Command(context.Context, string, []string, string) (*exec.Cmd, error)
 
 // Close does nothing.
 func (*VM) Close() error { return nil }
+
+// RemoveVMVolumes fails: there is no VM backend here.
+func RemoveVMVolumes(string) ([]string, error) { return nil, errNoVM }

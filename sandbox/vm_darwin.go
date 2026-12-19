@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,10 @@ var vmnet []byte
 
 // vmTool is the container command line, found on PATH.
 const vmTool = "container"
+
+// vmPlatform is the only platform of an image pulled: the VM's, which the
+// helper (vmnet) is built for.
+const vmPlatform = "linux/arm64"
 
 var vmAvailable struct {
 	sync.Mutex
@@ -83,58 +88,207 @@ type VM struct {
 
 // StartVM starts a VM made with spec. dir is a directory of malachi's own
 // for the VM's files on the host; it is made if missing, and Close removes
-// it. Starting may pull the image, which can take minutes the first time.
+// it. Starting may pull the image, which can take minutes the first time,
+// and run spec.Setup to make the image the VM runs, which can take longer.
 //
-// The VM has no network. With out, it has a way out through malachi: see
-// VMEgress.
-func StartVM(ctx context.Context, spec VMSpec, dir string, out *VMEgress) (*VM, error) {
+// The VM has no network. With opts.Egress, it has a way out through
+// malachi: see VMEgress.
+func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM, error) {
 	if err := VMAvailable(); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	notify := opts.Notify
+	if notify == nil {
+		notify = func(string) {}
+	}
+	image := spec.Image
+	if len(spec.Setup) > 0 {
+		var err error
+		if image, err = setupImage(ctx, spec.Image, spec.Setup, notify); err != nil {
+			return nil, err
+		}
+	}
+	for _, vol := range spec.Volumes {
+		if err := ensureVolume(ctx, vol); err != nil {
+			return nil, err
+		}
+	}
 	var id [6]byte
 	_, _ = rand.Read(id[:])
 	v := &VM{spec: spec, name: "malachi-" + hex.EncodeToString(id[:]), dir: dir, envFiles: map[string]string{}}
 
-	args := []string{"run", "--detach", "--rm", "--name", v.name, "--label", "malachi=session", "--network", "none"}
-	for _, m := range spec.Mounts {
-		opt := "type=bind,source=" + m.Path + ",target=" + m.guest()
-		if m.ReadOnly {
-			opt += ",readonly"
+	run := func(volumes bool) ([]byte, error) {
+		args := []string{"run", "--detach", "--rm", "--name", v.name, "--label", "malachi=session", "--network", "none"}
+		for _, m := range spec.Mounts {
+			opt := "type=bind,source=" + m.Path + ",target=" + m.guest()
+			if m.ReadOnly {
+				opt += ",readonly"
+			}
+			args = append(args, "--mount", opt)
 		}
-		args = append(args, "--mount", opt)
+		for _, h := range spec.Masked {
+			args = append(args, "--tmpfs", h)
+		}
+		for _, vol := range spec.Volumes {
+			if volumes {
+				args = append(args, "--mount", "type=volume,source="+vol.Name+",target="+vol.Path)
+			} else {
+				args = append(args, "--tmpfs", vol.Path)
+			}
+		}
+		// The VM's first process only keeps it running; commands come by
+		// exec. The entrypoint is set, as an image may name its own.
+		args = append(args, "--platform", vmPlatform, "--entrypoint", "tail", image, "-f", "/dev/null")
+		out, err := exec.CommandContext(ctx, vmTool, args...).CombinedOutput()
+		if err != nil {
+			_ = exec.Command(vmTool, "rm", "--force", v.name).Run() // a VM that failed to boot may remain
+		}
+		return out, err
 	}
-	for _, h := range spec.Masked {
-		args = append(args, "--tmpfs", h)
+	out, err := run(true)
+	if err != nil && len(spec.Volumes) > 0 && bytes.Contains(out, []byte("storage device attachment is invalid")) {
+		// A volume attaches to one VM at a time; another has it: another
+		// session on the project, or this session's previous VM, still
+		// running a job. This one gets empty folders, which go with it.
+		notify("the project's VM volumes are in use by another VM (another session on this project, or a job in this " +
+			"session's previous VM), so this VM's build folders and home start empty and are not kept")
+		out, err = run(false)
 	}
-	// The VM's first process only keeps it running; commands come by exec.
-	args = append(args, spec.Image, "tail", "-f", "/dev/null")
-	if out, err := exec.CommandContext(ctx, vmTool, args...).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("cannot start a VM from %s: %s", spec.Image, toolError(out, err))
+	if err != nil {
+		return nil, fmt.Errorf("cannot start a VM from %s: %s", image, toolError(out, err))
 	}
 	// As root: a home for commands, and the directory where each command
-	// leaves its process group, for stopping it (see Command).
+	// leaves its process group, for stopping it (see Command). Volumes are
+	// root's when made; they are given to the user, not what they hold,
+	// which is the user's already.
 	owner := strconv.Itoa(spec.UID) + ":" + strconv.Itoa(spec.GID)
+	own := []string{VMHome, "/run/malachi", VMHome + "/.gitconfig"}
+	for _, vol := range spec.Volumes {
+		own = append(own, shellQuote(vol.Path))
+	}
 	// The mounts' tops appear owned by root in the VM, which git takes
 	// for a repository someone else planted; in the VM there is no one
 	// else, so git trusts every directory.
 	setup := "mkdir -p " + VMHome + " /run/malachi && printf '[safe]\\n\\tdirectory = *\\n' > " + VMHome + "/.gitconfig && " +
-		"chown -R " + owner + " " + VMHome + " /run/malachi && { command -v bash || echo /bin/sh; }"
+		"chown " + owner + " " + strings.Join(own, " ") + " && { command -v bash || echo /bin/sh; }"
 	sh, err := exec.CommandContext(ctx, vmTool, "exec", "--user", "0", v.name, "/bin/sh", "-c", setup).Output()
 	if err != nil {
 		_ = v.Close()
-		return nil, fmt.Errorf("cannot set up the VM made from %s (it needs /bin/sh): %s", spec.Image, toolError(sh, err))
+		return nil, fmt.Errorf("cannot set up the VM made from %s (it needs /bin/sh): %s", image, toolError(sh, err))
 	}
 	v.shell = strings.TrimSpace(string(sh))
-	if out != nil {
-		if err := v.startEgress(ctx, out); err != nil {
+	if opts.Egress != nil {
+		if err := v.startEgress(ctx, opts.Egress); err != nil {
 			_ = v.Close()
 			return nil, fmt.Errorf("cannot give the VM its way out: %w", err)
 		}
 	}
 	return v, nil
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// RemoveVMVolumes removes the volumes kept for the project at project (all
+// of malachi's, with ""), and returns their names. One in use by a VM
+// running is left, and said so in the error.
+func RemoveVMVolumes(project string) ([]string, error) {
+	if err := VMAvailable(); err != nil {
+		return nil, err
+	}
+	out, err := exec.Command(vmTool, "volume", "list", "--format", "json").Output()
+	if err != nil {
+		return nil, fmt.Errorf("cannot list the VM volumes: %s", toolError(out, err))
+	}
+	var vols []struct {
+		Configuration struct {
+			Name   string            `json:"name"`
+			Labels map[string]string `json:"labels"`
+		} `json:"configuration"`
+	}
+	if err := json.Unmarshal(out, &vols); err != nil {
+		return nil, fmt.Errorf("cannot read the VM volumes: %w", err)
+	}
+	var removed []string
+	var errs []error
+	for _, v := range vols {
+		c := v.Configuration
+		if c.Labels["malachi"] != "volume" || project != "" && c.Labels["malachi.project"] != project {
+			continue
+		}
+		if out, err := exec.Command(vmTool, "volume", "rm", c.Name).CombinedOutput(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %s", c.Name, toolError(out, err)))
+			continue
+		}
+		removed = append(removed, c.Name)
+	}
+	return removed, errors.Join(errs...)
+}
+
+// ensureVolume makes vol unless it exists. Volumes stay until removed with
+// the container tool (they carry the label malachi=volume).
+func ensureVolume(ctx context.Context, vol VMVolume) error {
+	if exec.CommandContext(ctx, vmTool, "volume", "inspect", vol.Name).Run() == nil {
+		return nil
+	}
+	args := []string{"volume", "create", "--label", "malachi=volume"}
+	if vol.Project != "" {
+		args = append(args, "--label", "malachi.project="+vol.Project)
+	}
+	out, err := exec.CommandContext(ctx, vmTool, append(args, vol.Name)...).CombinedOutput()
+	if err != nil && exec.CommandContext(ctx, vmTool, "volume", "inspect", vol.Name).Run() != nil {
+		return fmt.Errorf("cannot make the VM volume for %s: %s", vol.Path, toolError(out, err))
+	}
+	return nil
+}
+
+// setupImage is the image made by running setup, as root and with the
+// network, on base, made unless it was before. It is named for base and
+// setup, so a change to either makes another.
+func setupImage(ctx context.Context, base string, setup []string, notify func(string)) (string, error) {
+	sum := sha256.Sum256([]byte(base + "\x00" + strings.Join(setup, "\x00")))
+	ref := "malachi-image:" + hex.EncodeToString(sum[:8])
+	if exec.CommandContext(ctx, vmTool, "image", "inspect", ref).Run() == nil {
+		return ref, nil
+	}
+	notify(fmt.Sprintf("making the VM's image: %s with your vmSetup (%s); this happens once", base, plural(len(setup), "command")))
+	var id [6]byte
+	_, _ = rand.Read(id[:])
+	name := "malachi-build-" + hex.EncodeToString(id[:])
+	if out, err := exec.CommandContext(ctx, vmTool, "run", "--detach", "--rm", "--name", name, "--label", "malachi=build",
+		"--platform", vmPlatform, "--entrypoint", "tail", base, "-f", "/dev/null").CombinedOutput(); err != nil {
+		_ = exec.Command(vmTool, "rm", "--force", name).Run()
+		return "", fmt.Errorf("cannot start %s to make the VM's image: %s", base, toolError(out, err))
+	}
+	defer func() { _ = exec.Command(vmTool, "rm", "--force", name).Run() }()
+	for _, c := range setup {
+		out, err := exec.CommandContext(ctx, vmTool, "exec", "--user", "0", name, "/bin/sh", "-c", c).CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("vmSetup command %q failed: %s", c, lastLines(out, err, 15))
+		}
+	}
+	if out, err := exec.CommandContext(ctx, vmTool, "commit", name, ref).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("cannot keep the VM's image: %s", toolError(out, err))
+	}
+	return ref, nil
+}
+
+// lastLines is the end of a command's output, for an error.
+func lastLines(out []byte, err error, n int) string {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		return err.Error()
+	}
+	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}
+
+func plural(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + one + "s"
 }
 
 // The VM's files for its way out, owned by root there, so commands cannot
@@ -346,7 +500,7 @@ func toolError(out []byte, err error) string {
 
 // hostOnlyEnv are variables whose values are host paths or host programs,
 // which mean nothing in the VM, or something else.
-var hostOnlyEnv = []string{"PATH", "HOME", "SHELL", "TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME", "GOCACHE", "PYTHONPYCACHEPREFIX",
+var hostOnlyEnv = []string{"PATH", "HOME", "SHELL", "TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME", "GOCACHE", "GOPATH", "GOMODCACHE", "PYTHONPYCACHEPREFIX",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"}
 
 // proxyEnv name proxies, the host's, which the VM cannot reach: the VM's
@@ -389,6 +543,11 @@ func vmEnv(spec VMSpec, env []string, egress bool) []string {
 	}
 	if egress {
 		out = append(out, egressEnv...)
+	}
+	// Go's images keep modules in /go, outside the home, which is the
+	// volume that outlives the VM; the build cache is in the home already.
+	if !slices.ContainsFunc(out, func(kv string) bool { return strings.HasPrefix(kv, "GOMODCACHE=") }) {
+		out = append(out, "GOMODCACHE="+VMHome+"/go/pkg/mod")
 	}
 	return append(out, "HOME="+VMHome)
 }

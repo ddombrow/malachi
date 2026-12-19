@@ -429,6 +429,16 @@ type SandboxSettings struct {
 	// paths whose changes always wait for you (DefaultHeldPaths).
 	VMReview    bool     `json:"vmReview,omitempty"`
 	VMHeldPaths []string `json:"vmHeldPaths,omitempty"`
+	// VMSetup are commands run as root, with the network, on VMImage to
+	// make the image the VM runs, once: the toolchains your projects need
+	// ("apt-get update && apt-get install -y golang"). VMVolumes are
+	// folders, relative to the project, that get a disk of the VM's own,
+	// kept between sessions, besides those found (node_modules and its
+	// kin). VMProjects sets these, and the image, for one project, by its
+	// path.
+	VMSetup    []string                     `json:"vmSetup,omitempty"`
+	VMVolumes  []string                     `json:"vmVolumes,omitempty"`
+	VMProjects map[string]VMProjectSettings `json:"vmProjects,omitempty"`
 	// Credentials are headers the VM's proxy adds to requests for you, so
 	// commands there use them without holding them (CredentialSetting).
 	Credentials []CredentialSetting `json:"credentials,omitempty"`
