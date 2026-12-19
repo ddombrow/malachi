@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/egress"
 	"github.com/ddombrow/malachi/sandbox"
 )
 
@@ -36,17 +37,10 @@ const (
 // errFetchAddress refuses a connection to an address fetch never reaches.
 var errFetchAddress = errors.New("fetch does not connect to loopback, private, link-local or other local addresses")
 
-// cgnat is the shared address space (RFC 6598) carriers and some VPNs use
-// for internal hosts; netip does not count it as private.
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
-
 // publicAddr reports whether fetch may connect to a. The check runs on the
 // address actually dialed, after DNS, so a name cannot be pointed at a local
 // service, and it covers every redirect hop.
-func publicAddr(a netip.Addr) bool {
-	a = a.Unmap()
-	return a.IsValid() && a.IsGlobalUnicast() && !a.IsPrivate() && !cgnat.Contains(a)
-}
+var publicAddr = egress.PublicAddr
 
 // NewFetchTool returns the fetch tool. It reaches the network only when the
 // sandbox allows the network (or is off), connects only to public
@@ -218,25 +212,10 @@ func (f *fetcher) checkURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// hostAllowed matches host against allow: an exact name, or "*.example.com"
-// for example.com's subdomains. An empty list allows every host.
-func hostAllowed(allow []string, host string) bool {
-	if len(allow) == 0 {
-		return true
-	}
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	for _, a := range allow {
-		a = strings.ToLower(strings.TrimSpace(a))
-		if suffix, ok := strings.CutPrefix(a, "*."); ok {
-			if strings.HasSuffix(host, "."+suffix) {
-				return true
-			}
-		} else if host == a {
-			return true
-		}
-	}
-	return false
-}
+// hostAllowed matches host against allow: an exact name, "*.example.com"
+// for example.com's subdomains, or a preset ("@go"). An empty list allows
+// every host.
+var hostAllowed = egress.HostAllowed
 
 // client builds a client for one fetch: no proxy (a proxy would hide the
 // address actually reached), every dialed address checked, and every
