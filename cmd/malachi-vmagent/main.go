@@ -79,6 +79,12 @@ func main() {
 		if err != nil {
 			continue
 		}
+		// Only malachi, on the host, may ask: a command in the VM could
+		// otherwise connect here and run as root.
+		if a, ok := c.RemoteAddr().(*vsock.Addr); !ok || a.ContextID != vsock.Host {
+			c.Close()
+			continue
+		}
 		go serveCommand(c, cfg)
 	}
 }
@@ -160,8 +166,21 @@ func setup(cfg vmproto.Config) (string, error) {
 		}
 		// The mounts' tops appear owned by root, which git takes for a
 		// repository someone else planted; in the VM there is no one else.
+		// The home may be a volume a command wrote: what it left at
+		// .gitconfig, a link say, is replaced, not written through.
 		gc := in(filepath.Join(cfg.Home, ".gitconfig"))
-		if err := os.WriteFile(gc, []byte("[safe]\n\tdirectory = *\n"), 0o644); err != nil {
+		if err := os.RemoveAll(gc); err != nil {
+			return "", err
+		}
+		f, err := os.OpenFile(gc, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644)
+		if err != nil {
+			return "", err
+		}
+		_, err = f.WriteString("[safe]\n\tdirectory = *\n")
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
 			return "", err
 		}
 		for _, p := range []string{in(cfg.Home), gc} {
@@ -170,14 +189,17 @@ func setup(cfg vmproto.Config) (string, error) {
 			}
 		}
 	}
-	if cfg.CACert != "" {
-		if err := installCA(in, cfg.CACert); err != nil {
-			return "", fmt.Errorf("the proxy's authority: %w", err)
-		}
-	}
 	if r != "/" {
 		if err := unix.Chroot(r); err != nil {
 			return "", err
+		}
+	}
+	// In the root, where the system's bundle may be a link to an absolute
+	// path (Alpine's, Fedora's) that leads into the read-only image
+	// outside it.
+	if cfg.CACert != "" {
+		if err := installCA(func(p string) string { return p }, cfg.CACert); err != nil {
+			return "", fmt.Errorf("the proxy's authority: %w", err)
 		}
 	}
 	if err := os.Chdir("/"); err != nil {
@@ -327,7 +349,7 @@ func serveCommand(c net.Conn, cfg vmproto.Config) {
 	cmd.Dir, cmd.Env = req.Dir, req.Env
 	cmd.Stdout = frameWriter{&mu, c, vmproto.Stdout}
 	cmd.Stderr = frameWriter{&mu, c, vmproto.Stderr}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: uint32(req.UID), Gid: uint32(req.GID), NoSetGroups: true}}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: uint32(cfg.UID), Gid: uint32(cfg.GID), NoSetGroups: true}}
 	cmd.WaitDelay = 2 * time.Second
 	status := 0
 	if err := cmd.Start(); err != nil {

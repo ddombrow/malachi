@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,5 +131,21 @@ func TestVMSetupUsesTheNetwork(t *testing.T) {
 	defer vm.Close()
 	if out, code := vmRun(t, vm, project, nil, "jq --version && wget -T2 -qO- http://example.com 2>&1"); code == 0 || !strings.HasPrefix(out, "jq-") {
 		t.Fatalf("%q exit %d: want jq from the setup, and no network in the VM", out, code)
+	}
+}
+
+func TestImageEnvKeepsTheImagesPath(t *testing.T) {
+	dir := t.TempDir()
+	rootfs := filepath.Join(dir, "rootfs")
+	if got := imageEnv(rootfs); !slices.Equal(got, []string{defaultPath}) {
+		t.Fatalf("no env.json: %q", got)
+	}
+	if err := writeImageEnv(dir, []string{"PATH=/usr/local/go/bin:/usr/bin", "GOLANG_VERSION=1.27"}); err != nil {
+		t.Fatal(err)
+	}
+	env := overEnv(imageEnv(rootfs), []string{"HOME=/home/malachi", "GOLANG_VERSION=mine"})
+	want := []string{"PATH=/usr/local/go/bin:/usr/bin", "HOME=/home/malachi", "GOLANG_VERSION=mine"}
+	if !slices.Equal(env, want) {
+		t.Fatalf("env %q, want %q", env, want)
 	}
 }

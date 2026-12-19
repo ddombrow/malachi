@@ -70,6 +70,7 @@ type VM struct {
 	exited  chan struct{}
 	sess    *yamux.Session
 	volumes []*os.File // locked while the VM uses them
+	env     []string   // the image's, under each command's
 }
 
 // VM sizes. The memory is the most it may take; a VM takes what it uses.
@@ -111,7 +112,7 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 	}
 	var id [6]byte
 	_, _ = rand.Read(id[:])
-	v := &VM{spec: spec, name: "malachi-" + hex.EncodeToString(id[:]), dir: dir}
+	v := &VM{spec: spec, name: "malachi-" + hex.EncodeToString(id[:]), dir: dir, env: imageEnv(rootfs)}
 
 	agent := vmproto.Config{UID: spec.UID, GID: spec.GID, Home: VMHome, Masked: spec.Masked}
 	cfg := krunConfig{Root: rootfs}
@@ -238,6 +239,16 @@ func (v *VM) boot(ctx context.Context, cfg krunConfig, agent vmproto.Config, out
 			accepted <- c
 		}
 	}()
+	// A connection accepted as boot gives up is closed, not left.
+	defer func() {
+		if v.sess == nil {
+			select {
+			case c := <-accepted:
+				c.Close()
+			default:
+			}
+		}
+	}()
 	var conn net.Conn
 	select {
 	case conn = <-accepted:
@@ -343,7 +354,7 @@ func (v *VM) Command(ctx context.Context, dir string, env []string, script strin
 		dir = g
 	}
 	req := execRequest{Sock: v.cmdSock, Request: vmproto.Request{
-		Argv: []string{v.shell, "-c", script}, Dir: dir, Env: vmEnv(v.spec, env, v.egress), UID: v.spec.UID, GID: v.spec.GID,
+		Argv: []string{v.shell, "-c", script}, Dir: dir, Env: overEnv(v.env, vmEnv(v.spec, env, v.egress)),
 	}}
 	b, err := json.Marshal(req)
 	if err != nil {
@@ -500,7 +511,8 @@ func openVolume(store string, vol VMVolume, uid, gid int) (*os.File, error) {
 	return f, nil
 }
 
-// makeVolume makes an empty ext4 disk at path, whose top is the user's.
+// makeVolume makes an empty ext4 disk at path, whose top is the user's,
+// unless one is there.
 func makeVolume(path string, uid, gid int) error {
 	mkfs, err := exec.LookPath("mkfs.ext4")
 	if err != nil {
@@ -513,8 +525,10 @@ func makeVolume(path string, uid, gid int) error {
 	if err != nil {
 		return errors.New("VM volumes need mkfs.ext4 (e2fsprogs)")
 	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	var tok [8]byte
+	_, _ = rand.Read(tok[:])
+	tmp := path + "." + hex.EncodeToString(tok[:]) + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -527,11 +541,16 @@ func makeVolume(path string, uid, gid int) error {
 			err = fmt.Errorf("cannot make a VM volume: %s", lastLines(out, err, 5))
 		}
 	}
+	defer os.Remove(tmp)
 	if err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	// A link, not a rename: one another malachi made meanwhile, and may
+	// hold locked already, stays, and this one goes.
+	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 // RemoveVMVolumes removes the volumes kept in store for the project at

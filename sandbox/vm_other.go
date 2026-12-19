@@ -8,7 +8,7 @@ import (
 	"os/exec"
 )
 
-var errNoVM = errors.New("commands run in a VM only on macOS for now")
+var errNoVM = errors.New("commands run in a VM only on macOS and Linux")
 
 // VMAvailable reports why sessions cannot run commands in a VM here.
 func VMAvailable() error { return errNoVM }

@@ -4,17 +4,21 @@ package sandbox
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/ddombrow/malachi/sandbox/vmproto"
@@ -39,13 +43,27 @@ func imageDir(store, key string) string {
 func vmImage(ctx context.Context, store, ref string, notify func(string)) (string, error) {
 	dir := imageDir(store, ref+"\x00"+runtime.GOARCH)
 	rootfs := filepath.Join(dir, "rootfs")
+	platform := crane.WithPlatform(&v1.Platform{OS: "linux", Architecture: runtime.GOARCH})
 	if _, err := os.Stat(rootfs); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, imageEnvFile)); err != nil {
+			// Pulled before images kept their environment: its config
+			// is small to fetch.
+			if b, err := crane.Config(ref, crane.WithContext(ctx), platform); err == nil {
+				if cfg, err := v1.ParseConfigFile(bytes.NewReader(b)); err == nil {
+					_ = writeImageEnv(dir, cfg.Config.Env)
+				}
+			}
+		}
 		return rootfs, nil
 	}
 	notify(fmt.Sprintf("pulling the VM's image %s; this happens once", ref))
-	img, err := crane.Pull(ref, crane.WithContext(ctx), crane.WithPlatform(&v1.Platform{OS: "linux", Architecture: runtime.GOARCH}))
+	img, err := crane.Pull(ref, crane.WithContext(ctx), platform)
 	if err != nil {
 		return "", fmt.Errorf("cannot pull the VM's image %s: %w", ref, err)
+	}
+	cfg, err := img.ConfigFile()
+	if err != nil {
+		return "", fmt.Errorf("cannot read the VM's image %s: %w", ref, err)
 	}
 	return rootfs, keep(dir, func(tmp string) error {
 		rc := mutate.Extract(img)
@@ -53,8 +71,55 @@ func vmImage(ctx context.Context, store, ref string, notify func(string)) (strin
 		if err := unpack(rc, tmp); err != nil {
 			return fmt.Errorf("cannot unpack the VM's image %s: %w", ref, err)
 		}
+		if err := writeImageEnv(filepath.Dir(tmp), cfg.Config.Env); err != nil {
+			return err
+		}
 		return os.WriteFile(filepath.Join(filepath.Dir(tmp), "ref"), []byte(ref+"\n"), 0o600)
 	})
+}
+
+// imageEnvFile, beside an image's root, holds the environment the image
+// gives its commands (PATH to its toolchains, say), as JSON.
+const imageEnvFile = "env.json"
+
+// defaultPath is the PATH of an image that sets none.
+const defaultPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+func writeImageEnv(dir string, env []string) error {
+	b, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, imageEnvFile), b, 0o600)
+}
+
+// imageEnv is the environment the image whose root is rootfs gives its
+// commands, with a PATH whether it sets one or not.
+func imageEnv(rootfs string) []string {
+	var env []string
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(rootfs), imageEnvFile)); err == nil {
+		_ = json.Unmarshal(b, &env)
+	}
+	if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "PATH=") }) {
+		env = append(env, defaultPath)
+	}
+	return env
+}
+
+// overEnv is base with each of over's variables set, in place or added.
+func overEnv(base, over []string) []string {
+	out := make([]string, 0, len(base)+len(over))
+	set := map[string]bool{}
+	for _, kv := range over {
+		name, _, _ := strings.Cut(kv, "=")
+		set[name] = true
+	}
+	for _, kv := range base {
+		if name, _, _ := strings.Cut(kv, "="); !set[name] {
+			out = append(out, kv)
+		}
+	}
+	return append(out, over...)
 }
 
 // keep makes dir by make, which fills a root file system in a directory
@@ -154,7 +219,11 @@ func unpack(r io.Reader, dir string) error {
 	}
 	// Directories' modes last, so none kept the user from writing in it.
 	for _, h := range dirs {
-		_ = root.Chmod(h.Name, os.FileMode(h.Mode)&0o777|0o700)
+		mode := os.FileMode(h.Mode)&0o777 | 0o700
+		if h.Mode&0o1000 != 0 {
+			mode |= os.ModeSticky // /tmp's, so users there keep to their own files
+		}
+		_ = root.Chmod(h.Name, mode)
 	}
 	return nil
 }
@@ -174,6 +243,10 @@ func setupImage(ctx context.Context, store, ref, base string, setup []string, no
 		if out, err := exec.CommandContext(ctx, "cp", "-a", "--reflink=auto", base, tmp).CombinedOutput(); err != nil {
 			return fmt.Errorf("cannot copy the VM's image: %s", lastLines(out, err, 5))
 		}
+		baseEnv := imageEnv(base)
+		if err := writeImageEnv(filepath.Dir(tmp), baseEnv); err != nil {
+			return err
+		}
 		if err := writeResolvConf(tmp); err != nil {
 			return err
 		}
@@ -190,7 +263,7 @@ func setupImage(ctx context.Context, store, ref, base string, setup []string, no
 		for _, c := range setup {
 			var out limitedTail
 			code, err := execOver(v.cmdSock, vmproto.Request{
-				Argv: []string{v.shell, "-c", c}, Dir: "/", Env: []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root"},
+				Argv: []string{v.shell, "-c", c}, Dir: "/", Env: overEnv(baseEnv, []string{"HOME=/root"}),
 			}, &out, &out)
 			if err == nil && code != 0 {
 				err = fmt.Errorf("exit status %d", code)
@@ -218,7 +291,13 @@ func writeResolvConf(rootfs string) error {
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			fields := strings.Fields(line)
-			if len(fields) == 2 && fields[0] == "nameserver" && !strings.HasPrefix(fields[1], "127.") && fields[1] != "::1" {
+			if len(fields) != 2 || fields[0] != "nameserver" {
+				continue
+			}
+			// IPv4 servers off the loopback (systemd-resolved's stub is
+			// the host's), and not Tailscale's, which answers only on
+			// its own interface.
+			if a, err := netip.ParseAddr(fields[1]); err == nil && a.Is4() && !a.IsLoopback() && a.String() != "100.100.100.100" {
 				servers = append(servers, line)
 			}
 		}
@@ -236,7 +315,10 @@ func writeResolvConf(rootfs string) error {
 	defer root.Close()
 	_ = root.MkdirAll("etc", 0o755)
 	_ = root.Remove("etc/resolv.conf")
-	return root.WriteFile("etc/resolv.conf", []byte(strings.Join(servers, "\n")+"\n"), 0o644)
+	// DNS over TCP: libkrun's network (TSI) carries glibc's queries over
+	// UDP to no answer, and over TCP fine. musl ignores the option, and
+	// does well over UDP.
+	return root.WriteFile("etc/resolv.conf", []byte(strings.Join(servers, "\n")+"\noptions use-vc\n"), 0o644)
 }
 
 // limitedTail keeps the last 64 KiB written.

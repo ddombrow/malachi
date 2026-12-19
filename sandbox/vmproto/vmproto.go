@@ -69,15 +69,15 @@ type Hello struct {
 	Error string `json:"error,omitempty"`
 }
 
-// Request is a command to run, or, with Shutdown, that the VM is to stop:
+// Request is a command to run, as the Config's user (never one the request
+// names: anything in the VM can connect to the agent), or, with Shutdown,
+// that the VM is to stop:
 // the agent writes out what the disks hold and answers with an exit.
 type Request struct {
 	Shutdown bool     `json:"shutdown,omitempty"`
 	Argv     []string `json:"argv"`
 	Dir      string   `json:"dir"`
 	Env      []string `json:"env"`
-	UID      int      `json:"uid"`
-	GID      int      `json:"gid"`
 }
 
 // Frame kinds.
@@ -89,13 +89,19 @@ const (
 
 // WriteFrame writes one frame.
 func WriteFrame(w io.Writer, kind byte, data []byte) error {
-	var head [5]byte
-	head[0] = kind
-	binary.BigEndian.PutUint32(head[1:], uint32(len(data)))
-	if _, err := w.Write(append(head[:], data...)); err != nil {
-		return err
+	for {
+		// More than ReadFrame takes goes as several frames.
+		chunk := data[:min(len(data), maxFrame)]
+		var head [5]byte
+		head[0] = kind
+		binary.BigEndian.PutUint32(head[1:], uint32(len(chunk)))
+		if _, err := w.Write(append(head[:], chunk...)); err != nil {
+			return err
+		}
+		if data = data[len(chunk):]; len(data) == 0 {
+			return nil
+		}
 	}
-	return nil
 }
 
 // maxFrame bounds a frame read.

@@ -73,8 +73,8 @@ type Policy struct {
 	// own, made from the image VMImage, that sees only the roots the user
 	// granted (see VMSpecFor) and none of the built-in defaults. Other
 	// commands (git, MCP servers) stay under the operating system's
-	// sandbox, which the file tools follow too. macOS only, through Apple's
-	// container tool.
+	// sandbox, which the file tools follow too. macOS (Apple's container
+	// tool) and Linux (libkrun) only.
 	VM      bool
 	VMImage string
 	// VMPaths moves roots in the VM: a root at or under a key is seen in

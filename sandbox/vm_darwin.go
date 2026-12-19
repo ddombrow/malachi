@@ -172,8 +172,12 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 	// The mounts' tops appear owned by root in the VM, which git takes
 	// for a repository someone else planted; in the VM there is no one
 	// else, so git trusts every directory.
-	setup := "mkdir -p " + VMHome + " /run/malachi && printf '[safe]\\n\\tdirectory = *\\n' > " + VMHome + "/.gitconfig && " +
-		"chown " + owner + " " + strings.Join(own, " ") + " && { command -v bash || echo /bin/sh; }"
+	// The home may be a volume a command wrote: what it left at .gitconfig
+	// (a link, say) is replaced, not written through, and chown -h changes
+	// links themselves.
+	setup := "mkdir -p " + VMHome + " /run/malachi && rm -rf " + VMHome + "/.gitconfig && " +
+		"printf '[safe]\\n\\tdirectory = *\\n' > " + VMHome + "/.gitconfig && " +
+		"chown -h " + owner + " " + strings.Join(own, " ") + " && { command -v bash || echo /bin/sh; }"
 	sh, err := exec.CommandContext(ctx, vmTool, "exec", "--user", "0", v.name, "/bin/sh", "-c", setup).Output()
 	if err != nil {
 		_ = v.Close()
@@ -423,16 +427,19 @@ func (v *VM) Command(ctx context.Context, dir string, env []string, script strin
 	// id so the group can be killed from outside, which killing the
 	// container tool on the host does not do.
 	wrapper := `echo $$ >` + pidFile + `; exec "$@"`
+	user := strconv.Itoa(v.spec.UID) + ":" + strconv.Itoa(v.spec.GID)
 	cmd := exec.CommandContext(ctx, vmTool, "exec",
-		"--user", strconv.Itoa(v.spec.UID)+":"+strconv.Itoa(v.spec.GID),
+		"--user", user,
 		"--workdir", dir, "--env-file", envFile,
 		v.name, "/bin/sh", "-c", wrapper, "sh", v.shell, "-c", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {
 		kill, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = exec.CommandContext(kill, vmTool, "exec", "--user", "0", v.name,
-			"/bin/sh", "-c", `p=$(cat `+pidFile+` 2>/dev/null) && kill -9 -"$p"`).Run()
+		// As the command's user, never root: the file is the command's to
+		// write, and could name any process.
+		_ = exec.CommandContext(kill, vmTool, "exec", "--user", user, v.name,
+			"/bin/sh", "-c", `p=$(cat `+pidFile+` 2>/dev/null) && kill -9 -"$p"; rm -f `+pidFile).Run()
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 2 * time.Second
