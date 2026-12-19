@@ -411,7 +411,8 @@ func eventJSON(e any) ([]byte, error) {
 		return json.Marshal(map[string]any{"type": "jobs_changed", "jobs": jobsOf(jc.State)})
 	}
 	if ws, ok := e.(coding.WorkspaceSyncedEvent); ok {
-		return json.Marshal(map[string]any{"type": "workspace_synced", "applied": nonNil(ws.Applied), "held": ws.Held, "kept": ws.Kept})
+		return json.Marshal(map[string]any{"type": "workspace_synced", "applied": nonNil(ws.Applied), "commits": ws.Commits,
+			"held": nonNil(ws.Held), "heldCommits": ws.HeldCommits, "kept": ws.Kept})
 	}
 	if gc, ok := e.(coding.GitHooksChangedEvent); ok {
 		return json.Marshal(map[string]any{"type": "git_hooks_changed", "repo": gc.Repo, "changes": gc.Changes})

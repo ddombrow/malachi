@@ -157,10 +157,10 @@ func (m *model) command(line string) tea.Cmd {
 		if !ok {
 			return m.printErr(errors.New("no clone of the project: that is VM mode (-sandbox vm)"))
 		}
-		if len(st.Held) == 0 {
+		if len(st.Held) == 0 && st.Commits == nil {
 			return m.printDim("no changes from the VM are held")
 		}
-		return m.printDim(coding.WorkspaceSyncedEvent{Held: st.Held}.Notice())
+		return m.printDim(coding.WorkspaceSyncedEvent{Held: st.Held, HeldCommits: st.Commits}.Notice())
 	case "apply", "discard":
 		var paths []string
 		if arg != "" && arg != "all" {

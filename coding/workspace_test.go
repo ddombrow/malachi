@@ -70,7 +70,7 @@ func TestWorkspaceSyncsBothWays(t *testing.T) {
 	if err := os.Remove(filepath.Join(w.clone, "gone.go")); err != nil {
 		t.Fatal(err)
 	}
-	applied, heldChanged := w.sync()
+	applied, _, heldChanged := w.sync()
 	if heldChanged || len(w.state().Held) != 0 {
 		t.Fatalf("held %v", heldPaths(w))
 	}
@@ -89,7 +89,7 @@ func TestWorkspaceSyncsBothWays(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w.real, "gone.go")); err == nil {
 		t.Error("a file deleted in the VM is still in the project")
 	}
-	if applied, _ := w.sync(); len(applied) != 0 {
+	if applied, _, _ := w.sync(); len(applied) != 0 {
 		t.Fatalf("a second sync applied %v again", applied)
 	}
 }
@@ -100,21 +100,21 @@ func TestWorkspaceHoldsConflictsUntilResolved(t *testing.T) {
 	writeFile(t, filepath.Join(w.real, "a.go"), "you")
 	writeFile(t, filepath.Join(w.clone, "b.go"), "same")
 	writeFile(t, filepath.Join(w.real, "b.go"), "same")
-	_, heldChanged := w.sync()
+	_, _, heldChanged := w.sync()
 	if !heldChanged || !slices.Equal(heldPaths(w), []string{filepath.Join(w.real, "a.go") + " conflict"}) {
 		t.Fatalf("held %v, want a.go as a conflict (b.go changed alike on both sides)", heldPaths(w))
 	}
 	if readFile(t, filepath.Join(w.real, "a.go")) != "you" {
 		t.Fatal("a conflict overwrote your edit")
 	}
-	if _, heldChanged := w.sync(); heldChanged {
+	if _, _, heldChanged := w.sync(); heldChanged {
 		t.Fatal("a sync with nothing new changed what is held")
 	}
 	done, err := w.resolve([]string{"a.go"}, true)
 	if err != nil || len(done) != 1 || readFile(t, filepath.Join(w.real, "a.go")) != "VM" {
 		t.Fatalf("apply: %v %v, project has %q", done, err, readFile(t, filepath.Join(w.real, "a.go")))
 	}
-	if _, heldChanged := w.sync(); heldChanged || len(w.state().Held) != 0 {
+	if _, _, heldChanged := w.sync(); heldChanged || len(w.state().Held) != 0 {
 		t.Fatalf("after apply, held %v", heldPaths(w))
 	}
 
@@ -140,7 +140,7 @@ func TestWorkspaceHoldsPathsThatRunThings(t *testing.T) {
 	if err := os.Symlink("a.go", filepath.Join(w.clone, "in")); err != nil {
 		t.Fatal(err)
 	}
-	applied, _ := w.sync()
+	applied, _, _ := w.sync()
 	want := []string{filepath.Join(w.real, ".envrc") + " held", filepath.Join(w.real, ".vscode/tasks.json") + " held", filepath.Join(w.real, "out") + " held"}
 	if !slices.Equal(heldPaths(w), want) {
 		t.Fatalf("held %v, want %v", heldPaths(w), want)
@@ -163,11 +163,11 @@ func TestWorkspaceReviewHoldsEverything(t *testing.T) {
 	w := testWorkspace(t, map[string]string{"a.go": "a"})
 	w.setReview(true)
 	writeFile(t, filepath.Join(w.clone, "a.go"), "VM")
-	if applied, _ := w.sync(); len(applied) != 0 || !slices.Equal(heldPaths(w), []string{filepath.Join(w.real, "a.go") + " review"}) {
+	if applied, _, _ := w.sync(); len(applied) != 0 || !slices.Equal(heldPaths(w), []string{filepath.Join(w.real, "a.go") + " review"}) {
 		t.Fatalf("applied %v held %v", applied, heldPaths(w))
 	}
 	w.setReview(false)
-	if applied, _ := w.sync(); len(applied) != 1 {
+	if applied, _, _ := w.sync(); len(applied) != 1 {
 		t.Fatalf("with review off, applied %v", applied)
 	}
 }
@@ -187,7 +187,7 @@ func TestWorkspaceLeavesHiddenAndIgnoredPaths(t *testing.T) {
 	writeFile(t, filepath.Join(w.clone, "new.log"), "log")
 	writeFile(t, filepath.Join(w.clone, "secrets/planted"), "x")
 	writeFile(t, filepath.Join(w.clone, "a.go"), "VM")
-	applied, _ := w.sync()
+	applied, _, _ := w.sync()
 	if !slices.Equal(applied, []string{filepath.Join(w.real, "a.go")}) {
 		t.Fatalf("applied %v, want only a.go", applied)
 	}

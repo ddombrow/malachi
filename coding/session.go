@@ -1148,7 +1148,8 @@ func (s *Session) Close() {
 		// held; a clone holding changes is kept, and named.
 		s.syncWorkspace()
 		if kept := s.work.close(); kept != "" {
-			s.emit(WorkspaceSyncedEvent{Held: s.work.state().Held, Kept: kept})
+			st := s.work.state()
+			s.emit(WorkspaceSyncedEvent{Held: st.Held, HeldCommits: st.Commits, Kept: kept})
 			s.Flush() // the last word, before the bus closes
 		}
 	}

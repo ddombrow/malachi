@@ -171,3 +171,37 @@ func TestVMModeWorksOnACloneAndSyncsBack(t *testing.T) {
 		t.Fatal("the clone outlived the session with nothing held")
 	}
 }
+
+func TestVMModeBringsCommitsBack(t *testing.T) {
+	if err := sandbox.VMAvailable(); err != nil {
+		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
+			t.Fatal(err)
+		}
+		t.Skipf("no VM here: %v", err)
+	}
+	w := gitWorkspace(t) // for its repository; the session makes its own clone
+	cwd := w.real
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "b", Name: "bash", Args: map[string]any{"command": "echo from-vm > vm.txt && git add vm.txt && " +
+			"git -c user.name=vm -c user.email=vm@example.com commit -q -m 'made in the VM' && git log --format=%s -1"}}),
+		fake.Text("done"),
+	)
+	opts := testOpts(t, t.TempDir(), cwd, p)
+	opts.NoSession = true
+	opts.Sandbox = "vm"
+	opts.Settings.Sandbox.VMImage = sandbox.DefaultVMImage // has git
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitIn(t, cwd, "log", "--format=%s", "-1"); got != "made in the VM" {
+		t.Fatalf("the project's last commit is %q", got)
+	}
+	if st := gitIn(t, cwd, "status", "--porcelain"); st != "" {
+		t.Fatalf("not clean:\n%s", st)
+	}
+}

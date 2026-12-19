@@ -50,9 +50,10 @@ func (s *Session) syncWorkspace() {
 	if s.work == nil {
 		return
 	}
-	applied, heldChanged := s.work.sync()
-	if len(applied) > 0 || heldChanged {
-		s.emit(WorkspaceSyncedEvent{Applied: applied, Held: s.work.state().Held})
+	applied, commits, heldChanged := s.work.sync()
+	if len(applied) > 0 || commits > 0 || heldChanged {
+		st := s.work.state()
+		s.emit(WorkspaceSyncedEvent{Applied: applied, Commits: commits, Held: st.Held, HeldCommits: st.Commits})
 	}
 }
 
@@ -86,7 +87,8 @@ func (s *Session) resolveChanges(paths []string, toProject bool) ([]string, erro
 	}
 	done, err := s.work.resolve(paths, toProject)
 	if len(done) > 0 {
-		ev := WorkspaceSyncedEvent{Held: s.work.state().Held}
+		st := s.work.state()
+		ev := WorkspaceSyncedEvent{Held: st.Held, HeldCommits: st.Commits}
 		if toProject {
 			ev.Applied = done
 		}

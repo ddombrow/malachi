@@ -72,6 +72,7 @@ type WorkspaceState struct {
 	Clone   string       `json:"clone"`
 	Review  bool         `json:"review"`
 	Held    []HeldChange `json:"held"`
+	Commits *HeldCommits `json:"commits,omitempty"` // commits held, if any
 }
 
 // WorkspaceSyncedEvent reports a sync between the project and the clone
@@ -80,6 +81,10 @@ type WorkspaceState struct {
 type WorkspaceSyncedEvent struct {
 	Applied []string     `json:"applied"` // project paths the clone's changes reached
 	Held    []HeldChange `json:"held"`    // all that is held now
+	// Commits is how many commits reached the project; HeldCommits, the
+	// commits held now, if any.
+	Commits     int          `json:"commits,omitempty"`
+	HeldCommits *HeldCommits `json:"heldCommits,omitempty"`
 	// Kept, as the session closes, is where its clone is kept because
 	// changes are held in it.
 	Kept string `json:"kept,omitempty"`
@@ -91,17 +96,22 @@ func (e WorkspaceSyncedEvent) Notice() string {
 	if n := len(e.Applied); n > 0 {
 		fmt.Fprintf(&b, "%s from the VM reached the project.", plural(n, "change"))
 	}
-	if len(e.Held) > 0 {
+	if e.Commits > 0 {
 		if b.Len() > 0 {
 			b.WriteString(" ")
 		}
-		verb := " are"
-		if len(e.Held) == 1 {
-			verb = " is"
+		fmt.Fprintf(&b, "%s from the VM reached the project.", plural(e.Commits, "commit"))
+	}
+	if len(e.Held) > 0 || e.HeldCommits != nil {
+		if b.Len() > 0 {
+			b.WriteString(" ")
 		}
-		fmt.Fprintf(&b, "%s%s held:", plural(len(e.Held), "change"), verb)
+		b.WriteString("Held from the VM:")
 		for _, h := range e.Held {
 			fmt.Fprintf(&b, "\n  • %s %s (%s)", h.Change, h.Path, heldReason(h))
+		}
+		if c := e.HeldCommits; c != nil {
+			fmt.Fprintf(&b, "\n  • %s", commitsLine(c))
 		}
 		if e.Kept != "" {
 			fmt.Fprintf(&b, "\nThe session has ended; its clone, with these changes, is kept at %s.", e.Kept)
@@ -110,6 +120,26 @@ func (e WorkspaceSyncedEvent) Notice() string {
 		}
 	}
 	return b.String()
+}
+
+func commitsLine(c *HeldCommits) string {
+	what := "commits"
+	if c.Count > 0 {
+		what = plural(c.Count, "commit")
+	}
+	if c.Branch != "" {
+		what += " on " + c.Branch
+	}
+	if c.Ref != "" {
+		what += ", kept as " + c.Ref
+	}
+	why := map[string]string{
+		"review": "review is on", "held": "they change paths that can run things outside the VM: " + c.Detail,
+	}[c.Reason]
+	if why == "" {
+		why = c.Detail
+	}
+	return what + " (" + why + ")"
 }
 
 func heldReason(h HeldChange) string {
@@ -148,6 +178,10 @@ type workspace struct {
 	skip      map[string]bool // relative paths not synced (ignored)
 	held      map[string]HeldChange
 	review    bool
+	// The HEADs commits are counted from, and the commits held; see
+	// workspace_git.go.
+	lastRealHead, lastCloneHead gitHead
+	heldCommits                 *HeldCommits
 }
 
 // newWorkspace clones real (a directory, canonical) into a new directory,
@@ -177,6 +211,7 @@ func newWorkspace(real string, hidden, heldPaths []string, review bool) (*worksp
 	w.git = statErr == nil && exec.Command("git", "-C", real, "rev-parse", "--is-inside-work-tree").Run() == nil
 	w.learnIgnored()
 	w.lastReal, w.lastClone = w.walk(real), w.walk(w.clone)
+	w.recordGit()
 	return w, nil
 }
 
@@ -317,12 +352,13 @@ func stat(p string) (entry, bool) {
 	return e, true
 }
 
-// sync brings each side's changes since the last sync to the other, but
-// for what is held, and reports what reached the project and whether the
-// held changes are not what they were.
-func (w *workspace) sync() (applied []string, heldChanged bool) {
+// sync brings each side's changes since the last sync to the other, files
+// and then commits, but for what is held, and reports what reached the
+// project and whether what is held is not what it was.
+func (w *workspace) sync() (applied []string, commits int, heldChanged bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	beforeCommits := w.heldCommits
 	nowReal, nowClone := w.walk(w.real), w.walk(w.clone)
 	var changed []string
 	for rel := range union(w.lastReal, nowReal, w.lastClone, nowClone) {
@@ -361,7 +397,12 @@ func (w *workspace) sync() (applied []string, heldChanged bool) {
 			}
 		}
 	}
-	return applied, !maps.Equal(before, w.held)
+	commits = w.syncGit(false)
+	return applied, commits, !maps.Equal(before, w.held) || !sameHeldCommits(beforeCommits, w.heldCommits)
+}
+
+func sameHeldCommits(a, b *HeldCommits) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 // holdReason is why the clone's change to rel waits for the user, or "".
@@ -596,6 +637,28 @@ func (w *workspace) resolve(paths []string, toProject bool) ([]string, error) {
 	}
 	var done []string
 	var errs []error
+	defer func() {
+		if len(paths) > 0 || w.heldCommits == nil {
+			return
+		}
+		// All of it: the commits too, once the files are settled.
+		if toProject {
+			if n := w.syncGit(true); n > 0 {
+				done = append(done, fmt.Sprintf("%s on %s", plural(n, "commit"), shortBranch(w.lastRealHead.ref)))
+			} else if w.heldCommits != nil {
+				errs = append(errs, fmt.Errorf("the commits from the VM cannot be applied: %s", w.heldCommits.Detail))
+			}
+		} else {
+			cloneNow, _ := w.cloneHead()
+			realNow, _ := w.realHead()
+			w.heldCommits = nil
+			if err := w.commitsToClone(realNow, cloneNow); err != nil {
+				errs = append(errs, err)
+			} else if w.heldCommits == nil {
+				done = append(done, "the VM's commits (kept in the project under refs/malachi/vm/)")
+			}
+		}
+	}()
 	for _, rel := range rels {
 		from, to := w.real, w.clone
 		if toProject {
@@ -614,7 +677,7 @@ func (w *workspace) resolve(paths []string, toProject bool) ([]string, error) {
 func (w *workspace) state() WorkspaceState {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	st := WorkspaceState{Project: w.real, Clone: w.clone, Review: w.review, Held: []HeldChange{}}
+	st := WorkspaceState{Project: w.real, Clone: w.clone, Review: w.review, Held: []HeldChange{}, Commits: w.heldCommits}
 	for _, rel := range slices.Sorted(maps.Keys(w.held)) {
 		st.Held = append(st.Held, w.held[rel])
 	}
@@ -632,7 +695,7 @@ func (w *workspace) setReview(on bool) {
 func (w *workspace) close() (kept string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.held) > 0 {
+	if len(w.held) > 0 || w.heldCommits != nil {
 		return w.clone
 	}
 	_ = os.RemoveAll(w.dir)

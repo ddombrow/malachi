@@ -112,10 +112,10 @@ func (as *acpSession) command(name, arg string) {
 		switch st, ok := as.s.Workspace(); {
 		case !ok:
 			msg = "No clone of the project: that is VM mode (-sandbox vm)."
-		case len(st.Held) == 0:
+		case len(st.Held) == 0 && st.Commits == nil:
 			msg = "No changes from the VM are held."
 		default:
-			msg = "```text\n" + coding.WorkspaceSyncedEvent{Held: st.Held}.Notice() + "\n```"
+			msg = "```text\n" + coding.WorkspaceSyncedEvent{Held: st.Held, HeldCommits: st.Commits}.Notice() + "\n```"
 		}
 	case "apply", "discard":
 		var paths []string

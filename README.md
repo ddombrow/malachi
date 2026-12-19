@@ -1314,10 +1314,23 @@ in the VM (both take paths, or nothing for all). Over RPC: the
 (`{"enabled": true}`). A session that ends with changes held keeps its
 clone and says where.
 
-What git ignores is not synced (build output made in the VM stays there),
-and neither is `.git`: commits made in the VM stay in the clone, and what
-they changed arrives in the project as uncommitted changes. Hooks and
-configuration written there never reach your repository.
+What git ignores is not synced: build output made in the VM stays there.
+
+**Commits.** The clone has its own `.git`, where the session commits as it
+likes. When a run settles, its commits come back to the project by
+fast-forward: your branch moves to the VM's commit and the index follows,
+so they arrive committed. That takes the project on the same branch, with
+no commits of yours the VM lacks and nothing staged, and commits that touch
+no held path. Otherwise the commits wait, kept in your repository as
+`refs/malachi/vm/<branch>`, and are listed with the held files: `/apply`
+(with no paths) brings them in where a fast-forward can, `/discard` puts
+your branch back in the VM, and diverged commits are yours to merge from
+the ref. Your own commits reach the VM when a run starts, so it sees what
+you committed as committed. git never runs in the clone on your computer:
+the VM writes its configuration and hooks, and they would run outside it.
+malachi copies commits with git in your repository, reading the clone's
+objects as data, and reads and writes the clone's refs as files. Nothing
+from the clone's `.git` but commits reaches your repository.
 
 `"vmImage"` names the image (default `buildpack-deps:bookworm-scm`: bash,
 git and curl, no compilers); pick one with the toolchains the project

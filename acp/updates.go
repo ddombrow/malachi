@@ -51,7 +51,7 @@ func (as *acpSession) event(e any) {
 	case coding.AgentSettledEvent:
 		as.finish()
 	case coding.WorkspaceSyncedEvent:
-		if len(e.Held) == 0 {
+		if len(e.Held) == 0 && e.HeldCommits == nil {
 			break // the changes are in the project, where the editor sees them
 		}
 		if as.sv.clientCaps().Session.Notices != nil {

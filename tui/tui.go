@@ -654,7 +654,7 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		m.syncJobs(ev.State)
 	case coding.WorkspaceSyncedEvent:
 		notice := ev.Notice()
-		if len(ev.Held) == 0 {
+		if len(ev.Held) == 0 && ev.HeldCommits == nil {
 			return m.printDim(notice)
 		}
 		return m.print(func(r *renderer) string {
