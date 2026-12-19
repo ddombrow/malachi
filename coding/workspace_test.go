@@ -297,3 +297,22 @@ func TestSplitPaths(t *testing.T) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 }
+
+func TestHostReadPolicyReadsTheProjectAndWritesNothing(t *testing.T) {
+	w := &workspace{real: "/p/proj", clone: "/c/x/proj"}
+	pol := sandbox.Policy{
+		Enabled: true, Network: true, VM: true, VMImage: "i", VMPaths: map[string]string{"/c/x/proj": "/p/proj"},
+		VMVolumes: []sandbox.VMVolume{{Name: "v"}},
+		Writable:  []string{"/c/x/proj", "/tmp/t"}, Readable: []string{"/r"}, Hidden: []string{"/h"},
+	}
+	got := w.hostReadPolicy(pol)
+	if got.VM || got.Network || got.VMPaths != nil || got.VMVolumes != nil || len(got.Writable) != 0 {
+		t.Fatalf("%+v: want no VM, no network, nothing writable", got)
+	}
+	if want := []string{"/p/proj", "/r", "/tmp/t"}; !slices.Equal(got.Readable, want) {
+		t.Errorf("readable %q, want %q", got.Readable, want)
+	}
+	if !got.Enabled || !slices.Equal(got.Hidden, []string{"/h"}) {
+		t.Errorf("%+v: the sandbox and its hidden paths must stay", got)
+	}
+}

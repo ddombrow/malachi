@@ -431,3 +431,34 @@ func TestVMModeGrantsNoRootThatBypassesTheClone(t *testing.T) {
 		t.Fatalf("writable %q", p.Writable)
 	}
 }
+
+func TestVMModeDiffReadsTheProjectOnTheHost(t *testing.T) {
+	requireVM(t)
+	w := gitWorkspace(t)
+	cwd := w.real
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "b", Name: "bash", Args: map[string]any{"command": "echo b > a.txt; echo new > u.txt"}}),
+		fake.Text("done"),
+	)
+	opts := testOpts(t, t.TempDir(), cwd, p)
+	opts.NoSession, opts.Sandbox = true, "vm"
+	opts.Settings.Sandbox.VMImage = "alpine:3.22" // no git: the diff must not run there
+	keepNoVolumes(t, cwd)
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.WorkingTreeDiff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"-a\n+b\n", "+++ b/u.txt", "+new\n"} {
+		if !strings.Contains(d.Patch, want) {
+			t.Errorf("the diff has no %q:\n%s", want, d.Patch)
+		}
+	}
+}

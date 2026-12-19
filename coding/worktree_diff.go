@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -52,8 +53,33 @@ func (s *Session) WorkingTreeDiff(ctx context.Context) (WorkingTreeDiff, error) 
 	if _, err := exec.LookPath("git"); err != nil {
 		return WorkingTreeDiff{NoRepo: true}, nil
 	}
-	g := &gitTool{cwd: sandbox.Canonical(s.cwd), opts: s.toolOpts}
+	opts := s.toolOpts
+	if s.work != nil {
+		// In VM mode the project is the user's, which the VM never
+		// writes, and its changes reach it as the session goes: git reads
+		// it on the host, as without VM mode, with nothing to write and no
+		// network, and booting no VM.
+		pol := s.work.hostReadPolicy(s.sandboxPolicy())
+		opts.Sandbox = func() sandbox.Policy { return pol }
+		opts.jobs = nil
+	}
+	g := &gitTool{cwd: sandbox.Canonical(s.cwd), opts: opts}
 	return g.workingTreeDiff(ctx, repo.Top)
+}
+
+// hostReadPolicy is pol, a VM-mode session's, for a command on the host
+// that reads the project: under the operating system's sandbox, the
+// clone's roots the project's again, every root read-only, no network.
+func (w *workspace) hostReadPolicy(pol sandbox.Policy) sandbox.Policy {
+	pol.VM, pol.VMImage, pol.VMPaths, pol.VMSetup, pol.VMVolumes = false, "", nil, nil, nil
+	pol.Network = false
+	var readable []string
+	for _, r := range slices.Concat(pol.Readable, pol.Writable) {
+		readable = append(readable, w.toReal(r))
+	}
+	pol.Readable = slices.Compact(slices.Sorted(slices.Values(readable)))
+	pol.Writable = nil
+	return pol
 }
 
 func (g *gitTool) workingTreeDiff(ctx context.Context, top string) (WorkingTreeDiff, error) {
