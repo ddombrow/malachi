@@ -1,6 +1,6 @@
 # Commands in a microVM
 
-Stages 1 to 5 are built. `-sandbox vm` (or `"sandbox": {"vm": true}`)
+All six stages are built. `-sandbox vm` (or `"sandbox": {"vm": true}`)
 runs shell commands and background jobs in an Apple `container` VM of the
 session's own (`sandbox/vm.go`, `sandbox/vm_darwin.go`, `coding/vm.go`).
 The session works on an APFS clone of the project that the VM sees at the
@@ -13,7 +13,21 @@ proxy in malachi (`egress/`, `coding/egress.go`), reached through a helper
 in the VM (`cmd/malachi-vmnet`) over `container exec`'s standard input and
 output. Build folders and the VM's home are volumes kept for the project
 and image, and `vmSetup` makes an image once, by `container commit`
-(`coding/vm_volumes.go`). The rest is still to do.
+(`coding/vm_volumes.go`).
+
+On Linux the same VM runs on libkrun (`sandbox/vm_linux.go`,
+`sandbox/krun_linux.go`), loaded at run time with purego, so malachi still
+builds without cgo. libkrun takes over the process that starts a VM, so
+each VM is malachi started again as its VMM, and each command is malachi
+started again as a client that sends it over a Unix socket to the VM's
+vsock. The guest's init is `cmd/malachi-vmagent`, put into the root from
+memory along with its configuration: it lays a tmpfs overlay on the
+image's root (shared read-only by virtio-fs), mounts the shares and
+volumes, chroots, and serves commands on vsock port 1000 and the way out on
+port 1001 (`sandbox/vmproto`). Images are pulled with go-containerregistry
+and unpacked by malachi; volumes are sparse ext4 images; `vmSetup` runs on
+a copy of the image in a user namespace, so files it gives root are the
+user's on the host, with libkrun's own network (TSI).
 
 This plan runs commands in a lightweight virtual machine, one for each
 session, and brings their changes back to the project through a
@@ -172,19 +186,20 @@ authority the VM trusts; other HTTPS passes through as a tunnel.
 
 ## Linux
 
-Firecracker is the first candidate. It is a separate binary driven over an
-HTTP API, so malachi stays free of cgo, and it is the most tested of the
-options. It has no virtio-fs, though, so the clone cannot be mounted: files
-would move through a small agent in the guest over vsock, or as block
-device images, and the sync above would run against the guest's copy.
+libkrun won over Firecracker and Cloud Hypervisor. It has virtio-fs built
+in, so the clone is mounted as on macOS and the design carries over
+unchanged; it needs no separate binaries; and loading it with purego keeps
+malachi free of cgo. Firecracker has no virtio-fs. Cloud Hypervisor needs
+`virtiofsd` beside it.
 
-Cloud Hypervisor is also a separate binary with an HTTP API, and it supports
-virtio-fs through `virtiofsd`, so the macOS design carries over unchanged.
-libkrun supports virtio-fs and also runs on macOS, but it is a C library,
-which means cgo or a helper binary.
+Open on Linux:
 
-Decide between Firecracker and Cloud Hypervisor once the macOS backend has
-shown whether mounting the clone matters in practice.
+- **Packaging.** libkrun and libkrunfw are packaged by some distributions
+  only (Fedora, Arch; not Debian or Ubuntu). Shipping them with malachi
+  would end that, at the cost of a large download (libkrunfw holds the
+  kernel).
+- **The kernel** is libkrunfw's, whatever version is installed.
+- **Clones** are full copies on file systems without reflinks (ext4).
 
 ## Stages
 

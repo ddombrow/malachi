@@ -90,7 +90,7 @@ For a single run, these flags override the settings:
 | `-trust` | `yes` or `no`: load this directory's instruction files or withhold them | the `projectTrust` setting |
 | `-network` | `on` or `off`: commands' network access | `off` |
 | `-loopback` | `on` or `off`: loopback access for sandboxed commands | `on` on Linux; on macOS only when asked for |
-| `-sandbox` | `on`, `off` or `vm`: `off` lets commands and file tools reach everything you can; `vm` runs shell commands in a Linux VM (macOS, experimental; see [VM mode](#vm-mode-experimental)) | `on` |
+| `-sandbox` | `on`, `off` or `vm`: `off` lets commands and file tools reach everything you can; `vm` runs shell commands in a Linux VM (macOS and Linux, experimental; see [VM mode](#vm-mode-experimental)) | `on` |
 | `-code-mode` | `off`, `on`, `explore` or `strict` | `on` |
 
 A program that runs malachi as one of several agents can give each its own
@@ -1278,15 +1278,22 @@ What it does not stop:
 #### VM mode (experimental)
 
 `-sandbox vm`, or `"vm": true` in the `sandbox` settings, runs shell commands
-and background jobs in a Linux VM of the session's own, through Apple's
-[container](https://github.com/apple/container) tool (macOS on Apple
-silicon; run `container system start` once), and has the session work on a
-copy of the project rather than the project.
+and background jobs in a Linux VM of the session's own, and has the session
+work on a copy of the project rather than the project. On macOS (Apple
+silicon) the VM runs through Apple's
+[container](https://github.com/apple/container) tool: run
+`container system start` once. On Linux (x86_64 or arm64) malachi runs it
+itself with [libkrun](https://github.com/containers/libkrun): install
+`libkrun` and `libkrunfw` (packaged by Fedora, Arch and others; malachi
+loads `libkrun.so.1` when VM mode starts, so it needs no other build), and
+`mkfs.ext4`, and have read and write access to `/dev/kvm` (usually the
+`kvm` group).
 
 **The clone.** When the session opens, malachi clones the project (the
 repository holding the working directory, or the directory itself) into
-the temp directory. The clone is APFS copy-on-write, so it takes no space
-until something changes. Hidden paths are left out. The VM sees the clone
+the temp directory. On macOS the clone is APFS copy-on-write, so it takes
+no space until something changes; on Linux it is copy-on-write on btrfs
+and XFS, and a full copy elsewhere. Hidden paths are left out. The VM sees the clone
 at the project's own path, and the file tools read and write the clone,
 so the model sees only the project's paths. The VM also sees the roots you
 granted in settings or with `/allow-read` and `/allow-write`, and nothing
@@ -1336,8 +1343,8 @@ from the clone's `.git` but commits reaches your repository.
 `buildpack-deps:bookworm-scm`: bash, git and curl, no compilers); pick one
 with the toolchains the project needs, or add them with `"vmSetup"`:
 commands run as root, with the network, on the image, once. The result is
-kept as `malachi-image:<hash>`, so it is made again only when the image or
-the commands change. `"vmProjects"` sets these for one project, by its path:
+kept (on macOS as `malachi-image:<hash>`, on Linux in `~/.malachi/vm`), so
+it is made again only when the image or the commands change. `"vmProjects"` sets these for one project, by its path:
 
 ```json
 { "sandbox": {
@@ -1351,7 +1358,10 @@ the commands change. `"vmProjects"` sets these for one project, by its path:
 ```
 
 The VM starts with the first command, which pulls the image (for Linux on
-arm64 only) or makes it the first time, and stops when the session ends.
+arm64 on macOS, for the computer's own architecture on Linux) or makes it
+the first time, and stops when the session ends. On Linux malachi pulls
+images from the registry itself and keeps them in `~/.malachi/vm/images`;
+a VM starts in a fraction of a second.
 Its mounts are fixed when it starts, so granting a root or plan mode
 starts a new one; the old one stops once its jobs have.
 
@@ -1359,21 +1369,22 @@ starts a new one; the old one stops once its jobs have.
 `package.json`), `.venv` (with a `pyproject.toml`, `requirements.txt`,
 `setup.py` or `uv.lock`) and `target` (with a `Cargo.toml`), when git
 ignores them, and the folders `"vmVolumes"` lists, are disks of the VM's
-own: the VM does not see your copies, built for macOS, and what it builds
+own: the VM does not see your copies, built for your computer, and what it builds
 there never reaches the project. So is the VM's home, where tools keep
 their caches (Go's modules and build cache, npm's, pip's). They are kept
 for the project and image, so the next session starts warm; a new image or
 setup starts afresh. A volume attaches to one VM at a time: a second
 session on the same project, or a VM that replaces one still running a
 job, gets empty folders that go with it, and says so. `malachi -vm-reset`
-removes the project's volumes; `container volume ls` lists them all
-(labelled `malachi=volume`).
+removes the project's volumes. On macOS `container volume ls` lists them
+all (labelled `malachi=volume`); on Linux they are sparse disk images in
+`~/.malachi/vm/volumes`.
 
 **Network.** The VM has no network of its own: not the internet, not your
 computer, not your local network. Its one way out is a proxy in malachi,
 which commands find through `HTTP_PROXY` and `HTTPS_PROXY` (a helper in
 the VM carries each connection to malachi over the container tool's own
-channel). The proxy follows `/network` at once: turned off, it also ends
+channel on macOS, and over vsock on Linux). The proxy follows `/network` at once: turned off, it also ends
 connections under way. With the network on it lets through HTTP and HTTPS
 (ports 80 and 443) to the hosts in `sandbox.fetchHosts` (any public host
 when empty), at public addresses only, checked after DNS; no DNS, ssh or
