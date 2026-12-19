@@ -101,8 +101,11 @@ func StartVM(ctx context.Context, spec VMSpec, dir string) (*VM, error) {
 	// As root: a home for commands, and the directory where each command
 	// leaves its process group, for stopping it (see Command).
 	owner := strconv.Itoa(spec.UID) + ":" + strconv.Itoa(spec.GID)
-	setup := "mkdir -p " + VMHome + " /run/malachi && chown " + owner + " " + VMHome + " /run/malachi && " +
-		"{ command -v bash || echo /bin/sh; }"
+	// The mounts' tops appear owned by root in the VM, which git takes
+	// for a repository someone else planted; in the VM there is no one
+	// else, so git trusts every directory.
+	setup := "mkdir -p " + VMHome + " /run/malachi && printf '[safe]\\n\\tdirectory = *\\n' > " + VMHome + "/.gitconfig && " +
+		"chown -R " + owner + " " + VMHome + " /run/malachi && { command -v bash || echo /bin/sh; }"
 	out, err := exec.CommandContext(ctx, vmTool, "exec", "--user", "0", v.name, "/bin/sh", "-c", setup).Output()
 	if err != nil {
 		_ = v.Close()

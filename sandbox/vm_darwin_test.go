@@ -32,7 +32,10 @@ func requireVM(t *testing.T) {
 func startTestVM(t *testing.T, spec VMSpec) *VM {
 	t.Helper()
 	requireVM(t)
-	spec.Image, spec.UID, spec.GID = vmTestImage, os.Getuid(), os.Getgid()
+	if spec.Image == "" {
+		spec.Image = vmTestImage
+	}
+	spec.UID, spec.GID = os.Getuid(), os.Getgid()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	vm, err := StartVM(ctx, spec, filepath.Join(t.TempDir(), "vm"))
@@ -158,5 +161,13 @@ func TestVMMountsAtAnotherPath(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(clone, "f")); err != nil || string(b) != "hi\n" {
 		t.Fatalf("written at the target, not in the clone: %q %v", b, err)
+	}
+}
+
+func TestVMGitTrustsTheMounts(t *testing.T) {
+	project := Canonical(t.TempDir())
+	vm := startTestVM(t, VMSpec{Image: DefaultVMImage, Mounts: []VMMount{{Path: project}}})
+	if out, code := vmRun(t, vm, project, nil, "git init -q && git status --short && echo ok"); code != 0 || !strings.HasSuffix(out, "ok") {
+		t.Fatalf("git in a mount: %q exit %d", out, code)
 	}
 }
