@@ -3,8 +3,6 @@ package coding
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +51,7 @@ var DefaultHeldPaths = []string{
 	".github/workflows/", ".gitlab-ci.yml", ".circleci/", ".buildkite/",
 	".pre-commit-config.yaml", ".husky/", ".lefthook.yml", "lefthook.yml",
 	".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", "package.json",
+	".cargo/", "rust-toolchain", "rust-toolchain.toml", "mise.toml", ".mise.toml", ".mise/", "Rakefile",
 }
 
 // HeldChange is a change in the clone that waits for the user.
@@ -147,6 +146,9 @@ func heldReason(h HeldChange) string {
 	case "conflict":
 		return "you changed it too"
 	case "held":
+		if h.Detail != "" {
+			return h.Detail
+		}
 		return "it can run things outside the VM"
 	case "review":
 		return "review is on"
@@ -187,6 +189,12 @@ type workspace struct {
 // newWorkspace clones real (a directory, canonical) into a new directory,
 // without the hidden paths, and records both sides.
 func newWorkspace(real string, hidden, heldPaths []string, review bool) (*workspace, error) {
+	// A linked worktree's .git, or a submodule's, is a file naming a
+	// repository outside the project: the clone would name it too, and the
+	// VM would write the real repository, its hooks and configuration.
+	if info, err := os.Lstat(filepath.Join(real, ".git")); err == nil && !info.IsDir() {
+		return nil, fmt.Errorf("VM mode cannot work on %s: its .git is not a directory (a linked worktree or a submodule) but leads to a repository outside it; open the main working tree, or use -sandbox on", real)
+	}
 	dir, err := os.MkdirTemp("", "malachi-work-")
 	if err != nil {
 		return nil, err
@@ -382,8 +390,8 @@ func (w *workspace) sync() (applied []string, commits int, heldChanged bool) {
 		case realChanged && !cloneChanged:
 			w.copyLocked(rel, w.real, w.clone)
 		case cloneChanged && !realChanged:
-			if reason := w.holdReason(rel); reason != "" {
-				w.held[rel] = w.heldChange(rel, nowClone, reason, "")
+			if reason, detail := w.holdReason(rel); reason != "" {
+				w.held[rel] = w.heldChange(rel, nowClone, reason, detail)
 			} else if err := w.copyLocked(rel, w.clone, w.real); err != nil {
 				w.held[rel] = w.heldChange(rel, nowClone, "error", err.Error())
 			} else {
@@ -405,21 +413,22 @@ func sameHeldCommits(a, b *HeldCommits) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-// holdReason is why the clone's change to rel waits for the user, or "".
-func (w *workspace) holdReason(rel string) string {
+// holdReason is why the clone's change to rel waits for the user, or "",
+// with a detail where the reason alone does not say it.
+func (w *workspace) holdReason(rel string) (reason, detail string) {
 	if w.review {
-		return "review"
+		return "review", ""
 	}
 	if heldPath(w.heldPaths, rel) {
-		if path.Base(rel) == "package.json" && !scriptsChanged(filepath.Join(w.real, rel), filepath.Join(w.clone, rel)) {
-			return ""
+		if isPackageJSON(rel) && !scriptsChanged(filepath.Join(w.real, rel), filepath.Join(w.clone, rel)) {
+			return "", ""
 		}
-		return "held"
+		return "held", ""
 	}
 	if e, ok := stat(filepath.Join(w.clone, rel)); ok && e.link != "" && linkLeaves(rel, e.link) {
-		return "held"
+		return "held", "a link out of the project, to " + e.link
 	}
-	return ""
+	return "", ""
 }
 
 func (w *workspace) heldChange(rel string, nowClone map[string]entry, reason, detail string) HeldChange {
@@ -436,9 +445,12 @@ func (w *workspace) heldChange(rel string, nowClone map[string]entry, reason, de
 }
 
 // heldPath reports whether rel matches one of patterns (see
-// DefaultHeldPaths).
+// DefaultHeldPaths). Case is ignored: on macOS's file systems .ENVRC is
+// .envrc, and a pattern must not miss it.
 func heldPath(patterns []string, rel string) bool {
+	rel = strings.ToLower(rel)
 	for _, p := range patterns {
+		p = strings.ToLower(p)
 		if dir, ok := strings.CutSuffix(p, "/"); ok {
 			if rel == dir || strings.HasPrefix(rel, dir+"/") {
 				return true
@@ -468,30 +480,64 @@ func linkLeaves(rel, target string) bool {
 	return j == ".." || strings.HasPrefix(j, "../")
 }
 
-// scriptsChanged reports whether two package.json files differ in their
-// scripts, or cannot be compared.
+func isPackageJSON(rel string) bool { return strings.EqualFold(path.Base(rel), "package.json") }
+
+// scriptsChanged reports whether two package.json files differ in what
+// runs things (runningKeys), or cannot be compared.
 func scriptsChanged(a, b string) bool {
-	scripts := func(p string) (json.RawMessage, bool) {
+	read := func(p string) ([]byte, bool) {
 		data, err := os.ReadFile(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, true
 		}
-		var pkg struct {
-			Scripts json.RawMessage `json:"scripts"`
+		return data, err == nil
+	}
+	da, okA := read(a)
+	db, okB := read(b)
+	return !okA || !okB || packageRunsDiffer(da, db)
+}
+
+// runningKeys are the keys of package.json that make npm and its kin run
+// things: scripts, the package manager Corepack fetches and runs, and a
+// native build.
+var runningKeys = []string{"scripts", "packagemanager", "gypfile"}
+
+// packageRunsDiffer reports whether two package.json files (nil: none)
+// differ in runningKeys, or cannot be compared. The keys are read as they
+// stand, in order, in any case and however often: Go's decoding takes a
+// key in any case and the last of several, where Node takes it as
+// written, so one file could read as unchanged here and run something
+// new there.
+func packageRunsDiffer(a, b []byte) bool {
+	keys := func(data []byte) ([]string, bool) {
+		if data == nil {
+			return nil, true
 		}
-		if err != nil || json.Unmarshal(data, &pkg) != nil {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 			return nil, false
 		}
-		var v any
-		if len(pkg.Scripts) > 0 && json.Unmarshal(pkg.Scripts, &v) == nil {
-			canon, _ := json.Marshal(v)
-			return canon, true
+		var out []string
+		for dec.More() {
+			t, err := dec.Token()
+			if err != nil {
+				return nil, false
+			}
+			k, _ := t.(string)
+			var v any
+			if err := dec.Decode(&v); err != nil {
+				return nil, false
+			}
+			if slices.Contains(runningKeys, strings.ToLower(k)) {
+				canon, _ := json.Marshal(v)
+				out = append(out, k+"\x00"+string(canon))
+			}
 		}
-		return nil, true
+		return out, true
 	}
-	sa, okA := scripts(a)
-	sb, okB := scripts(b)
-	return !okA || !okB || !bytes.Equal(sa, sb)
+	ka, okA := keys(a)
+	kb, okB := keys(b)
+	return !okA || !okB || !slices.Equal(ka, kb)
 }
 
 // copyLocked makes rel under to what it is under from: a copy, or gone.
@@ -519,44 +565,68 @@ func (w *workspace) record(rel string) {
 	}
 }
 
+// Both sides are worked on through an os.Root (see rootfs.go): the clone
+// is the VM's, which may swap a directory for a link while this runs, and
+// nothing read or written may then be outside the side it belongs to.
 func copyEntry(rel, from, to string) error {
-	src, dst := filepath.Join(from, filepath.FromSlash(rel)), filepath.Join(to, filepath.FromSlash(rel))
+	name := filepath.FromSlash(rel)
+	dst := filepath.Join(to, name)
 	if err := noLinksBelow(to, filepath.Dir(dst)); err != nil {
 		return err
 	}
-	e, ok := stat(src)
-	if !ok {
-		if err := os.Remove(dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	srcRoot, err := os.OpenRoot(from)
+	if err != nil {
+		return err
+	}
+	defer srcRoot.Close()
+	dstRoot, err := os.OpenRoot(to)
+	if err != nil {
+		return err
+	}
+	defer dstRoot.Close()
+	info, err := srcRoot.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := dstRoot.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		pruneEmpty(to, filepath.Dir(dst))
 		return nil
 	}
-	if info, err := os.Lstat(dst); err == nil && info.IsDir() {
-		return fmt.Errorf("%s is a directory", dst)
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err != nil {
 		return err
 	}
-	var suffix [6]byte
-	_, _ = rand.Read(suffix[:])
-	tmp := filepath.Join(filepath.Dir(dst), ".malachi-sync-"+hex.EncodeToString(suffix[:]))
-	if e.link != "" {
-		if err := os.Symlink(e.link, tmp); err != nil {
+	if info, err := dstRoot.Lstat(name); err == nil && info.IsDir() {
+		return fmt.Errorf("%s is a directory", dst)
+	}
+	if err := dstRoot.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return err
+	}
+	tmp := tempName(name)
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		target, err := srcRoot.Readlink(name)
+		if err != nil {
 			return err
 		}
-	} else {
-		if err := cloneFile(src, tmp); err != nil {
+		if err := dstRoot.Symlink(target, tmp); err != nil {
+			return err
+		}
+	case info.Mode().IsRegular():
+		src, err := srcRoot.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
 			return err
 		}
 		// No set-id bits reach the project.
-		if err := os.Chmod(tmp, e.mode.Perm()); err != nil {
-			_ = os.Remove(tmp)
+		err = cloneInto(src, dstRoot, tmp, info.Mode().Perm())
+		src.Close()
+		if err != nil {
 			return err
 		}
+	default:
+		return fmt.Errorf("%s is not a file or a link", filepath.Join(from, name))
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
+	if err := dstRoot.Rename(tmp, name); err != nil {
+		_ = dstRoot.Remove(tmp)
 		return err
 	}
 	return nil
@@ -637,11 +707,10 @@ func (w *workspace) resolve(paths []string, toProject bool) ([]string, error) {
 	}
 	var done []string
 	var errs []error
-	defer func() {
+	settleCommits := func() {
 		if len(paths) > 0 || w.heldCommits == nil {
 			return
 		}
-		// All of it: the commits too, once the files are settled.
 		if toProject {
 			if n := w.syncGit(true); n > 0 {
 				done = append(done, fmt.Sprintf("%s on %s", plural(n, "commit"), shortBranch(w.lastRealHead.ref)))
@@ -658,7 +727,7 @@ func (w *workspace) resolve(paths []string, toProject bool) ([]string, error) {
 				done = append(done, "the VM's commits (kept in the project under refs/malachi/vm/)")
 			}
 		}
-	}()
+	}
 	for _, rel := range rels {
 		from, to := w.real, w.clone
 		if toProject {
@@ -671,6 +740,7 @@ func (w *workspace) resolve(paths []string, toProject bool) ([]string, error) {
 		delete(w.held, rel)
 		done = append(done, filepath.Join(w.real, filepath.FromSlash(rel)))
 	}
+	settleCommits() // all of it: the commits too, once the files are settled
 	return done, errors.Join(errs...)
 }
 

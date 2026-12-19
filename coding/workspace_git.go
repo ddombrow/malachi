@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,9 +86,20 @@ func (w *workspace) runGit(env []string, stdin []byte, args ...string) ([]byte, 
 }
 
 // withClone is the environment that lets git in the project read the
-// clone's objects.
-func (w *workspace) withClone() []string {
-	return []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(w.clone, ".git", "objects")}
+// clone's objects. Those are the VM's to write, so they are refused when
+// they lead elsewhere: through a link, or alternates of their own, git
+// would read other repositories on the computer into the project's.
+func (w *workspace) withClone() ([]string, error) {
+	objects := filepath.Join(w.clone, ".git", "objects")
+	for _, d := range []string{filepath.Dir(objects), objects} {
+		if info, err := os.Lstat(d); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("the VM's %s is not a directory", d)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(objects, "info", "alternates")); !errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New("the VM's repository borrows objects from elsewhere (objects/info/alternates)")
+	}
+	return []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects}, nil
 }
 
 func (w *workspace) realHead() (gitHead, error) {
@@ -103,8 +115,7 @@ func (w *workspace) realHead() (gitHead, error) {
 
 // cloneHead reads the clone's HEAD from its files.
 func (w *workspace) cloneHead() (gitHead, error) {
-	gitDir := filepath.Join(w.clone, ".git")
-	head, err := readSmall(gitDir, "HEAD")
+	head, err := readSmall(w.clone, filepath.Join(".git", "HEAD"))
 	if err != nil {
 		return gitHead{}, errNoCloneHEAD
 	}
@@ -124,14 +135,13 @@ func (w *workspace) cloneHead() (gitHead, error) {
 // cloneRef resolves a branch in the clone: its loose ref, else its line in
 // packed-refs, else "" (unborn).
 func (w *workspace) cloneRef(ref string) (string, error) {
-	gitDir := filepath.Join(w.clone, ".git")
-	if sha, err := readSmall(gitDir, filepath.FromSlash(ref)); err == nil {
+	if sha, err := readSmall(w.clone, filepath.Join(".git", filepath.FromSlash(ref))); err == nil {
 		if !shaPattern.MatchString(sha) {
 			return "", fmt.Errorf("the VM's %s holds %q", ref, sha)
 		}
 		return sha, nil
 	}
-	f, err := openNoLinks(gitDir, "packed-refs")
+	f, err := openNoLinks(w.clone, filepath.Join(".git", "packed-refs"))
 	if err != nil {
 		return "", nil
 	}
@@ -158,16 +168,7 @@ func readSmall(dir, rel string) (string, error) {
 	return strings.TrimSpace(string(buf[:n])), nil
 }
 
-func openNoLinks(dir, rel string) (*os.File, error) {
-	p := filepath.Join(dir, rel)
-	if err := noLinksBelow(dir, p); err != nil {
-		return nil, err
-	}
-	if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a file", p)
-	}
-	return os.Open(p)
-}
+func openNoLinks(dir, rel string) (*os.File, error) { return openIn(dir, rel) }
 
 // recordGit notes both HEADs as they are, as the point commits are
 // counted from.
@@ -278,11 +279,15 @@ func (w *workspace) importCommits(sha string) error {
 	if _, err := w.runGit(nil, nil, "cat-file", "-e", sha+"^{commit}"); err == nil {
 		return nil
 	}
-	list, err := w.runGit(w.withClone(), nil, "rev-list", "--objects", sha, "--not", "--all")
+	env, err := w.withClone()
 	if err != nil {
 		return err
 	}
-	pack, err := w.runGit(w.withClone(), list, "pack-objects", "--stdout")
+	list, err := w.runGit(env, nil, "rev-list", "--objects", sha, "--not", "--all")
+	if err != nil {
+		return err
+	}
+	pack, err := w.runGit(env, list, "pack-objects", "--stdout")
 	if err != nil {
 		return err
 	}
@@ -327,11 +332,29 @@ func (w *workspace) heldPathsIn(from, to string) []string {
 		if p == "" {
 			continue
 		}
-		if _, isHeld := w.held[p]; isHeld || heldPath(w.heldPaths, p) {
+		if _, isHeld := w.held[p]; isHeld {
+			held = append(held, p)
+		} else if heldPath(w.heldPaths, p) && (!isPackageJSON(p) || w.blobRunsDiffer(from, to, p)) {
 			held = append(held, p)
 		}
 	}
 	return held
+}
+
+// blobRunsDiffer reports whether the package.json at p differs in what
+// runs things between commits from ("" for none) and to.
+func (w *workspace) blobRunsDiffer(from, to, p string) bool {
+	blob := func(rev string) []byte {
+		if rev == "" {
+			return nil
+		}
+		out, err := w.runGit(nil, nil, "cat-file", "blob", rev+":"+p)
+		if err != nil {
+			return nil // not there
+		}
+		return out
+	}
+	return packageRunsDiffer(blob(from), blob(to))
 }
 
 // commitsToClone brings the project's new commits into the clone: its
@@ -344,7 +367,11 @@ func (w *workspace) commitsToClone(realNow, cloneNow gitHead) error {
 	}
 	if cloneNow.sha != "" {
 		// What the VM staged would be lost with its index.
-		env := append(w.withClone(), "GIT_INDEX_FILE="+filepath.Join(w.clone, ".git", "index"))
+		env, err := w.withClone()
+		if err != nil {
+			return err
+		}
+		env = append(env, "GIT_INDEX_FILE="+filepath.Join(w.clone, ".git", "index"))
 		if _, err := w.runGit(env, nil, "diff-index", "--cached", "--quiet", cloneNow.sha); err != nil {
 			w.heldCommits = &HeldCommits{Branch: shortBranch(cloneNow.ref), Reason: "staged", Detail: "the VM has staged changes, so your commits wait to reach it"}
 			return nil
@@ -360,12 +387,12 @@ func (w *workspace) commitsToClone(realNow, cloneNow gitHead) error {
 	}
 	head := realNow.sha + "\n"
 	if realNow.ref != "" {
-		if err := writeNoLinks(gitDir, filepath.FromSlash(realNow.ref), []byte(realNow.sha+"\n")); err != nil {
+		if err := writeNoLinks(w.clone, filepath.Join(".git", filepath.FromSlash(realNow.ref)), []byte(realNow.sha+"\n")); err != nil {
 			return err
 		}
 		head = "ref: " + realNow.ref + "\n"
 	}
-	if err := writeNoLinks(gitDir, "HEAD", []byte(head)); err != nil {
+	if err := writeNoLinks(w.clone, filepath.Join(".git", "HEAD"), []byte(head)); err != nil {
 		return err
 	}
 	data, err := os.ReadFile(tmp)
@@ -373,7 +400,7 @@ func (w *workspace) commitsToClone(realNow, cloneNow gitHead) error {
 	if err != nil {
 		return err
 	}
-	if err := writeNoLinks(gitDir, "index", data); err != nil {
+	if err := writeNoLinks(w.clone, filepath.Join(".git", "index"), data); err != nil {
 		return err
 	}
 	w.recordGit()
@@ -387,7 +414,11 @@ func (w *workspace) exportCommits(sha, have, gitDir string) error {
 	if have != "" {
 		args = append(args, "--not", have)
 	}
-	list, err := w.runGit(w.withClone(), nil, args...)
+	env, err := w.withClone()
+	if err != nil {
+		return err
+	}
+	list, err := w.runGit(env, nil, args...)
 	if err != nil {
 		return err
 	}
@@ -395,41 +426,38 @@ func (w *workspace) exportCommits(sha, have, gitDir string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(gitDir, "objects", "pack")
-	if err := noLinksBelow(w.clone, dir); err != nil {
+	// The pack is indexed where only malachi writes, then put in the
+	// clone through no link (writeUnder): git writing in the clone itself
+	// would follow what the VM left there.
+	tmp, err := os.MkdirTemp("", "malachi-pack-")
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmpPack, tmpIdx := filepath.Join(dir, "tmp_malachi.pack"), filepath.Join(dir, "tmp_malachi.idx")
+	defer os.RemoveAll(tmp)
+	tmpPack, tmpIdx := filepath.Join(tmp, "p.pack"), filepath.Join(tmp, "p.idx")
 	if err := os.WriteFile(tmpPack, pack, 0o444); err != nil {
 		return err
 	}
 	out, err := w.runGit(nil, nil, "index-pack", "-o", tmpIdx, tmpPack)
 	if err != nil {
-		_ = os.Remove(tmpPack)
 		return err
 	}
-	name := "pack-" + strings.TrimSpace(strings.TrimPrefix(string(out), "pack\t"))
-	if err := os.Rename(tmpPack, filepath.Join(dir, name+".pack")); err != nil {
+	idx, err := os.ReadFile(tmpIdx)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmpIdx, filepath.Join(dir, name+".idx"))
+	rel, err := filepath.Rel(w.clone, filepath.Join(gitDir, "objects", "pack"))
+	if err != nil {
+		return err
+	}
+	name := filepath.Join(rel, "pack-"+strings.TrimSpace(strings.TrimPrefix(string(out), "pack\t")))
+	// The index last: git looks for packs by their indexes.
+	if err := writeUnder(w.clone, name+".pack", pack, 0o444); err != nil {
+		return err
+	}
+	return writeUnder(w.clone, name+".idx", idx, 0o444)
 }
 
-// writeNoLinks writes a file under dir, through no link, replacing it.
-func writeNoLinks(dir, rel string, data []byte) error {
-	p := filepath.Join(dir, rel)
-	if err := noLinksBelow(dir, filepath.Dir(p)); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	tmp := p + ".malachi-tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
-}
+// writeNoLinks writes a file under dir, through no link out of it,
+// replacing it.
+func writeNoLinks(dir, rel string, data []byte) error { return writeUnder(dir, rel, data, 0o644) }

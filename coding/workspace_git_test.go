@@ -115,8 +115,8 @@ func TestDivergedCommitsWaitAndDiscardResetsTheVM(t *testing.T) {
 	if got := gitIn(t, w.real, "rev-parse", "HEAD"); got != mine {
 		t.Fatal("your branch moved")
 	}
-	if _, err := w.resolve(nil, false); err != nil {
-		t.Fatal(err)
+	if done, err := w.resolve(nil, false); err != nil || len(done) != 1 {
+		t.Fatalf("discard settled %q, %v: want the commits", done, err)
 	}
 	if got := gitIn(t, w.clone, "rev-parse", "HEAD"); got != mine {
 		t.Fatalf("after discard the VM is at %s, want yours %s", got, mine)
@@ -194,5 +194,24 @@ func TestSyncNeverRunsTheClonesGitConfiguration(t *testing.T) {
 	_, _ = w.resolve(nil, false)
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("syncing ran a program the clone's git configuration names")
+	}
+}
+
+func TestRepositoryObjectsFromElsewhereAreRefused(t *testing.T) {
+	w := gitWorkspace(t)
+	commitIn(t, w.clone, "vm.txt", "vm\n", "the VM's")
+	alt := filepath.Join(w.clone, ".git", "objects", "info", "alternates")
+	writeFile(t, alt, filepath.Join(t.TempDir(), "other", ".git", "objects")+"\n")
+	if _, commits, _ := w.sync(); commits != 0 {
+		t.Fatal("commits came from a repository that borrows objects from elsewhere")
+	}
+}
+
+func TestVMModeRefusesALinkedWorktree(t *testing.T) {
+	w := gitWorkspace(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	gitIn(t, w.real, "worktree", "add", "-q", wt)
+	if _, err := newWorkspace(sandbox.Canonical(wt), nil, nil, false); err == nil || !strings.Contains(err.Error(), "worktree") {
+		t.Fatalf("a linked worktree was cloned: %v", err)
 	}
 }

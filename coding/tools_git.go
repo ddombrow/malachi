@@ -158,28 +158,46 @@ var gitOptions = []string{
 // run runs git in the sandbox and returns the first max bytes it printed,
 // and whether there were more. A failure is git's own message.
 func (g *gitTool) run(ctx context.Context, stdin string, max int, args ...string) (string, bool, error) {
-	bin, err := exec.LookPath("git")
-	if err != nil {
-		return "", false, errors.New("git is not installed")
-	}
 	pol := g.opts.policy()
-	cmd, err := g.opts.command(ctx, pol, bin, append(slices.Clone(gitOptions), args...)...)
-	if err != nil {
-		return "", false, fmt.Errorf("%v. Commands cannot run until that is fixed or the user turns the sandbox off (-sandbox off)", err)
-	}
-	out, errOut := &capped{max: max}, &capped{max: 8 << 10}
-	cmd.Dir = g.cwd
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
-	}
-	cmd.Stdout, cmd.Stderr = out, errOut
 	// No index refresh written back, nothing fetched for a partial clone, no
 	// prompt: looking must not change anything or wait for anyone.
-	cmd.Env = append(g.opts.env(g.opts.AllowEnv),
+	env := append(g.opts.env(g.opts.AllowEnv),
 		"GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
-	configureProcessGroup(cmd)
-	cmd.WaitDelay = 2 * time.Second
-	err = cmd.Start()
+	argv := append(slices.Clone(gitOptions), args...)
+	var cmd *exec.Cmd
+	release := func() {}
+	if pol.VM {
+		// In VM mode the repository is the clone, whose configuration the
+		// VM writes: a filter or textconv there would run whatever it
+		// names, so git runs where the VM's commands do.
+		script := "exec git " + shellWords(argv)
+		if stdin != "" {
+			script = "printf '%s' " + shellWords([]string{stdin}) + " | " + script
+		}
+		var err error
+		if cmd, release, err = g.opts.script(ctx, pol, g.cwd, env, script); err != nil {
+			return "", false, err
+		}
+	} else {
+		bin, err := exec.LookPath("git")
+		if err != nil {
+			return "", false, errors.New("git is not installed")
+		}
+		if cmd, err = g.opts.command(ctx, pol, bin, argv...); err != nil {
+			return "", false, fmt.Errorf("%v. Commands cannot run until that is fixed or the user turns the sandbox off (-sandbox off)", err)
+		}
+		cmd.Dir = g.cwd
+		cmd.Env = env
+		if stdin != "" {
+			cmd.Stdin = strings.NewReader(stdin)
+		}
+		configureProcessGroup(cmd)
+		cmd.WaitDelay = 2 * time.Second
+	}
+	defer release()
+	out, errOut := &capped{max: max}, &capped{max: 8 << 10}
+	cmd.Stdout, cmd.Stderr = out, errOut
+	err := cmd.Start()
 	sandbox.Started(cmd)
 	if err == nil {
 		err = cmd.Wait()

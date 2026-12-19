@@ -69,6 +69,12 @@ func (m *jobManager) acquireVM(ctx context.Context, pol sandbox.Policy) (*sessio
 	if err != nil {
 		return nil, err
 	}
+	// An idle VM being replaced stops first, so its volumes are free for
+	// the new one, rather than in use and replaced by empty folders.
+	if old := v.current; old != nil && old.users == 0 {
+		v.current = nil
+		_ = old.vm.Close()
+	}
 	v.seq++
 	vm, err := sandbox.StartVM(ctx, spec, filepath.Join(m.dir, fmt.Sprintf("vm-%d", v.seq)), sandbox.VMOptions{Egress: out, Notify: m.vmNotice, Store: v.store})
 	if err != nil {

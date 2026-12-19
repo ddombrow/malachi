@@ -1307,6 +1307,15 @@ func (s *Session) AddWritableRoot(path string) (string, error) {
 		return "", fmt.Errorf("%q is not a directory", path)
 	}
 	root := sandbox.Canonical(resolved)
+	if s.work != nil {
+		// The VM works on the clone: the project, or a directory holding
+		// it, mounted writable would let it write the project unsynced.
+		if withinPath(root, s.work.real) {
+			root = s.work.toClone(root)
+		} else if withinPath(s.work.real, root) {
+			return "", fmt.Errorf("%s holds the project, which the VM works on a clone of; choose a directory beside it", root)
+		}
+	}
 
 	s.sbMu.Lock()
 	defer s.sbMu.Unlock()
@@ -1355,6 +1364,9 @@ func (s *Session) AddReadableRoot(path string) (string, error) {
 		return "", fmt.Errorf("%q is not a directory", path)
 	}
 	root := sandbox.Canonical(resolved)
+	if s.work != nil && withinPath(root, s.work.real) {
+		root = s.work.toClone(root) // the VM sees the clone at the project's path
+	}
 
 	s.sbMu.Lock()
 	defer s.sbMu.Unlock()

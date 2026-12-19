@@ -2,7 +2,6 @@ package coding
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -21,23 +20,10 @@ func cloneTree(src, dst string) error {
 	return nil
 }
 
-// cloneFile copies the file src to dst, which must not exist, sharing the
-// data where the file system can.
-func cloneFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if unix.IoctlFileClone(int(out.Fd()), int(in.Fd())) != nil {
-		if _, err := io.Copy(out, in); err != nil {
-			out.Close()
-			return err
-		}
-	}
-	return out.Close()
+// cloneInto makes name under root, which must not exist, a copy of src
+// with mode perm, sharing the data where the file system can.
+func cloneInto(src *os.File, root *os.Root, name string, perm os.FileMode) error {
+	return copyInto(src, root, name, perm, func(dst *os.File) bool {
+		return unix.IoctlFileClone(int(dst.Fd()), int(src.Fd())) == nil
+	})
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -357,5 +358,76 @@ func TestRunCommandInAVMSyncsBackAndHolds(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(s.Kept, "Makefile")); err != nil || string(got) != "all:\n" {
 		t.Errorf("the kept clone's Makefile: %q, %v", got, err)
+	}
+}
+
+func TestVMModeGitToolRunsInTheVM(t *testing.T) {
+	requireVM(t)
+	w := gitWorkspace(t)
+	cwd := w.real
+	// The VM names a filter in the clone's configuration, which git runs on
+	// a changed file: it must run in the VM, whose home is its own.
+	setup := `git config filter.x.clean 'echo "$HOME" > ran-in; cat' && echo '*.txt filter=x' > .gitattributes && sleep 1 && echo b > a.txt`
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "b", Name: "bash", Args: map[string]any{"command": setup}}),
+		fake.Text("done"),
+	)
+	opts := testOpts(t, t.TempDir(), cwd, p)
+	opts.NoSession = true
+	opts.Sandbox = "vm"
+	opts.Settings.Sandbox.VMImage = sandbox.DefaultVMImage // has git
+	keepNoVolumes(t, cwd)
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		st, _ := s.Workspace()
+		s.Close()
+		// The .gitattributes is held, so the clone outlives the session.
+		_ = os.RemoveAll(filepath.Dir(st.Clone))
+	})
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := s.Workspace()
+	tool := NewGitTool(s.toolCwd, s.toolOpts)
+	res, err := tool.Execute(context.Background(), "g", map[string]any{"action": "status"}, func(agent.ToolResult) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Text(), "a.txt") {
+		t.Fatalf("status: %s", res.Text())
+	}
+	got, err := os.ReadFile(filepath.Join(st.Clone, "ran-in"))
+	if err != nil {
+		t.Fatalf("the filter did not run: %v", err)
+	}
+	if home := strings.TrimSpace(string(got)); home != sandbox.VMHome {
+		t.Fatalf("the filter ran with HOME %q: on the host, not in the VM (%s)", home, sandbox.VMHome)
+	}
+}
+
+func TestVMModeGrantsNoRootThatBypassesTheClone(t *testing.T) {
+	requireVM(t)
+	parent := sandbox.Canonical(t.TempDir())
+	cwd := filepath.Join(parent, "proj")
+	writeFile(t, filepath.Join(cwd, "sub", "a.txt"), "a")
+	opts := testOpts(t, t.TempDir(), cwd, fake.New(fake.Text("ok")))
+	opts.NoSession = true
+	opts.Sandbox = "vm"
+	s, err := Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if _, err := s.AddWritableRoot(filepath.Join(cwd, "sub")); err == nil || !strings.Contains(err.Error(), "already writable") {
+		t.Errorf("a folder of the project: %v; want it already writable, in the clone", err)
+	}
+	if _, err := s.AddWritableRoot(parent); err == nil || !strings.Contains(err.Error(), "holds the project") {
+		t.Errorf("the project's parent: %v; want it refused", err)
+	}
+	if p := s.sandboxPolicy(); slices.Contains(p.Writable, parent) || slices.Contains(p.Writable, filepath.Join(cwd, "sub")) {
+		t.Fatalf("writable %q", p.Writable)
 	}
 }

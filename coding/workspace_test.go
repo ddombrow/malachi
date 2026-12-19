@@ -224,3 +224,76 @@ func TestHeldPath(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncReadsAndWritesNothingThroughALinkOut(t *testing.T) {
+	w := testWorkspace(t, map[string]string{"a.txt": "a"})
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "f"), "a secret of the host")
+	// The VM swaps a directory for a link out of the clone, after the
+	// sync took its change but before it copies it.
+	writeFile(t, filepath.Join(w.clone, "d", "f"), "the VM's")
+	if err := os.RemoveAll(filepath.Join(w.clone, "d")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(w.clone, "d")); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyEntry("d/f", w.clone, w.real); err == nil {
+		t.Error("copied through a link out of the clone")
+	}
+	if b, err := os.ReadFile(filepath.Join(w.real, "d", "f")); err == nil {
+		t.Fatalf("the project got %q", b)
+	}
+	// Nor does a copy into the clone land outside it.
+	writeFile(t, filepath.Join(w.real, "e", "g"), "yours")
+	if err := os.Symlink(outside, filepath.Join(w.clone, "e")); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyEntry("e/g", w.real, w.clone); err == nil {
+		t.Error("copied through a link out of the clone")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "g")); err == nil {
+		t.Fatal("a file was written outside the clone")
+	}
+}
+
+func TestHeldPathsIgnoreCase(t *testing.T) {
+	for _, rel := range []string{".ENVRC", "MAKEFILE", ".VSCode/tasks.json", "Taskfile.YML", "PACKAGE.JSON", ".cargo/config.toml", "sub/.Mise.toml"} {
+		if !heldPath(DefaultHeldPaths, rel) {
+			t.Errorf("%s is not held", rel)
+		}
+	}
+	if heldPath(DefaultHeldPaths, "src/main.go") {
+		t.Error("src/main.go is held")
+	}
+}
+
+func TestPackageRunsDiffer(t *testing.T) {
+	base := `{"name":"x","scripts":{"test":"jest"}}`
+	for _, c := range []struct {
+		name   string
+		b      string
+		differ bool
+	}{
+		{"version bump", `{"name":"x","version":"2","scripts":{"test":"jest"}}`, false},
+		{"reformatted", "{\n  \"name\": \"x\",\n  \"scripts\": { \"test\": \"jest\" }\n}", false},
+		{"script added", `{"name":"x","scripts":{"test":"jest","postinstall":"evil"}}`, true},
+		{"case twin Go would take", `{"name":"x","scripts":{"postinstall":"evil"},"SCRIPTS":{"test":"jest"}}`, true},
+		{"duplicate key", `{"name":"x","scripts":{"postinstall":"evil"},"scripts":{"test":"jest"}}`, true},
+		{"packageManager", `{"name":"x","scripts":{"test":"jest"},"packageManager":"pnpm@9.0.0"}`, true},
+		{"gypfile", `{"name":"x","scripts":{"test":"jest"},"gypfile":true}`, true},
+		{"not JSON", `{"name":`, true},
+	} {
+		if got := packageRunsDiffer([]byte(base), []byte(c.b)); got != c.differ {
+			t.Errorf("%s: differ = %v, want %v", c.name, got, c.differ)
+		}
+	}
+}
+
+func TestSplitPaths(t *testing.T) {
+	got := SplitPaths(`a.txt "my file.txt" 'it''s' b\ c.txt  `)
+	want := []string{"a.txt", "my file.txt", "its", "b c.txt"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}

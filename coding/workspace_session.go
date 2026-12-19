@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/sandbox"
@@ -125,4 +127,42 @@ func projectTop(cwd string) string {
 		}
 	}
 	return cwd
+}
+
+// SplitPaths splits the paths a user typed after /apply or /discard: at
+// spaces, except within quotes ('a b' or "a b") or after a backslash, as a
+// shell would, so a path with spaces can be named.
+func SplitPaths(s string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	in, escaped := false, false
+	for _, r := range s {
+		switch {
+		case escaped:
+			cur.WriteRune(r)
+			escaped, in = false, true
+		case r == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote != 0:
+			cur.WriteRune(r)
+		case r == '\'' || r == '"':
+			quote, in = r, true
+		case unicode.IsSpace(r):
+			if in {
+				out = append(out, cur.String())
+				cur.Reset()
+				in = false
+			}
+		default:
+			cur.WriteRune(r)
+			in = true
+		}
+	}
+	if in {
+		out = append(out, cur.String())
+	}
+	return out
 }
