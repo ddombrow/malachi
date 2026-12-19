@@ -235,6 +235,13 @@ func TestCredentialPathsCannotBeClimbedOutOf(t *testing.T) {
 	if c.applies(req) {
 		t.Error("a GET that asks to be a DELETE got the credential")
 	}
+	for _, values := range [][]string{{"GET", "DELETE"}, {"GET, DELETE"}} {
+		req = httptest.NewRequest("GET", "https://api.example/repos/me/x", nil)
+		req.Header["X-Http-Method-Override"] = values
+		if c.applies(req) {
+			t.Errorf("a GET with method overrides %q got the credential", values)
+		}
+	}
 }
 
 func TestCredentialsNeverGoToPresets(t *testing.T) {

@@ -65,10 +65,16 @@ func (c Credential) applies(req *http.Request) bool {
 	if req.Method == http.MethodTrace || !slices.ContainsFunc(methods, func(m string) bool { return strings.EqualFold(m, req.Method) }) {
 		return false // TRACE would echo the credential back into the VM
 	}
-	// A method named in a header is one the server may take instead.
+	// A method named in a header is one the server may take instead: any
+	// of them, as servers differ in which of several they take.
 	for _, h := range methodOverrides {
-		if v := req.Header.Get(h); v != "" && !slices.ContainsFunc(methods, func(m string) bool { return strings.EqualFold(m, v) }) {
-			return false
+		for _, line := range req.Header.Values(h) {
+			for v := range strings.SplitSeq(line, ",") {
+				v = strings.TrimSpace(v)
+				if v != "" && !slices.ContainsFunc(methods, func(m string) bool { return strings.EqualFold(m, v) }) {
+					return false
+				}
+			}
 		}
 	}
 	if len(c.Paths) == 0 {
