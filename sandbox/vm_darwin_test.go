@@ -1,0 +1,149 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// vmTestImage is small and has /bin/sh, which is all the tests need; most
+// machines with the container tool have it already.
+const vmTestImage = "alpine:3.22"
+
+// requireVM skips without the container service, unless MALACHI_REQUIRE_VM
+// is set, where its absence fails.
+func requireVM(t *testing.T) {
+	t.Helper()
+	if err := VMAvailable(); err != nil {
+		if os.Getenv("MALACHI_REQUIRE_VM") != "" {
+			t.Fatalf("VM required but unavailable: %v", err)
+		}
+		t.Skipf("no VM here: %v", err)
+	}
+}
+
+func startTestVM(t *testing.T, spec VMSpec) *VM {
+	t.Helper()
+	requireVM(t)
+	spec.Image, spec.UID, spec.GID = vmTestImage, os.Getuid(), os.Getgid()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	vm, err := StartVM(ctx, spec, filepath.Join(t.TempDir(), "vm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = vm.Close() })
+	return vm
+}
+
+// vmRun runs script in vm in dir and returns its output and exit code.
+func vmRun(t *testing.T, vm *VM, dir string, env []string, script string) (string, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd, err := vm.Command(ctx, dir, env, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("%s: %v", script, err)
+	}
+	return strings.TrimSpace(string(out)), cmd.ProcessState.ExitCode()
+}
+
+func TestVMSeesOnlyItsMounts(t *testing.T) {
+	project, other := Canonical(t.TempDir()), Canonical(t.TempDir())
+	masked := filepath.Join(project, "secrets")
+	if err := os.Mkdir(masked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(masked, "key"), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "doc"), []byte("readable"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vm := startTestVM(t, VMSpec{
+		Mounts: []VMMount{{Path: project}, {Path: other, ReadOnly: true}},
+		Masked: []string{masked},
+	})
+
+	if out, code := vmRun(t, vm, project, nil, "echo made > new && pwd"); code != 0 || out != project {
+		t.Fatalf("writing in the project: %q exit %d, want the project's path %s", out, code, project)
+	}
+	if b, err := os.ReadFile(filepath.Join(project, "new")); err != nil || string(b) != "made\n" {
+		t.Fatalf("the VM's write is not on the host: %q %v", b, err)
+	}
+	if out, code := vmRun(t, vm, project, nil, "cat "+filepath.Join(other, "doc")); code != 0 || out != "readable" {
+		t.Fatalf("reading a read-only mount: %q exit %d", out, code)
+	}
+	if _, code := vmRun(t, vm, project, nil, "touch "+filepath.Join(other, "x")); code == 0 {
+		t.Fatal("wrote to a read-only mount")
+	}
+	if out, _ := vmRun(t, vm, project, nil, "ls -A "+masked); out != "" {
+		t.Fatalf("a masked directory shows %q", out)
+	}
+	home, _ := os.UserHomeDir()
+	if _, code := vmRun(t, vm, project, nil, "ls "+home); code == 0 {
+		t.Fatalf("the VM sees the home directory %s", home)
+	}
+	if _, code := vmRun(t, vm, project, nil, "wget -q -T 2 -O /dev/null http://1.1.1.1/"); code == 0 {
+		t.Fatal("reached the network with it off")
+	}
+}
+
+func TestVMCommandEnvironmentAndExit(t *testing.T) {
+	project := Canonical(t.TempDir())
+	vm := startTestVM(t, VMSpec{Mounts: []VMMount{{Path: project}}})
+	env := []string{"FOO=bar baz", "PATH=/opt/homebrew/bin:/usr/bin", "HOME=/Users/someone", "TMPDIR=/var/folders/x", "MULTI=a\nb"}
+	out, code := vmRun(t, vm, project, env, `echo "$FOO|$HOME|${TMPDIR-unset}|${MULTI-unset}|$(id -u)"; echo "$PATH" | grep -c homebrew; exit 3`)
+	want := "bar baz|" + VMHome + "|unset|unset|" + strconv.Itoa(os.Getuid()) + "\n0"
+	if code != 3 || out != want {
+		t.Fatalf("got %q exit %d, want %q exit 3", out, code, want)
+	}
+}
+
+func TestVMCancelKillsWhatTheCommandStarted(t *testing.T) {
+	project := Canonical(t.TempDir())
+	vm := startTestVM(t, VMSpec{Mounts: []VMMount{{Path: project}}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd, err := vm.Command(ctx, project, nil, "sleep 301 & sleep 302")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	cancel()
+	_ = cmd.Wait()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		out, _ := vmRun(t, vm, "/", nil, "ps -o args")
+		if !strings.Contains(out, "sleep 30") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still running in the VM after cancel:\n%s", out)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func TestVMEnv(t *testing.T) {
+	spec := VMSpec{Mounts: []VMMount{{Path: "/work/project"}, {Path: "/work/tmp"}}}
+	got := vmEnv(spec, []string{"PATH=/opt/homebrew/bin", "LANG=C", "TMPDIR=/work/tmp/plan", "GOCACHE=/Users/x/Library/Caches/go-build", "A=1\n2"})
+	want := []string{"LANG=C", "TMPDIR=/work/tmp/plan", "HOME=" + VMHome}
+	if !slices.Equal(got, want) {
+		t.Fatalf("vmEnv = %q, want %q", got, want)
+	}
+}

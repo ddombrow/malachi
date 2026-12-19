@@ -634,6 +634,7 @@ func (s *Session) buildPrompt(tools []*agent.Tool) string {
 		Append:       s.settings.AppendSystemPrompt,
 		MCPServers:   s.mcp.promptServers(),
 		PlanMode:     s.PlanMode(),
+		VM:           s.sandboxPolicy().VM,
 	})
 }
 
@@ -1196,6 +1197,9 @@ func stateOf(p sandbox.Policy) SandboxState {
 	if st.Enabled {
 		if st.Unavailable = sandbox.Available(); st.Unavailable == nil {
 			st.Weakness = sandbox.Weakness(p)
+		}
+		if st.Unavailable == nil && p.VM {
+			st.Unavailable = sandbox.VMAvailable()
 		}
 	}
 	// What is in force, not what was asked for; Weakness says when they differ.

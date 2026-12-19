@@ -221,6 +221,8 @@ func (m *model) sandboxSection() []sideRow {
 	case st.Unavailable != nil:
 		add(sidePair(s.accent.Render("sandbox"), s.toolErr.Render("unavailable")))
 		add(s.toolErr.Render("commands will fail"))
+	case st.VM:
+		add(sidePair(s.accent.Render("sandbox"), s.toolOK.Render("vm")))
 	default:
 		add(sidePair(s.accent.Render("sandbox"), s.toolOK.Render("on")))
 	}

@@ -417,6 +417,13 @@ type SandboxSettings struct {
 	// FetchHosts limits the fetch tool to these hosts ("*.example.com" for
 	// subdomains); empty allows any public host while the network is on.
 	FetchHosts []string `json:"fetchHosts,omitempty"`
+	// VM runs shell commands and background jobs in a Linux VM of the
+	// session's own (macOS, with Apple's container tool), which sees only
+	// the project and the roots granted here or this session. VMImage is
+	// the image it is made from; the default has bash and git and no
+	// compilers. Experimental.
+	VM      bool   `json:"vm,omitempty"`
+	VMImage string `json:"vmImage,omitempty"`
 }
 
 // SandboxConfig is the sandbox these settings describe for a project in cwd,
@@ -455,6 +462,8 @@ func (s *Settings) SandboxConfig(cwd, home string) sandbox.Config {
 		Hidden:        hidden,
 		Unhidden:      expand(sb.UnhiddenPaths),
 		ReadAnywhere:  sb.ReadAnywhere,
+		VM:            sb.VM,
+		VMImage:       sb.VMImage,
 	}
 }
 

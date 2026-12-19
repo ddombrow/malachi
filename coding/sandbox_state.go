@@ -32,6 +32,10 @@ func (st SandboxState) Marker() string {
 		return "unsandboxed"
 	case st.Unavailable != nil:
 		return "sandbox unavailable"
+	case st.VM && st.Network:
+		return "vm, network on"
+	case st.VM:
+		return "vm"
 	case st.Network:
 		return "network on"
 	}
@@ -47,6 +51,10 @@ func (st SandboxState) Describe() string {
 	switch {
 	case st.Unavailable != nil:
 		b.WriteString(st.Notice() + "\n")
+	case st.VM:
+		b.WriteString("Sandbox in VM mode: shell commands and background jobs run in a Linux VM made from " + st.VMImage +
+			", which sees only the project and the directories granted below that are not built-in defaults." +
+			" Git, MCP servers and scripts' tools run confined on this computer, and the file tools follow the rules below.\n")
 	default:
 		b.WriteString("Sandbox on: commands run confined, and the file tools follow the same rules.\n")
 		if st.Weakness != "" {

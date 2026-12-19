@@ -244,6 +244,9 @@ type sandboxWire struct {
 	PrivatePaths  []string `json:"privatePaths"`
 	ReadableRoots []string `json:"readableRoots"`
 	HiddenPaths   []string `json:"hiddenPaths"`
+	// VMImage, set in VM mode, is the image of the Linux VM shell
+	// commands run in.
+	VMImage string `json:"vmImage,omitempty"`
 }
 
 func sandboxOf(st coding.SandboxState) sandboxWire {
@@ -253,6 +256,9 @@ func sandboxOf(st coding.SandboxState) sandboxWire {
 	}
 	if st.Unavailable != nil {
 		w.Reason = st.Unavailable.Error()
+	}
+	if st.VM {
+		w.VMImage = st.VMImage
 	}
 	if st.Enabled {
 		w.Weakness = st.Weakness

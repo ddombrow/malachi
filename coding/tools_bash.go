@@ -120,6 +120,23 @@ func planEnv(tmp string) []string {
 	}
 }
 
+// script returns a command running script in dir with env under pol: in
+// the session's VM in VM mode, otherwise as command would. release must be
+// called once it has ended.
+func (o ToolOptions) script(ctx context.Context, pol sandbox.Policy, dir string, env []string, script string) (cmd *exec.Cmd, release func(), err error) {
+	if o.jobs != nil {
+		return o.jobs.script(ctx, pol, dir, env, script)
+	}
+	if pol.VM {
+		return nil, nil, errors.New("commands run in a VM only in a session")
+	}
+	if cmd, err = sandbox.Command(ctx, pol, shellPath(), "-c", script); err != nil {
+		return nil, nil, err
+	}
+	prepareHostCommand(cmd, dir, env)
+	return cmd, func() {}, nil
+}
+
 // command returns a command confined by pol, in the namespace the session's
 // commands share where there is one.
 func (o ToolOptions) command(ctx context.Context, pol sandbox.Policy, name string, args ...string) (*exec.Cmd, error) {
@@ -371,19 +388,16 @@ func executeBash(ctx context.Context, cwd string, opts ToolOptions, args map[str
 	}
 
 	pol := opts.policy()
-	cmd, err := opts.command(runCtx, pol, shellPath(), "-c", command)
+	cmd, release, err := opts.script(runCtx, pol, cwd, opts.env(opts.AllowEnv), command)
 	if err != nil {
-		return agent.ToolResult{}, fmt.Errorf("%v. Commands cannot run until that is fixed or the user turns the sandbox off (-sandbox off)", err)
+		return agent.ToolResult{}, fmt.Errorf("%v. Commands cannot run until that is fixed or the user changes the sandbox (-sandbox on or off)", err)
 	}
+	defer release()
 	out := &outputSink{dir: opts.SpillDir}
 	defer out.close()
-	cmd.Dir = cwd
 	cmd.Stdin = nil // /dev/null: keep interactive programs off our terminal
 	cmd.Stdout = out
 	cmd.Stderr = out
-	cmd.Env = opts.env(opts.AllowEnv)
-	configureProcessGroup(cmd)
-	cmd.WaitDelay = 2 * time.Second
 
 	start := time.Now()
 	err = cmd.Start()
@@ -673,6 +687,15 @@ func failureHint(p sandbox.Policy, command, output string) (denial, hint string)
 // sandboxHint explains a failure that looks like a sandbox denial, so the
 // model asks instead of retrying or working around it.
 func sandboxHint(p sandbox.Policy) string {
+	if p.VM {
+		network := " The network is on."
+		if !p.Network {
+			network = " The network is off but for the VM's own loopback: commands can serve on a port and reach each other's servers, nothing else."
+		}
+		return "[This may be the VM: commands run in a Linux VM that sees only the project and the directories the user allowed, " +
+			"and has its own tools, caches and home directory." + network +
+			" If the task needs more access or another toolchain, ask the user; do not try to work around it.]"
+	}
 	network := ""
 	if !p.Network {
 		switch {

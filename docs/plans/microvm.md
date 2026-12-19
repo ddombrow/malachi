@@ -1,6 +1,9 @@
 # Commands in a microVM
 
-Not started. This plan runs commands in a lightweight virtual machine, one
+Stage 1 is built: `-sandbox vm` (or `"sandbox": {"vm": true}`) runs shell
+commands and background jobs in an Apple `container` VM of the session's
+own, with the project and granted roots mounted directly (`sandbox/vm.go`,
+`sandbox/vm_darwin.go`, `coding/vm.go`). The rest is still to do. This plan runs commands in a lightweight virtual machine, one
 for each session, and brings their changes back to the project through a
 checked step. The Seatbelt and Landlock sandboxes stay as the fallback.
 

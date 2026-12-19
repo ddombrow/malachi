@@ -89,6 +89,9 @@ func RunCommand(ctx context.Context, o CommandOptions, name string, args ...stri
 		timeout = DefaultBashTimeout
 	}
 	pol := sandbox.Build(cfg)
+	if pol.VM {
+		return res, errors.New("commands run in a VM only in a session, not with -exec; use -sandbox on")
+	}
 	var tmpEnv []string
 	if o.PrivateTmp {
 		tmp, err := privateTmp(&pol, cwd)
@@ -164,17 +167,19 @@ func privateTmp(pol *sandbox.Policy, cwd string) (string, error) {
 	return tmp, nil
 }
 
-// applySandboxOverrides applies "on"/"off" overrides of the sandbox, its
+// applySandboxOverrides applies "on"/"off" ("vm" too for the sandbox) overrides of the sandbox, its
 // network and private loopback to c; empty keeps the setting.
 func applySandboxOverrides(c *sandbox.Config, sb, network, loopback string) error {
 	switch sb {
 	case "":
 	case "on":
-		c.Disabled = false
+		c.Disabled, c.VM = false, false
 	case "off":
 		c.Disabled = true
+	case "vm":
+		c.Disabled, c.VM = false, true
 	default:
-		return fmt.Errorf("sandbox must be \"on\" or \"off\", not %q", sb)
+		return fmt.Errorf("sandbox must be \"on\", \"off\" or \"vm\", not %q", sb)
 	}
 	switch network {
 	case "":

@@ -49,6 +49,8 @@ type jobManager struct {
 	// tried again: commands then get a namespace each (see commandLocked).
 	loopback    *sandbox.LoopbackSession
 	loopbackErr error
+	// vms is the VM commands run in with the sandbox in VM mode.
+	vms vms
 	// life ends every job when the manager is closed.
 	life   context.Context
 	cancel context.CancelFunc
@@ -136,6 +138,7 @@ type job struct {
 	cancel      context.CancelFunc
 	done        chan struct{}
 	policy      sandbox.Policy // the sandbox it was started under
+	release     func()         // ends its use of the session's VM, if any
 
 	// Set once done is closed.
 	exitCode int
@@ -148,44 +151,65 @@ type job struct {
 
 // start runs command in the background under pol.
 func (m *jobManager) start(cwd string, opts ToolOptions, pol sandbox.Policy, command, description string) (*job, error) {
+	// A VM is started before m.mu is taken: it can take minutes the first
+	// time, and the jobs must stay listable meanwhile.
+	var vm *sessionVM
+	if pol.VM {
+		var err error
+		if vm, err = m.acquireVM(m.life, pol); err != nil {
+			return nil, fmt.Errorf("%v. Commands cannot run until that is fixed or the user changes the sandbox (-sandbox on or off)", err)
+		}
+	}
+	release := func() {
+		if vm != nil {
+			m.releaseVM(vm)
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
+		release()
 		return nil, errors.New("the session is closing; no job can be started")
 	}
 	if n := m.runningLocked(); n >= MaxJobs {
+		release()
 		return nil, fmt.Errorf("%d jobs are already running, the most a session may have; stop one first (jobs action=stop)", n)
 	}
 	m.next++
 	id := m.next
 	log, err := newJobLog(m.dir, id)
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("cannot keep the job's output: %w", err)
 	}
 	ctx, cancel := context.WithCancel(m.life)
-	cmd, err := m.commandLocked(ctx, pol, shellPath(), "-c", command)
+	var cmd *exec.Cmd
+	if vm != nil {
+		cmd, err = vm.vm.Command(ctx, cwd, opts.env(opts.AllowEnv), command)
+	} else if cmd, err = m.commandLocked(ctx, pol, shellPath(), "-c", command); err == nil {
+		prepareHostCommand(cmd, cwd, opts.env(opts.AllowEnv))
+	}
 	if err != nil {
 		cancel()
 		log.close()
+		release()
 		return nil, fmt.Errorf("%v. Commands cannot run until that is fixed or the user turns the sandbox off (-sandbox off)", err)
 	}
-	cmd.Dir = cwd
 	cmd.Stdin = nil
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.Env = opts.env(opts.AllowEnv)
-	configureProcessGroup(cmd)
-	cmd.WaitDelay = 2 * time.Second
 	err = cmd.Start()
 	sandbox.Started(cmd)
 	if err != nil {
 		cancel()
 		log.close()
+		release()
 		return nil, err
 	}
-	j := &job{id: id, command: command, description: description, started: time.Now(), cmd: cmd, log: log, cancel: cancel, done: make(chan struct{}), policy: pol}
+	j := &job{id: id, command: command, description: description, started: time.Now(), cmd: cmd, log: log, cancel: cancel, done: make(chan struct{}), policy: pol, release: release}
 	m.jobs[id] = j
 	go func() {
 		j.wait()
+		j.release()
 		m.notify()
 	}()
 	go m.notify() // m.mu is held here
@@ -317,6 +341,7 @@ func (m *jobManager) Close() {
 	if loopback != nil {
 		_ = loopback.Close()
 	}
+	m.closeVMs()
 	if m.dir != "" {
 		_ = os.RemoveAll(m.dir)
 	}

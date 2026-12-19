@@ -69,6 +69,14 @@ type Policy struct {
 	// list, by exact name, for a tool that needs one. A service acts
 	// outside the sandbox, so each is the user's decision. macOS only.
 	Services []string
+	// VM runs shell commands in a Linux virtual machine of the session's
+	// own, made from the image VMImage, that sees only the roots the user
+	// granted (see VMSpecFor) and none of the built-in defaults. Other
+	// commands (git, MCP servers) stay under the operating system's
+	// sandbox, which the file tools follow too. macOS only, through Apple's
+	// container tool.
+	VM       bool
+	VMImage  string
 	Writable []string // roots under which writes are allowed
 	// Private directories (the user's home) are readable only under a
 	// Readable or Writable root. Everything outside them stays readable:
@@ -98,6 +106,10 @@ type Config struct {
 	PTY bool
 	// Services are extra system services commands may reach; see Policy.
 	Services []string
+	// VM runs shell commands in a virtual machine made from VMImage (the
+	// default image when empty); see Policy.
+	VM      bool
+	VMImage string
 	// ReadAnywhere lifts the read confinement: the user's home becomes
 	// readable outside the readable roots too, hidden paths aside.
 	ReadAnywhere bool
@@ -132,6 +144,12 @@ func privateHomeContainers(userHome, cwd string) []string {
 // paths for this user and platform.
 func Build(c Config) Policy {
 	p := Policy{Enabled: !c.Disabled, Network: !c.NoNet, Loopback: c.Loopback, LoopbackAsked: c.Loopback && c.LoopbackAsked, UnixSockets: c.UnixSockets, GPU: c.GPU, PTY: c.PTY}
+	if c.VM && !c.Disabled {
+		p.VM, p.VMImage = true, c.VMImage
+		if p.VMImage == "" {
+			p.VMImage = DefaultVMImage
+		}
+	}
 	userHome, _ := os.UserHomeDir()
 	inHome := func(rel string) string {
 		if userHome == "" {

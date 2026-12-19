@@ -11,6 +11,7 @@ import (
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/codemode"
+	"github.com/ddombrow/malachi/sandbox"
 )
 
 // ContextFile is a project instruction file folded into the system prompt.
@@ -105,7 +106,16 @@ type PromptOptions struct {
 	Skills string
 	// PlanMode adds the notice that the session is in plan mode.
 	PlanMode bool
+	// VM adds the notice that commands run in a Linux VM.
+	VM bool
 }
+
+// vmNotice tells the model where its commands run, which differs from where
+// it reads and writes files only in what is installed.
+const vmNotice = "Shell commands (bash and background jobs) run in a Linux virtual machine, not on the user's computer. " +
+	"It sees the project at the same path, so files you write are there for commands and the other way round, " +
+	"but nothing else of the user's machine: its tools and caches are the VM's own, and its home directory is " + sandbox.VMHome + ". " +
+	"If a command needs a toolchain the VM lacks, tell the user, who can choose the VM's image; do not try to reach the host."
 
 // planModeNotice tells the model it is in plan mode. The sandbox, not this
 // text, is what stops writes. A session with a Role is told only what
@@ -161,6 +171,10 @@ func BuildSystemPrompt(o PromptOptions) string {
 	case o.PlanMode:
 		b.WriteString("\n\n")
 		b.WriteString(planModeNotice)
+	}
+	if o.VM {
+		b.WriteString("\n\n")
+		b.WriteString(vmNotice)
 	}
 	if o.Append != "" {
 		b.WriteString("\n\n")

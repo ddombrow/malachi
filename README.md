@@ -90,7 +90,7 @@ For a single run, these flags override the settings:
 | `-trust` | `yes` or `no`: load this directory's instruction files or withhold them | the `projectTrust` setting |
 | `-network` | `on` or `off`: commands' network access | `off` |
 | `-loopback` | `on` or `off`: loopback access for sandboxed commands | `on` on Linux; on macOS only when asked for |
-| `-sandbox` | `on` or `off`: `off` lets commands and file tools reach everything you can | `on` |
+| `-sandbox` | `on`, `off` or `vm`: `off` lets commands and file tools reach everything you can; `vm` runs shell commands in a Linux VM (macOS, experimental; see [VM mode](#vm-mode-experimental)) | `on` |
 | `-code-mode` | `off`, `on`, `explore` or `strict` | `on` |
 
 A program that runs malachi as one of several agents can give each its own
@@ -1269,6 +1269,33 @@ What it does not stop:
 - **On Linux**, a writable directory that itself contains a hidden path (say,
   malachi run in your home directory) cannot gain new entries at its top
   level.
+
+#### VM mode (experimental)
+
+`-sandbox vm`, or `"vm": true` in the `sandbox` settings, runs shell commands
+and background jobs in a Linux VM of the session's own, through Apple's
+[container](https://github.com/apple/container) tool (macOS on Apple
+silicon; run `container system start` once). The VM sees the project at its
+own path, plus the roots you granted in settings or with `/allow-read` and
+`/allow-write`, and nothing else of your computer: none of the built-in
+toolchain and cache directories, no home directory but its own. Hidden
+directories inside the project are covered with empty ones; a hidden file
+inside it keeps the VM from starting. With the network off the VM has only
+its own loopback. Commands run as your user id, so files they write are
+yours.
+
+`"vmImage"` names the image (default `buildpack-deps:bookworm-scm`: bash,
+git and curl, no compilers); pick one with the toolchains the project
+needs. The VM starts with the first command, which pulls the image the
+first time, and stops when the session ends. Its mounts and network are
+fixed when it starts, so turning the network on, granting a root or plan
+mode starts a new one; the old one stops once its jobs have.
+
+Only shell commands move. The file tools, git, scripts' tool calls and MCP
+servers run on your computer under the sandbox as before, and `-exec` refuses
+VM mode. The project is mounted read-write, so what commands write there is
+written at once, as without the VM; a step that reviews changes before they
+reach the project is planned (`docs/plans/microvm.md`).
 
 Failures with nowhere else to go — panics, provider errors, and failures to
 write the session file — are appended to `~/.malachi/logs/agent.jsonl`, one
