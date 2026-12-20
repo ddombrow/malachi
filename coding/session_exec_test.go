@@ -93,3 +93,23 @@ func TestExecReportsWhatItLeaves(t *testing.T) {
 		t.Fatalf("changes %q", got)
 	}
 }
+
+// Your edits before a command are yours: exec does not report them.
+func TestExecTakesYourEditsAsTheyStand(t *testing.T) {
+	top := t.TempDir()
+	s := execSession(t, top)
+	var got []string
+	s.Subscribe(func(e any) {
+		if e, ok := e.(ProjectFilesChangedEvent); ok {
+			got = append(got, e.Changes...)
+		}
+	})
+	writeFile(t, filepath.Join(top, "Makefile"), "all:\n") // you, while idle
+	if _, err := s.Exec(t.Context(), "true", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	s.Flush()
+	if len(got) != 0 {
+		t.Fatalf("your edit reported as the command's: %q", got)
+	}
+}

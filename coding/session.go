@@ -1161,6 +1161,12 @@ func (s *Session) Close() {
 	if s.unsub != nil {
 		s.unsub()
 	}
+	s.runMu.Lock()
+	execCancel := s.execCancel
+	s.runMu.Unlock()
+	if execCancel != nil {
+		execCancel() // a command Exec runs is stopped with the session
+	}
 	s.lifeCancel()
 	if s.mcp != nil {
 		s.mcp.Close()

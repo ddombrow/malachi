@@ -65,6 +65,13 @@ func (s *Session) StartExec(ctx context.Context, command string, timeout time.Du
 
 func (s *Session) exec(ctx, runCtx context.Context, command string) (ExecResult, error) {
 	res := ExecResult{ExitCode: -1}
+	// As a run starts: the watched files are taken as they stand (your
+	// edits are not the command's), unless a job may have made them, and
+	// your edits reach a VM's clone.
+	if !s.jobs.anyRunning() {
+		s.git.refreshFiles()
+	}
+	s.syncWorkspace()
 	opts := s.toolOpts
 	cmd, release, err := opts.script(runCtx, opts.policy(), s.toolCwd, opts.env(opts.AllowEnv), command)
 	if err != nil {
