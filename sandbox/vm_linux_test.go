@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -147,5 +148,44 @@ func TestImageEnvKeepsTheImagesPath(t *testing.T) {
 	want := []string{"PATH=/usr/local/go/bin:/usr/bin", "HOME=/home/malachi", "GOLANG_VERSION=mine"}
 	if !slices.Equal(env, want) {
 		t.Fatalf("env %q, want %q", env, want)
+	}
+}
+
+// A volume's file takes on the host what the files in it take, not more:
+// the journal is not written out when it is made, and what the VM deleted
+// is given back as it stops.
+func TestVMVolumesTakeOnlyWhatTheyHold(t *testing.T) {
+	requireVM(t)
+	home := testVolume(t, "home")
+	spec := VMSpec{Volumes: []VMVolume{{Name: home, Path: VMHome}}}
+	img := filepath.Join(testStore(t), "volumes", home+".img")
+	taken := func() int64 {
+		var st syscall.Stat_t
+		if err := syscall.Stat(img, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Blocks * 512
+	}
+	vm := startTestVM(t, spec)
+	if _, code := vmRun(t, vm, "/", nil, "true"); code != 0 {
+		t.Fatal("the VM did not run")
+	}
+	_ = vm.Close()
+	if n := taken(); n > 64<<20 {
+		t.Fatalf("an empty volume takes %d MiB", n>>20)
+	}
+	vm = startTestVM(t, spec)
+	if _, code := vmRun(t, vm, "/", nil, "dd if=/dev/urandom of=$HOME/big bs=1M count=128 2>/dev/null"); code != 0 {
+		t.Fatal("writing to the volume failed")
+	}
+	_ = vm.Close()
+	full := taken()
+	vm = startTestVM(t, spec)
+	if _, code := vmRun(t, vm, "/", nil, "rm $HOME/big"); code != 0 {
+		t.Fatal("deleting from the volume failed")
+	}
+	_ = vm.Close()
+	if n := taken(); full-n < 100<<20 {
+		t.Fatalf("deleting 128 MiB gave back %d MiB (from %d MiB)", (full-n)>>20, full>>20)
 	}
 }

@@ -610,7 +610,10 @@ func makeVolume(path string, uid, gid int) error {
 	_ = f.Close()
 	if err == nil {
 		var out []byte
-		out, err = exec.Command(mkfs, "-q", "-F", "-E", fmt.Sprintf("root_owner=%d:%d", uid, gid), "-L", "malachi", tmp).CombinedOutput()
+		// The journal is not written out: the file is sparse, so it reads
+		// as zeros already, and writing it would take half a gigabyte of
+		// the host's disk (on btrfs) for every volume, used or not.
+		out, err = exec.Command(mkfs, "-q", "-F", "-E", fmt.Sprintf("root_owner=%d:%d,lazy_journal_init=1", uid, gid), "-L", "malachi", tmp).CombinedOutput()
 		if err != nil {
 			err = fmt.Errorf("cannot make a VM volume: %s", lastLines(out, err, 5))
 		}

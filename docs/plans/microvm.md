@@ -229,7 +229,8 @@ own. A cancelled one gets SIGTERM and two seconds (vmproto.StopGrace)
 before the cgroup is killed, so what left its process group (setsid, a
 daemon) is stopped with it. On macOS a command is still stopped by its
 process group, as `container exec` gives malachi no way into the VM's
-cgroups.
+cgroups. Volumes are trimmed as the VM stops, so their files give back
+what was deleted, and made without writing the journal out.
 
 ## Stages
 

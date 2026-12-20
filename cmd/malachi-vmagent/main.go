@@ -21,6 +21,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/ddombrow/malachi/sandbox/vmproto"
 	"github.com/hashicorp/yamux"
@@ -428,8 +429,30 @@ func serveCommand(c net.Conn, cfg vmproto.Config) {
 // host kills it, and what the guest had not written would be lost.
 func shutdown(cfg vmproto.Config) {
 	unix.Sync()
+	for _, d := range cfg.Disks {
+		if !d.ReadOnly {
+			trim(d.Target)
+		}
+	}
 	for i := len(cfg.Disks) - 1; i >= 0; i-- {
 		_ = unix.Unmount(cfg.Disks[i].Target, unix.MNT_DETACH)
 	}
 	unix.Sync()
+}
+
+// fitrim is FITRIM, which x/sys does not name: _IOWR('X', 121, struct
+// fstrim_range).
+const fitrim = 0xc0185879
+
+// trim tells the disk mounted at dir which of its blocks the file system
+// no longer uses, so the volume's file on the host gives them back: what
+// a build deleted would otherwise stay taken for good.
+func trim(dir string) {
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer unix.Close(fd)
+	r := struct{ start, len, minlen uint64 }{0, ^uint64(0), 0}
+	_, _, _ = unix.Syscall(unix.SYS_IOCTL, uintptr(fd), fitrim, uintptr(unsafe.Pointer(&r)))
 }
