@@ -316,8 +316,9 @@ func serveLoopbackCommand(conn net.Conn, mu *sync.Mutex, children map[int]*exec.
 	}
 	cmd.Dir, cmd.Env = cwd, req.Env
 	cmd.Stdin = nil
-	writer := &sessionWriter{conn: conn}
-	cmd.Stdout, cmd.Stderr = writer, writer
+	var writeMu sync.Mutex
+	cmd.Stdout = &sessionWriter{conn: conn, mu: &writeMu}
+	cmd.Stderr = &sessionWriter{conn: conn, mu: &writeMu, stderr: true}
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
@@ -469,10 +470,17 @@ func processExitCode(cmd *exec.Cmd, err error) int {
 	return 0
 }
 
+// sessionWriter sends a command's stdout, or its stderr, to the client in
+// frames: a length, its top bit set for stderr, then the bytes. The two
+// streams' writers share mu, so their frames do not interleave.
 type sessionWriter struct {
-	conn net.Conn
-	mu   sync.Mutex
+	conn   net.Conn
+	mu     *sync.Mutex
+	stderr bool
 }
+
+// stderrFrame marks a frame of stderr in its length.
+const stderrFrame = 1 << 31
 
 func (w *sessionWriter) Write(p []byte) (int, error) {
 	length := len(p)
@@ -481,7 +489,7 @@ func (w *sessionWriter) Write(p []byte) (int, error) {
 	const frame = 32 << 10
 	for len(p) > 0 {
 		n := min(len(p), frame)
-		if err := writeFrame(w.conn, p[:n]); err != nil {
+		if err := writeFrameTo(w.conn, p[:n], w.stderr); err != nil {
 			return 0, err
 		}
 		p = p[n:]
@@ -489,9 +497,15 @@ func (w *sessionWriter) Write(p []byte) (int, error) {
 	return length, nil
 }
 
-func writeFrame(w io.Writer, p []byte) error {
+func writeFrame(w io.Writer, p []byte) error { return writeFrameTo(w, p, false) }
+
+func writeFrameTo(w io.Writer, p []byte, stderr bool) error {
 	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(p)))
+	n := uint32(len(p))
+	if stderr {
+		n |= stderrFrame
+	}
+	binary.BigEndian.PutUint32(header[:], n)
 	if err := writeAll(w, header[:]); err != nil {
 		return err
 	}
@@ -587,6 +601,10 @@ func runSessionClient(encoded string) error {
 			_ = writeAll(conn, []byte{'N'})
 			exitAs(int(int32(binary.BigEndian.Uint32(trailer[:]))))
 		}
+		out := os.Stdout
+		if n&stderrFrame != 0 {
+			out, n = os.Stderr, n&^stderrFrame
+		}
 		if n > 1<<20 {
 			return errors.New("invalid loopback output frame")
 		}
@@ -594,7 +612,7 @@ func runSessionClient(encoded string) error {
 		if _, err := io.ReadFull(reader, buf); err != nil {
 			return err
 		}
-		if _, err := os.Stdout.Write(buf); err != nil {
+		if _, err := out.Write(buf); err != nil {
 			return err
 		}
 	}
