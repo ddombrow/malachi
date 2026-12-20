@@ -1,8 +1,10 @@
 package coding
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -54,18 +56,56 @@ var buildFolders = []struct {
 // They are named for the project, image and folder, so the next session
 // on the project finds them, and a change of image starts afresh, as what
 // was built for one image may not run on another.
-func vmVolumes(w *workspace, image string, setup, extra []string) []sandbox.VMVolume {
-	return vmVolumesAt(w, w.clone, image, setup, extra)
+func vmVolumes(w *workspace, image string, setup, extra []string, keys VMVolumeKeys) []sandbox.VMVolume {
+	return vmVolumesAt(w, w.clone, image, setup, extra, keys)
 }
+
+// VMVolumeKeys choose whose volumes a VM gets. Key names them in place of
+// the project, as an orchestrator's slot does, so work in different
+// places shares warm volumes, and work in parallel does not share any.
+// Seed names a key whose volumes a new one starts as copies of (Linux).
+// Both are the user's, by flag.
+type VMVolumeKeys struct {
+	Key, Seed string
+}
+
+var vmKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// check refuses a key that is not a short name.
+func (k VMVolumeKeys) check() error {
+	for _, v := range []string{k.Key, k.Seed} {
+		if v != "" && !vmKeyPattern.MatchString(v) {
+			return fmt.Errorf("a VM volume key is up to 64 letters, digits, dots, dashes and underscores, not %q", v)
+		}
+	}
+	return nil
+}
+
+// owner is whose the volumes of the project at project are.
+func (k VMVolumeKeys) owner(project string) string {
+	if k.Key != "" {
+		return vmKeyOwner(k.Key)
+	}
+	return project
+}
+
+func vmKeyOwner(key string) string { return "key:" + key }
 
 // vmVolumesAt is vmVolumes with the folders mounted in at, the clone or,
 // in place, the project.
-func vmVolumesAt(w *workspace, at, image string, setup, extra []string) []sandbox.VMVolume {
+func vmVolumesAt(w *workspace, at, image string, setup, extra []string, keys VMVolumeKeys) []sandbox.VMVolume {
 	if image == "" {
 		image = sandbox.DefaultVMImage
 	}
 	key := image + "\x00" + strings.Join(setup, "\x00")
-	vols := []sandbox.VMVolume{{Name: sandbox.VMVolumeName(w.real, key, "~"), Project: w.real}}
+	owner := keys.owner(w.real)
+	seed := func(rel string) string {
+		if keys.Seed == "" {
+			return ""
+		}
+		return sandbox.VMVolumeName(vmKeyOwner(keys.Seed), key, rel)
+	}
+	vols := []sandbox.VMVolume{{Name: sandbox.VMVolumeName(owner, key, "~"), Project: owner, Seed: seed("~")}}
 	for _, rel := range w.volumeFolders(extra) {
 		path := filepath.Join(at, rel)
 		// The VM mounts the volume here; the folder is ignored, so made
@@ -74,7 +114,7 @@ func vmVolumesAt(w *workspace, at, image string, setup, extra []string) []sandbo
 		if linkWithin(at, rel) || os.MkdirAll(path, 0o755) != nil {
 			continue
 		}
-		vols = append(vols, sandbox.VMVolume{Name: sandbox.VMVolumeName(w.real, key, rel), Path: path, Project: w.real})
+		vols = append(vols, sandbox.VMVolume{Name: sandbox.VMVolumeName(owner, key, rel), Path: path, Project: owner, Seed: seed(rel)})
 	}
 	return vols
 }
@@ -147,9 +187,16 @@ func linkWithin(top, rel string) bool {
 }
 
 // ResetVMVolumes removes the volumes VM mode keeps for the project holding
-// cwd (its build folders and the VM's home), so the next session there
-// starts afresh, and returns their names. home is malachi's.
-func ResetVMVolumes(home, cwd string) ([]string, error) {
+// cwd (its build folders and the VM's home), or those of key when it is
+// given, so the next session starts afresh, and returns their names. home
+// is malachi's.
+func ResetVMVolumes(home, cwd, key string) ([]string, error) {
+	if key != "" {
+		if err := (VMVolumeKeys{Key: key}).check(); err != nil {
+			return nil, err
+		}
+		return sandbox.RemoveVMVolumes(vmStore(home), vmKeyOwner(key))
+	}
 	return sandbox.RemoveVMVolumes(vmStore(home), projectTop(canonicalPath(cwd)))
 }
 

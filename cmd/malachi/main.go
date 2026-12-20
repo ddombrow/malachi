@@ -90,7 +90,9 @@ func run() int {
 	flag.Var(&readable, "readable", "with -exec: a directory the command may read besides the default ones; repeatable")
 	flag.Var(&envNames, "env", "with -exec: an environment variable to pass to the command besides the default ones (API keys never pass); repeatable")
 	flag.BoolVar(cont, "continue", false, "same as -c")
-	vmReset := flag.Bool("vm-reset", false, "remove the volumes -sandbox vm keeps for this directory's project (its build folders and the VM's home, with their caches), so the next session starts afresh, and exit")
+	vmReset := flag.Bool("vm-reset", false, "remove the volumes -sandbox vm keeps for this directory's project (its build folders and the VM's home, with their caches), or for -vm-volume-key's key, so the next session starts afresh, and exit")
+	vmKey := flag.String("vm-volume-key", "", "in VM mode, keep the VM's volumes (build folders, its home) under this name instead of the project's path: an orchestrator's slot, say, so work in different directories shares warm volumes and work in parallel does not share any")
+	vmSeed := flag.String("vm-volume-seed", "", "in VM mode, start a volume that does not exist yet as a copy of the same volume of this key, if that one exists and no VM is using it (Linux; a copy-on-write copy on btrfs and XFS)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: malachi [flags] [prompt]\n\n")
 		flag.PrintDefaults()
@@ -105,12 +107,16 @@ func run() int {
 		if dir == "" {
 			dir, _ = os.Getwd()
 		}
-		removed, err := coding.ResetVMVolumes(coding.Home(), dir)
+		removed, err := coding.ResetVMVolumes(coding.Home(), dir, *vmKey)
 		for _, name := range removed {
 			fmt.Println("removed", name)
 		}
 		if len(removed) == 0 && err == nil {
-			fmt.Println("no VM volumes are kept for this project")
+			if *vmKey != "" {
+				fmt.Println("no VM volumes are kept for this key")
+			} else {
+				fmt.Println("no VM volumes are kept for this project")
+			}
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "malachi:", err)
@@ -132,13 +138,14 @@ func run() int {
 	}
 
 	if *execMode {
-		if agentOnly := otherFlags("exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout"); len(agentOnly) > 0 {
-			fmt.Fprintf(os.Stderr, "malachi: -exec runs a command, not an agent: it takes only -cwd, -sandbox, -network, -loopback, -readable, -env and -timeout, not %s\n", strings.Join(agentOnly, ", "))
+		if agentOnly := otherFlags("exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout", "vm-volume-key", "vm-volume-seed"); len(agentOnly) > 0 {
+			fmt.Fprintf(os.Stderr, "malachi: -exec runs a command, not an agent: it takes only -cwd, -sandbox, -network, -loopback, -readable, -env, -timeout, -vm-volume-key and -vm-volume-seed, not %s\n", strings.Join(agentOnly, ", "))
 			return exitExecCannotRun
 		}
 		return execRun(execOptions{
 			cwd: *cwd, sandbox: *sandboxSet, network: *networkSet, loopback: *loopbackSet,
 			readable: readable, env: envNames, timeout: *timeout,
+			vmVolumes: coding.VMVolumeKeys{Key: *vmKey, Seed: *vmSeed},
 		}, positional)
 	}
 	if *embedMode && *decideMode {
@@ -208,6 +215,7 @@ func run() int {
 			Network:       *networkSet,
 			Loopback:      *loopbackSet,
 			CodeMode:      *codeModeSet,
+			VMVolumes:     coding.VMVolumeKeys{Key: *vmKey, Seed: *vmSeed},
 		})
 	}
 
@@ -274,6 +282,7 @@ func run() int {
 		Network:       *networkSet,
 		Loopback:      *loopbackSet,
 		CodeMode:      *codeModeSet,
+		VMVolumes:     coding.VMVolumeKeys{Key: *vmKey, Seed: *vmSeed},
 		Role:          role,
 		Tools:         tools,
 		NoMCP:         *noMCP,

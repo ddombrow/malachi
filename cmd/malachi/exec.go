@@ -40,6 +40,7 @@ type execOptions struct {
 	network, loopback string
 	readable, env     []string
 	timeout           time.Duration
+	vmVolumes         coding.VMVolumeKeys
 }
 
 // execRun runs one command under the sandbox a session in o.cwd would
@@ -79,6 +80,7 @@ func execRun(o execOptions, argv []string) int {
 		Sandbox:    sb,
 		Network:    o.network,
 		Loopback:   o.loopback,
+		VMVolumes:  o.vmVolumes,
 		Readable:   o.readable,
 		Env:        o.env,
 		Timeout:    o.timeout,

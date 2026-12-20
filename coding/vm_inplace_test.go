@@ -2,8 +2,12 @@ package coding
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -110,7 +114,7 @@ func TestVMInPlaceLeavesAHomeRepositoryAlone(t *testing.T) {
 	cwd := filepath.Join(home, "src", "app")
 	put(t, filepath.Join(cwd, "main.go"), "package main\n", 0o644)
 	pol := sandbox.Build(sandbox.Config{Cwd: cwd, VM: true, VMInPlace: true})
-	configureInPlace(&pol, cwd, &Settings{})
+	configureInPlace(&pol, cwd, &Settings{}, VMVolumeKeys{})
 	if len(pol.VMReadOnly) != 0 {
 		t.Fatalf("read-only %q: want none", pol.VMReadOnly)
 	}
@@ -205,4 +209,67 @@ func TestExecRunsInTheSessionsVM(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Volumes follow the key, not the directory; a new key's start as copies
+// of a seed's (Linux); a key's volumes are reset by the key.
+func TestVMVolumesFollowTheirKey(t *testing.T) {
+	requireVM(t)
+	home := t.TempDir()
+	keyA, keyB := "test-a-"+randomToken(t), "test-b-"+randomToken(t)
+	t.Cleanup(func() {
+		for _, k := range []string{keyA, keyB} {
+			if _, err := ResetVMVolumes(home, "", k); err != nil {
+				t.Errorf("reset %s: %v", k, err)
+			}
+		}
+	})
+	run := func(dir string, keys VMVolumeKeys, script string) (string, error) {
+		settings := &Settings{}
+		settings.Sandbox.VMImage = "alpine:3.22"
+		var out bytes.Buffer
+		res, err := RunCommand(t.Context(), CommandOptions{
+			Cwd: dir, Home: home, Settings: settings, Sandbox: "vm-in-place", VMVolumes: keys, Output: &out,
+		}, "sh", "-c", script)
+		if err == nil && res.ExitCode != 0 {
+			err = fmt.Errorf("exit %d: %s", res.ExitCode, out.String())
+		}
+		return out.String(), err
+	}
+	a, b := sandbox.Canonical(t.TempDir()), sandbox.Canonical(t.TempDir())
+	if _, err := run(a, VMVolumeKeys{Key: keyA}, "echo warm > ~/mark"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(b, VMVolumeKeys{Key: keyA}, "cat ~/mark"); err != nil || out != "warm\n" {
+		t.Fatalf("another directory under the key: %q, %v", out, err)
+	}
+	out, err := run(b, VMVolumeKeys{Key: keyB, Seed: keyA}, "cat ~/mark; echo b >> ~/mark")
+	if runtime.GOOS == "linux" {
+		if err != nil || out != "warm\n" {
+			t.Fatalf("seeded from the key: %q, %v", out, err)
+		}
+		if out, _ := run(a, VMVolumeKeys{Key: keyA}, "cat ~/mark"); out != "warm\n" {
+			t.Fatalf("the seed changed with its copy: %q", out)
+		}
+		imgs, _ := filepath.Glob(filepath.Join(vmStore(home), "volumes", "*.img"))
+		for _, img := range imgs {
+			if info, err := os.Stat(img); err == nil && info.Mode().Perm() != 0o600 {
+				t.Errorf("%s is %v, not the user's alone", img, info.Mode().Perm())
+			}
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "needs Linux") {
+		t.Fatalf("seeding on %s: %q, %v", runtime.GOOS, out, err)
+	}
+	removed, err := ResetVMVolumes(home, "", keyA)
+	if err != nil || len(removed) == 0 {
+		t.Fatalf("reset by key: %v, %v", removed, err)
+	}
+}
+
+func randomToken(t *testing.T) string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(b[:])
 }

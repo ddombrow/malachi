@@ -121,9 +121,9 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 		cfg.Shares = append(cfg.Shares, krunShare{Tag: tag, Path: m.Path, ReadOnly: m.ReadOnly})
 		agent.Mounts = append(agent.Mounts, vmproto.Mount{Tag: tag, Target: m.guest(), ReadOnly: m.ReadOnly})
 	}
-	busy := false
+	busy, seedBusy := false, false
 	for i, vol := range spec.Volumes {
-		f, err := openVolume(opts.Store, vol, spec.UID, spec.GID)
+		f, err := openVolume(opts.Store, vol, spec.UID, spec.GID, &seedBusy)
 		if errors.Is(err, errVolumeBusy) {
 			busy = true
 			agent.Scratch = append(agent.Scratch, vol.Path)
@@ -137,6 +137,9 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 		serial := "malachi" + strconv.Itoa(i)
 		cfg.Disks = append(cfg.Disks, krunDisk{ID: serial, Path: f.Name(), ReadOnly: vol.ReadOnly})
 		agent.Disks = append(agent.Disks, vmproto.Disk{Serial: serial, Target: vol.Path, ReadOnly: vol.ReadOnly})
+	}
+	if seedBusy {
+		notify("a VM volume to start from (-vm-volume-seed) is in use by another VM, so a new one starts empty instead: the first build is cold")
 	}
 	if busy {
 		// A volume is one VM's at a time; another has it: another session
@@ -483,16 +486,28 @@ type volumeMeta struct {
 }
 
 // openVolume opens vol's disk in store, making it the first time, locked
-// for this VM, or errVolumeBusy if another VM has it.
-func openVolume(store string, vol VMVolume, uid, gid int) (*os.File, error) {
+// for this VM, or errVolumeBusy if another VM has it. seedBusy is set when
+// it was made empty because its seed was in use.
+func openVolume(store string, vol VMVolume, uid, gid int, seedBusy *bool) (*os.File, error) {
 	dir := filepath.Join(store, "volumes")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dir, vol.Name+".img")
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		if err := makeVolume(path, uid, gid); err != nil {
-			return nil, err
+		seeded := false
+		if vol.Seed != "" {
+			var busy bool
+			var err error
+			if seeded, busy, err = seedVolume(path, filepath.Join(dir, vol.Seed+".img")); err != nil {
+				return nil, err
+			}
+			*seedBusy = *seedBusy || busy
+		}
+		if !seeded {
+			if err := makeVolume(path, uid, gid); err != nil {
+				return nil, err
+			}
 		}
 		mb, _ := json.Marshal(volumeMeta{Project: vol.Project})
 		_ = os.WriteFile(filepath.Join(dir, vol.Name+".json"), mb, 0o600)
@@ -509,6 +524,41 @@ func openVolume(store string, vol VMVolume, uid, gid int) (*os.File, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// seedVolume makes the disk at path a copy of the one at seed, sharing its
+// blocks where the file system can (btrfs, XFS), unless one is there.
+// It is false, and nothing is made, when there is no seed, or a VM has it
+// (busy): a disk being written is no copy to start from.
+func seedVolume(path, seed string) (seeded, busy bool, err error) {
+	f, err := os.Open(seed)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	defer f.Close()
+	if unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB) != nil {
+		return false, true, nil // in use: start empty
+	}
+	defer unix.Flock(int(f.Fd()), unix.LOCK_UN) //nolint:errcheck
+	var tok [8]byte
+	_, _ = rand.Read(tok[:])
+	tmp := path + "." + hex.EncodeToString(tok[:]) + ".tmp"
+	defer os.Remove(tmp)
+	if out, err := exec.Command("cp", "--reflink=auto", "--sparse=always", "--", seed, tmp).CombinedOutput(); err != nil {
+		return false, false, fmt.Errorf("cannot copy the VM volume %s: %s", filepath.Base(seed), lastLines(out, err, 5))
+	}
+	// The user's alone, as makeVolume's are: cp made it by the umask.
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return false, false, err
+	}
+	// A link, as in makeVolume: one made meanwhile stays.
+	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
+		return false, false, err
+	}
+	return true, false, nil
 }
 
 // makeVolume makes an empty ext4 disk at path, whose top is the user's,

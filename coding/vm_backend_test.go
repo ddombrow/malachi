@@ -284,7 +284,7 @@ func lastToolText(t *testing.T, s *Session) string {
 // kept for the project at top.
 func keepNoVolumes(t *testing.T, top string) {
 	t.Cleanup(func() {
-		if _, err := ResetVMVolumes(Home(), top); err != nil {
+		if _, err := ResetVMVolumes(Home(), top, ""); err != nil {
 			t.Errorf("removing the test's VM volumes: %v", err)
 		}
 	})

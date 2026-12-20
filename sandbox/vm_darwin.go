@@ -244,6 +244,9 @@ func ensureVolume(ctx context.Context, vol VMVolume) error {
 	if exec.CommandContext(ctx, vmTool, "volume", "inspect", vol.Name).Run() == nil {
 		return nil
 	}
+	if vol.Seed != "" {
+		return fmt.Errorf("the VM volume for %s cannot start as a copy of another on macOS: seeding volumes needs Linux", vol.Path)
+	}
 	args := []string{"volume", "create", "--label", "malachi=volume"}
 	if vol.Project != "" {
 		args = append(args, "--label", "malachi.project="+vol.Project)

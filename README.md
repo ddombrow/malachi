@@ -1430,7 +1430,20 @@ build folders are read-only and the home is the VM's own, gone with it, so
 nothing a plan-mode command writes outlives the session. `malachi -vm-reset`
 removes the project's volumes. On macOS `container volume ls` lists them
 all (labelled `malachi=volume`); on Linux they are sparse disk images in
-`~/.malachi/vm/volumes`.
+`~/.malachi/vm/volumes`, or under `MALACHI_VM_STORE` when it is set (with
+the images; put it on btrfs or XFS and copies of them share their blocks).
+
+`-vm-volume-key slot-3` keeps the volumes under that name instead of the
+project's path, for sessions and `-exec` alike: an orchestrator's slot,
+say, so work in different directories (one worktree after another)
+shares warm volumes, and work in parallel, under different keys, does not
+share any. The key is letters, digits, dots, dashes and underscores, up to
+64; pick one per repository and slot, since one key's volumes go to
+whatever project uses it. `-vm-reset -vm-volume-key slot-3` removes a
+key's volumes. On Linux, `-vm-volume-seed base` starts a volume that does
+not exist yet as a copy of the same volume of key `base`, if that one
+exists and no VM is using it (otherwise it starts empty, and says so); on
+btrfs and XFS the copy shares its blocks until either is written.
 
 **Network.** The VM has no network of its own: not the internet, not your
 computer, not your local network. Its one way out is a proxy in malachi,

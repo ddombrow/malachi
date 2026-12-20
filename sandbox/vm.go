@@ -76,9 +76,14 @@ type VMSpec struct {
 type VMVolume struct {
 	Name string
 	Path string
-	// Project is the project's path on the host, for finding its volumes
-	// again (RemoveVMVolumes).
+	// Project is whose volume it is, for finding it again
+	// (RemoveVMVolumes): the project's path on the host, or a key the
+	// user chose in its place.
 	Project string
+	// Seed names the volume this one starts as a copy of, when it does
+	// not exist yet and that one does: a warm start for a new key. Linux
+	// only.
+	Seed string
 	// ReadOnly mounts the volume so the VM cannot change it (plan mode).
 	ReadOnly bool
 }
@@ -228,7 +233,7 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 				continue // in nothing the VM sees
 			}
 		}
-		spec.Volumes = append(spec.Volumes, VMVolume{Name: v.Name, Path: target, Project: v.Project, ReadOnly: v.ReadOnly})
+		spec.Volumes = append(spec.Volumes, VMVolume{Name: v.Name, Path: target, Project: v.Project, ReadOnly: v.ReadOnly, Seed: v.Seed})
 	}
 	return spec, nil
 }

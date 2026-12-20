@@ -45,6 +45,9 @@ func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home str
 	if err := sandbox.VMAvailable(); err != nil {
 		return res, err
 	}
+	if err := o.VMVolumes.check(); err != nil {
+		return res, err
+	}
 	creds, err := settings.credentials()
 	if err != nil {
 		return res, err
@@ -62,7 +65,7 @@ func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home str
 	}
 	if cfg.VMInPlace {
 		pol = sandbox.Build(cfg)
-		configureInPlace(&pol, cwd, settings)
+		configureInPlace(&pol, cwd, settings, o.VMVolumes)
 		watch = newGitWatch(cwd, append(slices.Clone(DefaultHeldPaths), settings.Sandbox.VMHeldPaths...))
 	} else {
 		if work, err = openWorkspace(nil, cwd, sandbox.Build(cfg).Hidden, settings); err != nil {
@@ -75,7 +78,7 @@ func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home str
 			return res, err
 		}
 		pol = sandbox.Build(cfg)
-		work.configureVM(&pol, settings)
+		work.configureVM(&pol, settings, o.VMVolumes)
 	}
 
 	jobsDir, err := os.MkdirTemp("", "malachi-exec-vm-")
