@@ -60,6 +60,23 @@ func vmVolumes(w *workspace, image string, setup, extra []string) []sandbox.VMVo
 	}
 	key := image + "\x00" + strings.Join(setup, "\x00")
 	vols := []sandbox.VMVolume{{Name: sandbox.VMVolumeName(w.real, key, "~"), Project: w.real}}
+	for _, rel := range w.volumeFolders(extra) {
+		path := filepath.Join(w.clone, rel)
+		// The VM mounts the volume here; the folder is ignored, so made
+		// empty it is not synced. Not through a link: the clone is the
+		// VM's to change.
+		if linkWithin(w.clone, rel) || os.MkdirAll(path, 0o755) != nil {
+			continue
+		}
+		vols = append(vols, sandbox.VMVolume{Name: sandbox.VMVolumeName(w.real, key, rel), Path: path, Project: w.real})
+	}
+	return vols
+}
+
+// volumeFolders are the project's folders that are volumes of the VM,
+// relative to its top: its build folders, if git ignores them, and extra.
+// What decides is in the project, not the clone.
+func (w *workspace) volumeFolders(extra []string) []string {
 	var rels []string
 	for _, b := range buildFolders {
 		found := exists(filepath.Join(w.real, b.dir))
@@ -84,17 +101,21 @@ func vmVolumes(w *workspace, image string, setup, extra []string) []sandbox.VMVo
 		rels = append(rels, rel)
 	}
 	slices.Sort(rels)
-	for _, rel := range slices.Compact(rels) {
-		path := filepath.Join(w.clone, rel)
-		// The VM mounts the volume here; the folder is ignored, so made
-		// empty it is not synced. Not through a link: the clone is the
-		// VM's to change.
-		if linkWithin(w.clone, rel) || os.MkdirAll(path, 0o755) != nil {
-			continue
+	return slices.Compact(rels)
+}
+
+// uncopiedFolders are the volume folders the clone can be made without:
+// the VM sees its volume there, never the clone's copy, and the sync skips
+// them whole (git ignores them, and nothing in them is tracked or let back
+// in), so it does not take the copy's absence for a deletion.
+func (w *workspace) uncopiedFolders(extra []string) []string {
+	var out []string
+	for _, rel := range w.volumeFolders(extra) {
+		if w.skipped(filepath.ToSlash(rel)) {
+			out = append(out, rel)
 		}
-		vols = append(vols, sandbox.VMVolume{Name: sandbox.VMVolumeName(w.real, key, rel), Path: path, Project: w.real})
 	}
-	return vols
+	return out
 }
 
 func exists(p string) bool {

@@ -187,8 +187,11 @@ type workspace struct {
 }
 
 // newWorkspace clones real (a directory, canonical) into a new directory,
-// without the hidden paths, and records both sides.
-func newWorkspace(real string, hidden, heldPaths []string, review bool) (*workspace, error) {
+// without the hidden paths, and records both sides. volumes are the
+// folders the settings make volumes of the VM, besides the build folders
+// (vmVolumes): where copying is not free, the clone is made without those
+// volumes hide.
+func newWorkspace(real string, hidden, heldPaths []string, review bool, volumes []string) (*workspace, error) {
 	// A linked worktree's .git, or a submodule's, is a file naming a
 	// repository outside the project: the clone would name it too, and the
 	// VM would write the real repository, its hooks and configuration.
@@ -205,7 +208,10 @@ func newWorkspace(real string, hidden, heldPaths []string, review bool) (*worksp
 		hidden: hidden, heldPaths: heldPaths, review: review,
 		skip: map[string]bool{}, held: map[string]HeldChange{},
 	}
-	if err := cloneTree(real, w.clone); err != nil {
+	_, statErr := os.Stat(filepath.Join(real, ".git"))
+	w.git = statErr == nil && exec.Command("git", "-C", real, "rev-parse", "--is-inside-work-tree").Run() == nil
+	w.learnIgnored()
+	if err := cloneTree(real, w.clone, w.uncopiedFolders(volumes)); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("cannot clone %s for the VM: %w", real, err)
 	}
@@ -215,9 +221,6 @@ func newWorkspace(real string, hidden, heldPaths []string, review bool) (*worksp
 			_ = os.RemoveAll(filepath.Join(w.clone, rel))
 		}
 	}
-	_, statErr := os.Stat(filepath.Join(real, ".git"))
-	w.git = statErr == nil && exec.Command("git", "-C", real, "rev-parse", "--is-inside-work-tree").Run() == nil
-	w.learnIgnored()
 	w.lastReal, w.lastClone = w.walk(real), w.walk(w.clone)
 	w.recordGit()
 	return w, nil

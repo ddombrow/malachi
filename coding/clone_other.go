@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-func cloneTree(string, string) error {
+func cloneTree(string, string, []string) error {
 	return errors.New("cloning the project needs macOS or Linux")
 }
 

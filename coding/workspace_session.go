@@ -25,7 +25,8 @@ func openWorkspace(prev *workspace, cwd string, hidden []string, settings *Setti
 		return prev, nil
 	}
 	held := append(slices.Clone(DefaultHeldPaths), settings.Sandbox.VMHeldPaths...)
-	return newWorkspace(top, hidden, held, settings.Sandbox.VMReview)
+	_, _, volumes := settings.vmProject(top)
+	return newWorkspace(top, hidden, held, settings.Sandbox.VMReview, volumes)
 }
 
 // configureVM sets what pol's VM needs to work on w: the clone at the

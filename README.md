@@ -1390,7 +1390,8 @@ starts a new one; the old one stops once its jobs have.
 `setup.py` or `uv.lock`) and `target` (with a `Cargo.toml`), when git
 ignores them, and the folders `"vmVolumes"` lists, are disks of the VM's
 own: the VM does not see your copies, built for your computer, and what it builds
-there never reaches the project. So is the VM's home, where tools keep
+there never reaches the project. On Linux, where copying the project is
+not free as it is on macOS, the clone is made without the ones git ignores. So is the VM's home, where tools keep
 their caches (Go's modules and build cache, npm's, pip's). They are kept
 for the project and image, so the next session starts warm; a new image or
 setup starts afresh. A volume attaches to one VM at a time: a second

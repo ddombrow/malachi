@@ -27,7 +27,7 @@ func testWorkspace(t *testing.T, files map[string]string, hidden ...string) *wor
 	for _, h := range hidden {
 		hid = append(hid, filepath.Join(real, h))
 	}
-	w, err := newWorkspace(real, hid, DefaultHeldPaths, false)
+	w, err := newWorkspace(real, hid, DefaultHeldPaths, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,5 +384,40 @@ func TestPlanModeVMVolumesAreReadOnly(t *testing.T) {
 	}
 	if normal.VMVolumes[1].ReadOnly {
 		t.Error("plan mode changed the normal policy's volumes")
+	}
+}
+
+func TestTheCloneLeavesOutOnlyIgnoredVolumeFolders(t *testing.T) {
+	w0 := gitWorkspace(t) // sets git up; its own clone is not used
+	real := w0.real
+	writeFile(t, filepath.Join(real, ".gitignore"), "node_modules/\nbuild/*\n!build/README.md\ndist/\n")
+	writeFile(t, filepath.Join(real, "package.json"), "{}")
+	writeFile(t, filepath.Join(real, "node_modules", "dep", "index.js"), "dep")
+	writeFile(t, filepath.Join(real, "vendor", "lib.go"), "package lib") // a volume in settings, but source
+	writeFile(t, filepath.Join(real, "build", "out.o"), "obj")
+	writeFile(t, filepath.Join(real, "build", "README.md"), "let back in") // git ignores build/*, but not this
+	writeFile(t, filepath.Join(real, "dist", "keep.js"), "tracked")
+	gitIn(t, real, "add", "-f", "dist/keep.js") // tracked, though git ignores dist/
+	extra := []string{"vendor", "build", "dist"}
+	w, err := newWorkspace(real, nil, DefaultHeldPaths, false, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(w.dir) })
+	if got := w.uncopiedFolders(extra); !slices.Equal(got, []string{"node_modules"}) {
+		t.Fatalf("uncopied %q: want node_modules, and not the folders git does not ignore whole", got)
+	}
+	for rel, want := range map[string]string{"vendor/lib.go": "package lib", "build/README.md": "let back in", "dist/keep.js": "tracked"} {
+		if got := readFile(t, filepath.Join(w.clone, rel)); got != want {
+			t.Fatalf("%s in the clone: %q", rel, got)
+		}
+	}
+	_, statErr := os.Stat(filepath.Join(w.clone, "node_modules", "dep"))
+	if copied := statErr == nil; copied != (runtime.GOOS == "darwin") {
+		t.Errorf("node_modules copied: %v; on macOS cloning is free, elsewhere it is left out", copied)
+	}
+	applied, _, _ := w.sync()
+	if len(applied) != 0 || readFile(t, filepath.Join(real, "node_modules", "dep", "index.js")) != "dep" {
+		t.Fatalf("the sync applied %q: the project's node_modules must stay", applied)
 	}
 }

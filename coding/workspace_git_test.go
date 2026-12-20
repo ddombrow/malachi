@@ -49,7 +49,7 @@ func gitWorkspace(t *testing.T) *workspace {
 	real := sandbox.Canonical(t.TempDir())
 	gitIn(t, real, "init", "-q", "-b", "main")
 	commitIn(t, real, "a.txt", "a\n", "base")
-	w, err := newWorkspace(real, nil, DefaultHeldPaths, false)
+	w, err := newWorkspace(real, nil, DefaultHeldPaths, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestVMModeRefusesALinkedWorktree(t *testing.T) {
 	w := gitWorkspace(t)
 	wt := filepath.Join(t.TempDir(), "wt")
 	gitIn(t, w.real, "worktree", "add", "-q", wt)
-	if _, err := newWorkspace(sandbox.Canonical(wt), nil, nil, false); err == nil || !strings.Contains(err.Error(), "worktree") {
+	if _, err := newWorkspace(sandbox.Canonical(wt), nil, nil, false, nil); err == nil || !strings.Contains(err.Error(), "worktree") {
 		t.Fatalf("a linked worktree was cloned: %v", err)
 	}
 }

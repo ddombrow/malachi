@@ -8,8 +8,11 @@ import (
 )
 
 // cloneTree clones the directory src to dst, which must not exist, as an
-// APFS copy-on-write clone: no data is copied until a side changes.
-func cloneTree(src, dst string) error { return unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW) }
+// APFS copy-on-write clone: no data is copied until a side changes. The
+// folders it could skip cost nothing, so it does not.
+func cloneTree(src, dst string, _ []string) error {
+	return unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW)
+}
 
 // cloneInto makes name under root, which must not exist, a copy of src
 // with mode perm: an APFS clone where it can be, a copy otherwise (across
