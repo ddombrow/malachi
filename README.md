@@ -1555,6 +1555,50 @@ it cannot cover:
 
 `malachi -exec -sandbox vm-in-place` runs one command in place.
 
+**What VM mode guarantees, and what it does not.** It is the strongest
+sandbox malachi has, for a session you do not trust: a project you have
+not read, a model with the network, a long run you will not watch. Against
+the operating system's sandbox (Seatbelt, Landlock):
+
+- **The boundary.** Under Seatbelt or Landlock, a command runs on your
+  computer's kernel, held back by rules; one rule missing in a long
+  profile is a way out. In the VM it runs on a kernel of its own, and a way
+  out must break the hypervisor, whose surface is a few virtual devices.
+- **What it sees.** The operating system's sandbox hides a list of the
+  places secrets are known to be. The VM sees nothing of your computer but
+  the clone and the folders you grant.
+- **The network.** The VM has none. Its way out is the proxy: the hosts
+  you allow, at public addresses, each connection reported. With the
+  network on, a command under Seatbelt or Landlock reaches anything, your
+  local network included.
+- **What outlives the session.** Under the operating system's sandbox, a
+  command writes `.envrc` or a git hook into the project, and malachi warns
+  after. In VM mode it writes them in the clone, where they are held.
+- **Credentials** never enter the VM, and **processes** end with it.
+
+What it does not cover:
+
+- **The code it writes.** A change that is not held reaches the project,
+  and what you then run on your computer (its tests, `npm install`, the
+  app) runs there, unconfined. VM mode protects the session, not what it
+  produced: read the changes, or run them in the VM
+  (`malachi -exec -sandbox vm -- make test`).
+- **What runs on your computer still:** the file tools (on the clone,
+  under the session's policy), `fetch` (public addresses and the hosts you
+  allow), code mode's scripts (in WebAssembly), and MCP servers (under the
+  operating system's sandbox, on the clone).
+- **Syncing back** reads a tree the VM wrote, which may be hostile. malachi
+  reads it as such (inside the clone only, git run only in your
+  repository, risky paths held), but this is young code.
+- **In place** shares the project with the VM: only its git directories
+  are read-only, and the files that run outside the sandbox are watched,
+  not held.
+
+For the most it gives: `-sandbox vm`, not in place; `"vmReview": true`, so
+nothing reaches the project before you look; the network off, or only the
+hosts a task needs; credentials scoped by method and path, or none; few
+MCP servers; and the project's checks run in the VM.
+
 Failures with nowhere else to go — panics, provider errors, and failures to
 write the session file — are appended to `~/.malachi/logs/agent.jsonl`, one
 JSON object per line, tagged with the session and run. At 8 MB it rotates to
