@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +21,9 @@ import (
 // comes back to the project as when a session's run settles. What a
 // session would hold (conflicts, held paths, commits that cannot
 // fast-forward) is held: no one is there to apply it, so the clone is kept
-// and named in CommandResult.Synced.
+// and named in CommandResult.Synced. In place (vm-in-place) there is no
+// clone: the VM works on the project, and CommandResult.FilesChanged says
+// what it changed there that runs outside the sandbox.
 func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home string, timeout time.Duration, cwd, name string, args []string) (CommandResult, error) {
 	res := CommandResult{ExitCode: -1}
 	// move takes a root to where the VM sees it: once there is a clone, a
@@ -46,22 +49,38 @@ func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home str
 	if err != nil {
 		return res, err
 	}
-	work, err := openWorkspace(nil, cwd, sandbox.Build(cfg).Hidden, settings)
-	if err != nil {
-		return res, err
+	var (
+		work  *workspace // working on a clone
+		watch *gitWatch  // in place
+		pol   sandbox.Policy
+		dir   = cwd
+	)
+	cleanup := func() {
+		if work != nil {
+			_ = os.RemoveAll(work.dir)
+		}
 	}
-	dir := work.toClone(cwd)
-	move = func(p string) string { return work.toClone(sandbox.Canonical(p)) }
-	if cfg, err = config(dir); err != nil {
-		_ = os.RemoveAll(work.dir)
-		return res, err
+	if cfg.VMInPlace {
+		pol = sandbox.Build(cfg)
+		configureInPlace(&pol, cwd, settings)
+		watch = newGitWatch(cwd, append(slices.Clone(DefaultHeldPaths), settings.Sandbox.VMHeldPaths...))
+	} else {
+		if work, err = openWorkspace(nil, cwd, sandbox.Build(cfg).Hidden, settings); err != nil {
+			return res, err
+		}
+		dir = work.toClone(cwd)
+		move = func(p string) string { return work.toClone(sandbox.Canonical(p)) }
+		if cfg, err = config(dir); err != nil {
+			cleanup()
+			return res, err
+		}
+		pol = sandbox.Build(cfg)
+		work.configureVM(&pol, settings)
 	}
-	pol := sandbox.Build(cfg)
-	work.configureVM(&pol, settings)
 
 	jobsDir, err := os.MkdirTemp("", "malachi-exec-vm-")
 	if err != nil {
-		_ = os.RemoveAll(work.dir)
+		cleanup()
 		return res, err
 	}
 	defer os.RemoveAll(jobsDir)
@@ -126,6 +145,13 @@ func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home str
 	// the sync; what the command did before it ended, or was stopped,
 	// comes back either way, as from a session's run.
 	m.Close()
+	if work == nil {
+		// In place nothing is synced or held; what the command changed
+		// that runs outside the sandbox is reported.
+		watch.bind(func(ev ProjectFilesChangedEvent) { res.FilesChanged = &ev })
+		watch.checkFiles()
+		return res, runErr
+	}
 	applied, commits, _ := work.sync()
 	kept := work.close()
 	if st := work.state(); len(applied) > 0 || commits > 0 || kept != "" {

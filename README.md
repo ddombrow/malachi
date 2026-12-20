@@ -91,7 +91,7 @@ For a single run, these flags override the settings:
 | `-trust` | `yes` or `no`: load this directory's instruction files or withhold them | the `projectTrust` setting |
 | `-network` | `on` or `off`: commands' network access | `off` |
 | `-loopback` | `on` or `off`: loopback access for sandboxed commands | `on` on Linux; on macOS only when asked for |
-| `-sandbox` | `on`, `off` or `vm`: `off` lets commands and file tools reach everything you can; `vm` runs shell commands in a Linux VM (macOS and Linux, experimental; see [VM mode](#vm-mode-experimental)) | `on` |
+| `-sandbox` | `on`, `off`, `vm` or `vm-in-place`: `off` lets commands and file tools reach everything you can; `vm` runs shell commands in a Linux VM on a clone of the project, `vm-in-place` on the project itself (macOS and Linux, experimental; see [VM mode](#vm-mode-experimental)) | `on` |
 | `-code-mode` | `off`, `on`, `explore` or `strict` | `on` |
 
 A program that runs malachi as one of several agents can give each its own
@@ -154,7 +154,10 @@ hold (conflicts, held paths such as `.envrc`, commits that cannot
 fast-forward) is held: malachi lists it on stderr and keeps the clone,
 saying where, and exits with 122 when the command itself succeeded. The
 VM's own `/tmp` is the command's temp directory, and `-readable` roots are
-mounted read-only.
+mounted read-only. `-sandbox vm-in-place` runs it in the project itself,
+with nothing synced or held ([in place](#vm-mode-experimental)): files
+that run outside the sandbox that it changed are listed on stderr, and
+the exit status is the command's.
 
 ```sh
 malachi -exec -sandbox vm -network on -- npm test
@@ -1468,6 +1471,28 @@ before, on the clone. VM mode refuses a linked git worktree or a
 submodule, whose `.git` leads to a repository outside the project. `malachi -exec
 -sandbox vm` runs one command this way, without a model (see
 [Running a command under the sandbox](#running-a-command-under-the-sandbox)). See `docs/plans/microvm.md` for what is still to come.
+
+**In place.** `-sandbox vm-in-place`, or `"vmInPlace": true` beside
+`"vm": true`, has the VM work on the project itself: there is no clone, so
+nothing is synced, held or settled with `/apply`, and a linked worktree is
+welcome. It is for a project that is already a throwaway copy, such as a
+worktree an orchestrator owns, commits in and checks itself. Commands still
+run in the VM, behind its proxy, with its image, setup and volumes. The
+repository's git directories (a worktree's, and the repository it belongs
+to) are read-only in the VM, so it cannot write the hooks and configuration
+git runs on your computer: git there can show status, logs and diffs, but
+not commit. Two things it cannot cover:
+
+- A linked worktree's `.git` is a file inside the project, which the VM can
+  replace with a directory of its own. Run git on the host there with
+  `--git-dir` naming the real git directory, or check the file first.
+- Nothing is held, so files that run outside the sandbox (`.envrc`, editor
+  tasks, the `Makefile`) reach the project at once. They are reported, as
+  without VM mode (`project_files_changed`; `-exec` prints the warning),
+  but a link out of the project is not looked for. Check the diff before
+  you merge it.
+
+`malachi -exec -sandbox vm-in-place` runs one command in place.
 
 Failures with nowhere else to go — panics, provider errors, and failures to
 write the session file — are appended to `~/.malachi/logs/agent.jsonl`, one

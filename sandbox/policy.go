@@ -87,7 +87,14 @@ type Policy struct {
 	// user's settings.
 	VMSetup   []string
 	VMVolumes []VMVolume
-	Writable  []string // roots under which writes are allowed
+	// VMInPlace has the VM work on the project itself, not a clone; the
+	// session decides what that takes. VMReadOnly are directories the VM
+	// sees read-only even inside a writable root: in place, the
+	// repository's git directories, whose hooks and configuration git
+	// runs outside the VM.
+	VMInPlace  bool
+	VMReadOnly []string
+	Writable   []string // roots under which writes are allowed
 	// Private directories (the user's home) are readable only under a
 	// Readable or Writable root. Everything outside them stays readable:
 	// commands need the system's files to run at all, and private data
@@ -120,6 +127,8 @@ type Config struct {
 	// default image when empty); see Policy.
 	VM      bool
 	VMImage string
+	// VMInPlace has the VM work on the project itself; see Policy.
+	VMInPlace bool
 	// ReadAnywhere lifts the read confinement: the user's home becomes
 	// readable outside the readable roots too, hidden paths aside.
 	ReadAnywhere bool
@@ -155,7 +164,7 @@ func privateHomeContainers(userHome, cwd string) []string {
 func Build(c Config) Policy {
 	p := Policy{Enabled: !c.Disabled, Network: !c.NoNet, Loopback: c.Loopback, LoopbackAsked: c.Loopback && c.LoopbackAsked, UnixSockets: c.UnixSockets, GPU: c.GPU, PTY: c.PTY}
 	if c.VM && !c.Disabled {
-		p.VM, p.VMImage = true, c.VMImage
+		p.VM, p.VMImage, p.VMInPlace = true, c.VMImage, c.VMInPlace
 		if p.VMImage == "" {
 			p.VMImage = DefaultVMImage
 		}

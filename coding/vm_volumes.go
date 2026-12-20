@@ -55,17 +55,23 @@ var buildFolders = []struct {
 // on the project finds them, and a change of image starts afresh, as what
 // was built for one image may not run on another.
 func vmVolumes(w *workspace, image string, setup, extra []string) []sandbox.VMVolume {
+	return vmVolumesAt(w, w.clone, image, setup, extra)
+}
+
+// vmVolumesAt is vmVolumes with the folders mounted in at, the clone or,
+// in place, the project.
+func vmVolumesAt(w *workspace, at, image string, setup, extra []string) []sandbox.VMVolume {
 	if image == "" {
 		image = sandbox.DefaultVMImage
 	}
 	key := image + "\x00" + strings.Join(setup, "\x00")
 	vols := []sandbox.VMVolume{{Name: sandbox.VMVolumeName(w.real, key, "~"), Project: w.real}}
 	for _, rel := range w.volumeFolders(extra) {
-		path := filepath.Join(w.clone, rel)
+		path := filepath.Join(at, rel)
 		// The VM mounts the volume here; the folder is ignored, so made
-		// empty it is not synced. Not through a link: the clone is the
-		// VM's to change.
-		if linkWithin(w.clone, rel) || os.MkdirAll(path, 0o755) != nil {
+		// empty it is not synced. Not through a link: the clone, or in
+		// place the project, is the VM's to change.
+		if linkWithin(at, rel) || os.MkdirAll(path, 0o755) != nil {
 			continue
 		}
 		vols = append(vols, sandbox.VMVolume{Name: sandbox.VMVolumeName(w.real, key, rel), Path: path, Project: w.real})

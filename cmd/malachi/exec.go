@@ -60,8 +60,8 @@ func execRun(o execOptions, argv []string) int {
 	sb := "on"
 	switch o.sandbox {
 	case "", "on":
-	case "vm":
-		sb = "vm"
+	case "vm", "vm-in-place":
+		sb = o.sandbox
 	default:
 		return fail("the sandbox cannot be turned off: run the command directly instead")
 	}
@@ -93,6 +93,9 @@ func execRun(o execOptions, argv []string) int {
 		// the command: it is in the project, or in the clone, either way.
 		fmt.Fprintln(os.Stderr, "malachi:", s.Notice())
 		held = len(s.Held) > 0 || s.HeldCommits != nil
+	}
+	if fc := res.FilesChanged; fc != nil {
+		fmt.Fprintln(os.Stderr, "malachi:", fc.Notice())
 	}
 	switch {
 	case ctx.Err() != nil:

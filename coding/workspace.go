@@ -196,7 +196,7 @@ func newWorkspace(real string, hidden, heldPaths []string, review bool, volumes 
 	// repository outside the project: the clone would name it too, and the
 	// VM would write the real repository, its hooks and configuration.
 	if info, err := os.Lstat(filepath.Join(real, ".git")); err == nil && !info.IsDir() {
-		return nil, fmt.Errorf("VM mode cannot work on %s: its .git is not a directory (a linked worktree or a submodule) but leads to a repository outside it; open the main working tree, or use -sandbox on", real)
+		return nil, fmt.Errorf("VM mode cannot work on %s: its .git is not a directory (a linked worktree or a submodule) but leads to a repository outside it; open the main working tree, or use -sandbox vm-in-place or -sandbox on", real)
 	}
 	dir, err := os.MkdirTemp("", "malachi-work-")
 	if err != nil {
@@ -208,8 +208,7 @@ func newWorkspace(real string, hidden, heldPaths []string, review bool, volumes 
 		hidden: hidden, heldPaths: heldPaths, review: review,
 		skip: map[string]bool{}, held: map[string]HeldChange{},
 	}
-	_, statErr := os.Stat(filepath.Join(real, ".git"))
-	w.git = statErr == nil && exec.Command("git", "-C", real, "rev-parse", "--is-inside-work-tree").Run() == nil
+	w.git = isGitWorkTree(real)
 	w.learnIgnored()
 	if err := cloneTree(real, w.clone, w.uncopiedFolders(volumes)); err != nil {
 		_ = os.RemoveAll(dir)
@@ -224,6 +223,12 @@ func newWorkspace(real string, hidden, heldPaths []string, review bool, volumes 
 	w.lastReal, w.lastClone = w.walk(real), w.walk(w.clone)
 	w.recordGit()
 	return w, nil
+}
+
+// isGitWorkTree reports whether dir is the top of a git working tree.
+func isGitWorkTree(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil && exec.Command("git", "-C", dir, "rev-parse", "--is-inside-work-tree").Run() == nil
 }
 
 // toClone maps a path in the project to the clone, leaving others as they

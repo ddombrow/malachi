@@ -424,6 +424,11 @@ type SandboxSettings struct {
 	// compilers. Experimental.
 	VM      bool   `json:"vm,omitempty"`
 	VMImage string `json:"vmImage,omitempty"`
+	// VMInPlace has the VM work on the project itself rather than a clone:
+	// nothing is synced or held, and the repository's git directories are
+	// read-only in the VM. For a project that is already a throwaway copy
+	// (a worktree an orchestrator owns, commits in and checks itself).
+	VMInPlace bool `json:"vmInPlace,omitempty"`
 	// VMReview holds every change the session makes in VM mode until you
 	// apply it (/review switches it for a session). VMHeldPaths add to the
 	// paths whose changes always wait for you (DefaultHeldPaths); outside
@@ -483,6 +488,7 @@ func (s *Settings) SandboxConfig(cwd, home string) sandbox.Config {
 		ReadAnywhere:  sb.ReadAnywhere,
 		VM:            sb.VM,
 		VMImage:       sb.VMImage,
+		VMInPlace:     sb.VMInPlace,
 	}
 }
 

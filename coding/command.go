@@ -61,6 +61,9 @@ type CommandResult struct {
 	// Synced is what came back from the VM's clone, or was held, when the
 	// command ran in a VM and anything did; nil otherwise.
 	Synced *WorkspaceSyncedEvent
+	// FilesChanged is what the command changed in the project that runs
+	// outside the sandbox, when it ran in a VM in place and changed any.
+	FilesChanged *ProjectFilesChangedEvent
 }
 
 // RunCommand runs name with args in o.Cwd under the sandbox. Its error is
@@ -185,8 +188,10 @@ func applySandboxOverrides(c *sandbox.Config, sb, network, loopback string) erro
 		c.Disabled = true
 	case "vm":
 		c.Disabled, c.VM = false, true
+	case "vm-in-place":
+		c.Disabled, c.VM, c.VMInPlace = false, true, true
 	default:
-		return fmt.Errorf("sandbox must be \"on\", \"off\" or \"vm\", not %q", sb)
+		return fmt.Errorf("sandbox must be \"on\", \"off\", \"vm\" or \"vm-in-place\", not %q", sb)
 	}
 	switch network {
 	case "":

@@ -364,7 +364,7 @@ func TestHostReadPolicyReadsTheProjectAndWritesNothing(t *testing.T) {
 		VMVolumes: []sandbox.VMVolume{{Name: "v"}},
 		Writable:  []string{"/c/x/proj", "/tmp/t"}, Readable: []string{"/r"}, Hidden: []string{"/h"},
 	}
-	got := w.hostReadPolicy(pol)
+	got := hostReadPolicy(pol, w.toReal)
 	if got.VM || got.Network || got.VMPaths != nil || got.VMVolumes != nil || len(got.Writable) != 0 {
 		t.Fatalf("%+v: want no VM, no network, nothing writable", got)
 	}

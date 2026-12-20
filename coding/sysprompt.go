@@ -106,8 +106,9 @@ type PromptOptions struct {
 	Skills string
 	// PlanMode adds the notice that the session is in plan mode.
 	PlanMode bool
-	// VM adds the notice that commands run in a Linux VM.
-	VM bool
+	// VM adds the notice that commands run in a Linux VM; VMInPlace, that
+	// git there can only read.
+	VM, VMInPlace bool
 }
 
 // vmNotice tells the model where its commands run, which differs from where
@@ -120,6 +121,10 @@ const vmNotice = "Shell commands (bash and background jobs) run in a Linux virtu
 	"by the proxy; you never see them, so do not ask for tokens or look for them. " +
 	"Build folders such as node_modules, .venv and target, and the home directory's caches, are the VM's own and kept between sessions. " +
 	"If a command needs a toolchain the VM lacks, tell the user, who can choose the VM's image or add setup commands; do not try to reach the host."
+
+// vmInPlaceNotice tells the model why git in the VM cannot write.
+const vmInPlaceNotice = "The repository's git data is read-only in the VM: git can show status, logs and diffs, " +
+	"but cannot commit, stage, stash or switch branches. Leave those to the user; do not try to work around it."
 
 // planModeNotice tells the model it is in plan mode. The sandbox, not this
 // text, is what stops writes. A session with a Role is told only what
@@ -179,6 +184,10 @@ func BuildSystemPrompt(o PromptOptions) string {
 	if o.VM {
 		b.WriteString("\n\n")
 		b.WriteString(vmNotice)
+		if o.VMInPlace {
+			b.WriteString(" ")
+			b.WriteString(vmInPlaceNotice)
+		}
 	}
 	if o.Append != "" {
 		b.WriteString("\n\n")

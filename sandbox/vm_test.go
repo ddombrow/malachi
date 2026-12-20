@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,35 @@ func TestVMSpecModes(t *testing.T) {
 	}
 	if !slices.Contains(spec.Mounts, VMMount{Path: project, Target: project, ReadOnly: true}) || !slices.Contains(spec.Mounts, VMMount{Path: inner, Target: inner}) {
 		t.Fatalf("mounts = %v, want the project read-only and %s writable inside it", spec.Mounts, inner)
+	}
+}
+
+// A directory of VMReadOnly is mounted read-only over the writable root
+// holding it, or on its own where no root holds it.
+func TestVMSpecReadOnlyInsideAWritableRoot(t *testing.T) {
+	project, _ := vmProject(t)
+	gitDir := filepath.Join(project, ".git")
+	common := Canonical(t.TempDir())
+	for _, d := range []string{gitDir} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := Build(Config{Cwd: project, VM: true, VMInPlace: true})
+	p.VMReadOnly = []string{gitDir, common}
+	spec, err := VMSpecFor(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []VMMount{{Path: project, Target: project}, {Path: common, Target: common, ReadOnly: true}, {Path: gitDir, Target: gitDir, ReadOnly: true}}
+	slices.SortFunc(want, func(a, b VMMount) int {
+		return cmp.Or(cmp.Compare(len(a.Path), len(b.Path)), cmp.Compare(a.Path, b.Path))
+	})
+	if !slices.Equal(spec.Mounts, want) {
+		t.Fatalf("mounts = %v, want %v", spec.Mounts, want)
+	}
+	if !p.VMInPlace {
+		t.Error("the policy lost VMInPlace")
 	}
 }
 

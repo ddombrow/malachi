@@ -435,7 +435,7 @@ func Open(opts Options) (_ *Session, err error) {
 		return nil, err
 	}
 	s.toolCwd = cwd
-	if sbCfg.VM && !sbCfg.Disabled {
+	if sbCfg.VM && !sbCfg.Disabled && !sbCfg.VMInPlace {
 		// In VM mode the session works on a clone of the project, under
 		// the same rules as the project would be.
 		if s.work, err = openWorkspace(opts.work, cwd, sandbox.Build(sbCfg).Hidden, opts.Settings); err != nil {
@@ -455,8 +455,11 @@ func Open(opts Options) (_ *Session, err error) {
 		}
 	}
 	s.sandboxSet, s.networkSet, s.loopbackSet, s.sandbox = opts.Sandbox, opts.Network, opts.Loopback, sandbox.Build(sbCfg)
-	if s.work != nil {
+	switch {
+	case s.work != nil:
 		s.work.configureVM(&s.sandbox, opts.Settings)
+	case s.sandbox.VM && s.sandbox.VMInPlace:
+		configureInPlace(&s.sandbox, cwd, opts.Settings)
 	}
 	toolOpts := opts.Settings.ToolOptions()
 	if s.credentials, err = opts.Settings.credentials(); err != nil {
@@ -689,6 +692,7 @@ func (s *Session) buildPrompt(tools []*agent.Tool) string {
 		MCPServers:   s.mcp.promptServers(),
 		PlanMode:     s.PlanMode(),
 		VM:           s.sandboxPolicy().VM,
+		VMInPlace:    s.sandboxPolicy().VMInPlace,
 	})
 }
 

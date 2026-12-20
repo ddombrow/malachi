@@ -162,6 +162,10 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 			modes[r] = false
 		}
 	}
+	forced := map[string]bool{}
+	for _, r := range p.VMReadOnly {
+		modes[r], forced[r] = true, true
+	}
 	var mounts []VMMount
 	for path, ro := range modes {
 		if p.HiddenAtCanonical(path) != "" {
@@ -183,11 +187,13 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 		return cmp.Or(cmp.Compare(len(a.Path), len(b.Path)), cmp.Compare(a.Path, b.Path))
 	})
 	// A root inside another adds nothing unless it may be written and the
-	// one around it may not.
+	// one around it may not, or it is one of VMReadOnly inside one that may
+	// be written: that is mounted over it, read-only.
 	var kept []VMMount
 	for _, m := range mounts {
 		if !slices.ContainsFunc(kept, func(o VMMount) bool {
-			return within(m.Path, o.Path) && m.guest() == filepath.Join(o.guest(), must(filepath.Rel(o.Path, m.Path))) && (!o.ReadOnly || m.ReadOnly)
+			return within(m.Path, o.Path) && m.guest() == filepath.Join(o.guest(), must(filepath.Rel(o.Path, m.Path))) &&
+				(!o.ReadOnly || m.ReadOnly) && !(forced[m.Path] && !o.ReadOnly)
 		}) {
 			kept = append(kept, m)
 		}
