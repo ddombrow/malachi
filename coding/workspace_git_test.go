@@ -34,6 +34,19 @@ func commitIn(t *testing.T, dir, name, body, msg string) string {
 // gitWorkspace is a workspace on a fresh repository with one commit.
 func gitWorkspace(t *testing.T) *workspace {
 	t.Helper()
+	real := emptyRepo(t)
+	commitIn(t, real, "a.txt", "a\n", "base")
+	w, err := newWorkspace(real, nil, DefaultHeldPaths, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(w.dir) })
+	return w
+}
+
+// emptyRepo is a repository with no commits, on branch main.
+func emptyRepo(t *testing.T) string {
+	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("cloning the project needs macOS or Linux")
 	}
@@ -48,13 +61,7 @@ func gitWorkspace(t *testing.T) *workspace {
 	}
 	real := sandbox.Canonical(t.TempDir())
 	gitIn(t, real, "init", "-q", "-b", "main")
-	commitIn(t, real, "a.txt", "a\n", "base")
-	w, err := newWorkspace(real, nil, DefaultHeldPaths, false, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(w.dir) })
-	return w
+	return real
 }
 
 func TestCommitsFromTheVMFastForward(t *testing.T) {

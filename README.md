@@ -235,7 +235,7 @@ to cancel, and use `/help` for the full command list.
 | `/allow-read <dir>` | Let the model read an existing directory in your home for this session only |
 | `/allow-write <dir>` | Add an existing directory as writable for this session only |
 | `/network [on\|off]` | Switch commands' network access for this session (`ctrl+o` toggles it) |
-| `/changes` | VM mode: list the changes from the VM held for you |
+| `/changes [paths]` | VM mode: show the changes from the VM held for you, with their diffs |
 | `/apply [paths]` | VM mode: bring held changes into the project (all without paths) |
 | `/discard [paths]` | VM mode: put the project's version back in the VM (all without paths) |
 | `/review [on\|off]` | VM mode: hold every change from the VM until you apply it |
@@ -1330,12 +1330,14 @@ clone reaches the project, except:
 - everything, with review on (`"vmReview": true`, or `/review on` for a
   session).
 
-Those are held: malachi lists them, `/changes` shows them again, `/apply`
-brings them into the project and `/discard` puts the project's version back
-in the VM (both take paths, quoted when they hold spaces, or nothing for
-all). Over RPC: the
-`workspace_synced` event, and `get_workspace`, `apply_changes` and
-`discard_changes` (`{"paths": [...]}`, or none for all) and `set_review`
+Those are held: malachi lists them, `/changes` shows them again with what
+each would do to the project (a diff from your copy to the VM's, made by
+malachi rather than git, so nothing the VM wrote runs) and the held
+commits' log, `/apply` brings them into the project and `/discard` puts the
+project's version back in the VM (all three take paths, quoted when they
+hold spaces, or nothing for all). Over RPC: the `workspace_synced` event,
+and `get_workspace`, `get_held_diff`, `apply_changes` and `discard_changes`
+(`{"paths": [...]}`, or none for all) and `set_review`
 (`{"enabled": true}`). A session that ends with changes held keeps its
 clone and says where.
 

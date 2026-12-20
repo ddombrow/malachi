@@ -206,24 +206,27 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			return
 		}
 		sv.ok(id, typ, st)
+	case "get_held_diff":
+		// A malachi extension: the diffs of the changes held at paths, or
+		// of all of them and the held commits without paths.
+		paths, ok := stringList(cmd, "paths")
+		if !ok {
+			sv.fail(id, typ, "paths must be an array of strings")
+			return
+		}
+		d, err := s.HeldDiff(paths)
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		sv.ok(id, typ, d)
 	case "apply_changes", "discard_changes":
 		// Malachi extensions: settle held changes at paths, or all of them
 		// without paths. Answers with the workspace as it is then.
-		var paths []string
-		if raw, present := cmd["paths"]; present {
-			list, ok := raw.([]any)
-			if !ok {
-				sv.fail(id, typ, "paths must be an array of strings")
-				return
-			}
-			for _, p := range list {
-				str, ok := p.(string)
-				if !ok || str == "" {
-					sv.fail(id, typ, "paths must be an array of strings")
-					return
-				}
-				paths = append(paths, str)
-			}
+		paths, ok := stringList(cmd, "paths")
+		if !ok {
+			sv.fail(id, typ, "paths must be an array of strings")
+			return
 		}
 		resolve := s.ApplyChanges
 		if typ == "discard_changes" {
@@ -614,4 +617,25 @@ func optionalString(cmd map[string]any, key string) (string, error) {
 		return "", fmt.Errorf("%s must be a string", key)
 	}
 	return s, nil
+}
+
+// stringList reads cmd[key], an optional array of non-empty strings; ok is
+// false when it is something else.
+func stringList(cmd map[string]any, key string) (list []string, ok bool) {
+	raw, present := cmd[key]
+	if !present {
+		return nil, true
+	}
+	items, isList := raw.([]any)
+	if !isList {
+		return nil, false
+	}
+	for _, p := range items {
+		str, isStr := p.(string)
+		if !isStr || str == "" {
+			return nil, false
+		}
+		list = append(list, str)
+	}
+	return list, true
 }

@@ -700,21 +700,9 @@ func union(ms ...map[string]entry) map[string]bool {
 func (w *workspace) resolve(paths []string, toProject bool) ([]string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var rels []string
-	if len(paths) == 0 {
-		rels = slices.Sorted(maps.Keys(w.held))
-	}
-	for _, p := range paths {
-		p = w.toReal(resolvePath(w.real, p))
-		rel, err := filepath.Rel(w.real, p)
-		if err != nil || !withinPath(p, w.real) {
-			return nil, fmt.Errorf("%s is not in the project", p)
-		}
-		rel = filepath.ToSlash(rel)
-		if _, ok := w.held[rel]; !ok {
-			return nil, fmt.Errorf("no change is held at %s", p)
-		}
-		rels = append(rels, rel)
+	rels, err := w.heldRelsLocked(paths)
+	if err != nil {
+		return nil, err
 	}
 	var done []string
 	var errs []error

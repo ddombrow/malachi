@@ -30,7 +30,7 @@ const helpText = `Commands:
   /allow-read <dir>   allow reading a directory in your home for this session
   /allow-write <dir>  allow writes to a directory for this session
   /network [on|off]   show, or turn commands' network access on or off (ctrl+o)
-  /changes            VM mode: list the changes from the VM held for you
+  /changes [paths|all] VM mode: show the changes from the VM held for you
   /apply [paths|all]  VM mode: bring held changes into the project
   /discard [paths|all] VM mode: put the project's version back in the VM
   /review [on|off]    VM mode: hold every change from the VM until you apply it
@@ -160,7 +160,16 @@ func (m *model) command(line string) tea.Cmd {
 		if len(st.Held) == 0 && st.Commits == nil {
 			return m.printDim("no changes from the VM are held")
 		}
-		return m.printDim(coding.WorkspaceSyncedEvent{Held: st.Held, HeldCommits: st.Commits}.Notice())
+		var paths []string
+		if arg != "" && arg != "all" {
+			paths = coding.SplitPaths(arg)
+		}
+		d, err := m.s.HeldDiff(paths)
+		if err != nil {
+			return m.printErr(err)
+		}
+		notice := coding.WorkspaceSyncedEvent{Held: st.Held, HeldCommits: st.Commits}.Notice()
+		return m.print(func(r *renderer) string { return item(r.heldChanges(notice, d, paths == nil)) })
 	case "apply", "discard":
 		var paths []string
 		if arg != "" && arg != "all" {

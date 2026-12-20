@@ -18,7 +18,7 @@ var commands = []command{
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "codemode", Description: "Show or set the code mode: off, on, explore (read, grep and glob only through scripts), or strict (only the script tool is offered)", Input: &commandInput{Hint: "off, on, explore or strict"}},
 	{Name: "plan", Description: "Show, or set, plan mode: a read-only workspace, and no write or edit tools", Input: &commandInput{Hint: "on or off"}},
-	{Name: "changes", Description: "VM mode: list the changes from the VM held for you"},
+	{Name: "changes", Description: "VM mode: show the changes from the VM held for you, with their diffs (optionally for paths)", Input: &commandInput{Hint: "paths, or all"}},
 	{Name: "apply", Description: "VM mode: bring held changes from the VM into the project", Input: &commandInput{Hint: "paths, or all"}},
 	{Name: "discard", Description: "VM mode: put the project's version of held changes back in the VM", Input: &commandInput{Hint: "paths, or all"}},
 	{Name: "review", Description: "VM mode: show, or set, whether every change from the VM waits for /apply", Input: &commandInput{Hint: "on or off"}},
@@ -115,7 +115,11 @@ func (as *acpSession) command(name, arg string) {
 		case len(st.Held) == 0 && st.Commits == nil:
 			msg = "No changes from the VM are held."
 		default:
-			msg = "```text\n" + coding.WorkspaceSyncedEvent{Held: st.Held, HeldCommits: st.Commits}.Notice() + "\n```"
+			var paths []string
+			if arg != "" && arg != "all" {
+				paths = coding.SplitPaths(arg)
+			}
+			msg = heldChangesText(st, paths, as.s.HeldDiff)
 		}
 	case "apply", "discard":
 		var paths []string
@@ -182,4 +186,47 @@ func planModeWord(on bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// heldChangesText is /changes for the editor: what is held (when showing
+// it all), each held change's diff, and the held commits' log.
+func heldChangesText(st coding.WorkspaceState, paths []string, diff func([]string) (coding.HeldDiff, error)) string {
+	d, err := diff(paths)
+	if err != nil {
+		return "Not shown: " + err.Error()
+	}
+	var parts []string
+	if paths == nil {
+		parts = append(parts, fenced("text", coding.WorkspaceSyncedEvent{Held: st.Held, HeldCommits: st.Commits}.Notice()))
+	}
+	if d.Patch != "" {
+		parts = append(parts, fenced("diff", d.Patch))
+	}
+	if len(d.Unreadable) > 0 {
+		parts = append(parts, "Cannot be shown:\n\n- "+strings.Join(d.Unreadable, "\n- "))
+	}
+	if d.Truncated {
+		parts = append(parts, "More changes are held than are shown: name paths to see them.")
+	}
+	if d.Commits != "" {
+		parts = append(parts, "Held commits:\n\n"+fenced("text", d.Commits))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// fenced puts text in a code block whose fence is longer than any run of
+// backticks in it, so a held file cannot end the block and write markdown
+// of its own.
+func fenced(lang, text string) string {
+	fence, run := "```", 0
+	for _, c := range text {
+		if c != '`' {
+			run = 0
+			continue
+		}
+		if run++; run >= len(fence) {
+			fence = strings.Repeat("`", run+1)
+		}
+	}
+	return fence + lang + "\n" + strings.TrimSuffix(text, "\n") + "\n" + fence
 }

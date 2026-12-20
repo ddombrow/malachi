@@ -737,3 +737,19 @@ func TestSwitchSessionReportsATornSessionFile(t *testing.T) {
 	}
 	c.close()
 }
+
+// get_held_diff is VM mode's: outside it the answer says so, and paths
+// must be strings either way.
+func TestGetHeldDiffOutsideVMMode(t *testing.T) {
+	s := openSession(t, fake.New())
+	c := serve(t, s)
+	c.send(`{"id":"d","type":"get_held_diff"}`)
+	if r := c.response("d"); r["success"] != false || !strings.Contains(fmt.Sprint(r["error"]), "VM mode") {
+		t.Fatalf("get_held_diff: %v", r)
+	}
+	c.send(`{"id":"bad","type":"get_held_diff","paths":[1]}`)
+	if r := c.response("bad"); r["success"] != false || !strings.Contains(fmt.Sprint(r["error"]), "array of strings") {
+		t.Fatalf("bad paths: %v", r)
+	}
+	c.close()
+}

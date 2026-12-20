@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/ddombrow/malachi/coding"
 )
 
 // Diffs are drawn from unified patches: edit's own (coding.UnifiedDiff)
@@ -602,4 +604,27 @@ func cutCells(cs []cell, width int) []cell {
 		w += c.w
 	}
 	return cs
+}
+
+// heldChanges draws what /changes shows: what is held (when showing it
+// all), each held change's diff, and the held commits' log.
+func (r *renderer) heldChanges(notice string, d coding.HeldDiff, all bool) string {
+	var parts []string
+	if all {
+		parts = append(parts, perLine(r.st.dim, notice))
+	}
+	if d.Patch != "" {
+		out, _ := r.diffView(d.Patch, diffOpts{width: r.width, files: true, wrap: true})
+		parts = append(parts, out)
+	}
+	if len(d.Unreadable) > 0 {
+		parts = append(parts, r.st.errorText.Render("cannot be shown:\n  "+strings.Join(d.Unreadable, "\n  ")))
+	}
+	if d.Truncated {
+		parts = append(parts, r.st.dim.Render("(more changes are held than are shown: name paths to see them)"))
+	}
+	if d.Commits != "" {
+		parts = append(parts, r.st.accent.Render("── held commits ──")+"\n"+perLine(r.st.dim, d.Commits))
+	}
+	return strings.Join(parts, "\n\n")
 }
