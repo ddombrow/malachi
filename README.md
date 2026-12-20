@@ -293,6 +293,7 @@ which follows Pi's, so clients written for those should work here.
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions: the current provider's models, then those of every other provider with a key set, each its live list (its built-in models when the endpoint does not answer). A malachi extension: `types` (`["chat", "embedding", "decision"]`, any of them) lists those types instead, in that order within each provider, and each entry then has a `type`; embedding and decision entries give the endpoint they are called at as `baseUrl`, `openai-embeddings` or `systemone` as `api`, and 0 as `contextWindow` and `maxTokens` |
 | `embed` (`model`, `input`: a text or an array of texts, `dimensions?`) | an [embedding model's](#embeddings-and-decisions) `vectors`, in `input`'s order, with `model` and `usage` |
 | `decide` (`model`, `state`: a text or any JSON value, `questions`) | a [decision model's](#embeddings-and-decisions) `answers`, keyed like the questions, with `model` and `usage` |
+| `exec` (`command`, `timeout?` in seconds, 30 minutes by default) | runs `command` with `sh -c` for the client, not the model, where the session's commands run (its VM, warm volumes and all, in [VM mode](#vm-mode-experimental)) under its sandbox and network setting; nothing reaches the conversation. `exitCode` (-1 when killed), `stdout`, `stderr` (the first MiB of each; `stdoutTruncated`, `stderrTruncated` when cut) and `timedOut`. Refused while a run, compaction or setting change is under way, which wait for it in turn; `abort` stops it. What it leaves is taken as a run's is: a VM's clone syncs, and the events say what came back, was held or runs outside the sandbox. Background jobs keep running and see it: stop them first for a check they must not touch |
 | `get_available_thinking_levels`, `set_thinking_level` (`level`) | `levels` |
 | `add_writable_root` (`path`), `add_readable_root` (`path`) | canonical path and updated sandbox state |
 | `set_network` (`enabled`) | updated sandbox state |
@@ -330,12 +331,12 @@ that run outside the sandbox, such as `.envrc` or the `Makefile`; carries
 why there is none) and `agent_settled` (all work for a prompt is done).
 
 Differences from tau, checked by `rpc/golden_test.go`: `compact`,
-`get_available_models`, `embed` and `decide` are answered from a goroutine, so their responses can
+`get_available_models`, `embed`, `decide` and `exec` are answered from a goroutine, so their responses can
 come after later ones (correlate by `id`; this keeps `abort` working during a
 long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
 `mcp_restart`, code mode, plan mode, `set_auto_compact_reserve`, `autoCompactReserve`,
 `autoCompactThreshold`, `tools`, `role`, a prompt's `answer`, `get_answer`, the `answer`
-event, `embed`, `decide` and `get_available_models` `types` are Malachi extensions, covered by recordings of malachi in
+event, `embed`, `decide`, `exec` and `get_available_models` `types` are Malachi extensions, covered by recordings of malachi in
 `rpc/testdata/malachi` (`go test ./rpc -run TestGoldenExtensions -update`
 rewrites them). Trust and instruction files
 are withheld until a client decides, as in `-p`. Malformed or oversized

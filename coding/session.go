@@ -217,11 +217,14 @@ type Session struct {
 	compacting bool
 	// changing is set while a setter (SetPlanMode, SetCodeMode, ...) changes
 	// the session; no run or compaction starts meanwhile. See claimChange.
-	changing  bool
-	held      string
-	runCancel context.CancelFunc
-	runCtx    context.Context // the run in progress, as startRunLocked made it
-	limits    RunLimits
+	changing bool
+	// execCancel stops the command Exec runs, while one does; no run,
+	// compaction or setter starts meanwhile.
+	execCancel context.CancelFunc
+	held       string
+	runCancel  context.CancelFunc
+	runCtx     context.Context // the run in progress, as startRunLocked made it
+	limits     RunLimits
 	// typed is what embed and decide calls have cost, against limits'
 	// MaxCostUSD.
 	typed typedSpend

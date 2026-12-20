@@ -63,6 +63,36 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			data, err := embedOf(sv.ctx, s, cmd)
 			sv.reply(id, typ, data, err)
 		})
+	case "exec":
+		// A malachi extension: a command run for the client, not the
+		// model, where the session's commands run (its VM, in VM mode),
+		// and kept out of the conversation.
+		command, err := requiredString(cmd, "command")
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		var timeout time.Duration
+		if v, ok := cmd["timeout"]; ok && v != nil {
+			// The decoder keeps numbers as json.Number.
+			n, _ := v.(json.Number)
+			secs, err := n.Float64()
+			if err != nil || secs <= 0 {
+				sv.fail(id, typ, "timeout must be a positive number of seconds")
+				return
+			}
+			timeout = time.Duration(secs * float64(time.Second))
+		}
+		run, err := s.StartExec(sv.ctx, command, timeout)
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		sv.background(func() {
+			res, err := run()
+			s.Flush() // what the command left is reported before its result
+			sv.reply(id, typ, res, err)
+		})
 	case "decide":
 		// A malachi extension: a decision model's answers to typed
 		// questions about a state, outside any run.

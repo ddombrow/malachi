@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ddombrow/malachi/ai/fake"
 	"github.com/ddombrow/malachi/sandbox"
@@ -121,5 +122,42 @@ func TestVMInPlaceKeepsAProjectsGitDirectoryReadOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(real, ".git/hooks/pre-commit")); err == nil {
 		t.Fatal("the VM wrote a hook")
+	}
+}
+
+// Exec runs in the session's own VM: what a command the model ran left in
+// the VM's home is there, and what Exec writes comes back.
+func TestExecRunsInTheSessionsVM(t *testing.T) {
+	requireVM(t)
+	for _, mode := range []string{"vm", "vm-in-place"} {
+		t.Run(mode, func(t *testing.T) {
+			cwd := sandbox.Canonical(t.TempDir())
+			keepNoVolumes(t, cwd)
+			p := fake.New(
+				fake.ToolCalls("", fake.Call{ID: "1", Name: "bash", Args: map[string]any{"command": "echo warm > ~/mark"}}),
+				fake.Text("done"),
+			)
+			opts := testOpts(t, t.TempDir(), cwd, p)
+			opts.NoSession, opts.Sandbox = true, mode
+			opts.Settings.Sandbox.VMImage = "alpine:3.22"
+			s, err := Open(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Close)
+			if err := s.Prompt(t.Context(), "go"); err != nil {
+				t.Fatal(err)
+			}
+			res, err := s.Exec(t.Context(), "cat ~/mark; echo gate > gate.txt; echo note >&2", time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.ExitCode != 0 || res.Stdout != "warm\n" || res.Stderr != "note\n" {
+				t.Fatalf("exec %+v", res)
+			}
+			if got := readFile(t, filepath.Join(cwd, "gate.txt")); got != "gate\n" {
+				t.Fatalf("gate.txt in the project: %q", got)
+			}
+		})
 	}
 }

@@ -753,3 +753,25 @@ func TestGetHeldDiffOutsideVMMode(t *testing.T) {
 	}
 	c.close()
 }
+
+func TestExecRunsACommandForTheClient(t *testing.T) {
+	s := openSession(t, fake.New())
+	if !s.Sandbox().Enabled || s.Sandbox().Unavailable != nil {
+		t.Skip("no sandbox here")
+	}
+	c := serve(t, s)
+	c.send(`{"id":"e","type":"exec","command":"echo out; echo err >&2; exit 3","timeout":30}`)
+	r := c.response("e")
+	data, _ := r["data"].(map[string]any)
+	if r["success"] != true || data["exitCode"] != float64(3) || data["stdout"] != "out\n" || data["stderr"] != "err\n" {
+		t.Fatalf("exec: %v", r)
+	}
+	c.send(`{"id":"bad","type":"exec","command":"true","timeout":-1}`)
+	if r := c.response("bad"); r["success"] != false || !strings.Contains(fmt.Sprint(r["error"]), "timeout") {
+		t.Fatalf("bad timeout: %v", r)
+	}
+	c.close()
+	if msgs := s.Harness.Messages(); len(msgs) != 0 {
+		t.Fatalf("exec reached the conversation: %v", msgs)
+	}
+}

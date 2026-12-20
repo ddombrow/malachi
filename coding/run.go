@@ -59,6 +59,8 @@ func (s *Session) busyLocked() error {
 		return fmt.Errorf("%w: wait for the compaction to finish (or abort it)", ErrBusy)
 	case s.changing:
 		return fmt.Errorf("%w: wait for the setting change to finish", ErrBusy)
+	case s.execCancel != nil:
+		return fmt.Errorf("%w: wait for the command to finish (or abort it)", ErrBusy)
 	}
 	return nil
 }
@@ -505,8 +507,11 @@ func (s *Session) finishCompaction(ctx context.Context, reason CompactionReason,
 // them.
 func (s *Session) Abort() {
 	s.runMu.Lock()
-	runCancel, compactCancel := s.runCancel, s.compactCancel
+	runCancel, compactCancel, execCancel := s.runCancel, s.compactCancel, s.execCancel
 	s.runMu.Unlock()
+	if execCancel != nil {
+		execCancel()
+	}
 	if compactCancel != nil {
 		compactCancel()
 	}
