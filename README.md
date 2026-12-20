@@ -1406,6 +1406,12 @@ it is made again only when the image or the commands change. `"vmProjects"` sets
 } }
 ```
 
+The flags `-vm-image` and `-vm-setup` (repeatable) do the same for one
+run, sessions and `-exec` alike: the image replaces the one settings name,
+and the setup runs after theirs. They are for a program that runs malachi
+on many repositories, and keeps what each needs in its own store rather
+than in the repositories, where the work it checks could change it.
+
 The VM starts with the first command, which pulls the image (for Linux on
 arm64 on macOS, for the computer's own architecture on Linux) or makes it
 the first time, and stops when the session ends. On Linux malachi pulls

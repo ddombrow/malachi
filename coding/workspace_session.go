@@ -25,20 +25,20 @@ func openWorkspace(prev *workspace, cwd string, hidden []string, settings *Setti
 		return prev, nil
 	}
 	held := append(slices.Clone(DefaultHeldPaths), settings.Sandbox.VMHeldPaths...)
-	_, _, volumes := settings.vmProject(top)
+	_, _, volumes := settings.vmProject(top, VMOptions{})
 	return newWorkspace(top, hidden, held, settings.Sandbox.VMReview, volumes)
 }
 
 // configureVM sets what pol's VM needs to work on w: the clone at the
 // project's path, and the project's image, setup and volumes.
-func (w *workspace) configureVM(pol *sandbox.Policy, settings *Settings, keys VMVolumeKeys) {
+func (w *workspace) configureVM(pol *sandbox.Policy, settings *Settings, vo VMOptions) {
 	pol.VMPaths = map[string]string{w.clone: w.real}
-	image, setup, volumes := settings.vmProject(w.real)
+	image, setup, volumes := settings.vmProject(w.real, vo)
 	if image != "" {
 		pol.VMImage = image
 	}
 	pol.VMSetup = setup
-	pol.VMVolumes = vmVolumes(w, pol.VMImage, setup, volumes, keys)
+	pol.VMVolumes = vmVolumes(w, pol.VMImage, setup, volumes, vo)
 }
 
 // wrapTools has the file tools among tools work on the clone in VM mode.

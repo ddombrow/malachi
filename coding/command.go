@@ -27,7 +27,7 @@ type CommandOptions struct {
 	// be "vm" (see runInVM).
 	Sandbox, Network, Loopback string
 	// VMVolumes choose whose volumes a VM gets; see Options.
-	VMVolumes VMVolumeKeys
+	VM VMOptions
 	// Readable are more directories the command may read, as
 	// Session.AddReadableRoot would allow; hidden paths stay hidden.
 	Readable []string

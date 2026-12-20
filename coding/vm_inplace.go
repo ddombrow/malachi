@@ -24,7 +24,7 @@ import (
 // configureInPlace sets what pol's VM needs to work on the project at cwd
 // itself: the git directories read-only, and the project's image, setup
 // and volumes.
-func configureInPlace(pol *sandbox.Policy, cwd string, settings *Settings, keys VMVolumeKeys) {
+func configureInPlace(pol *sandbox.Policy, cwd string, settings *Settings, vo VMOptions) {
 	top := projectTop(cwd)
 	// Only the project's own repository: a repository holding your home
 	// (projectTop passes over it) is none of the VM's business.
@@ -43,7 +43,7 @@ func configureInPlace(pol *sandbox.Policy, cwd string, settings *Settings, keys 
 			}
 		}
 	}
-	image, setup, volumes := settings.vmProject(top)
+	image, setup, volumes := settings.vmProject(top, vo)
 	if image != "" {
 		pol.VMImage = image
 	}
@@ -51,5 +51,5 @@ func configureInPlace(pol *sandbox.Policy, cwd string, settings *Settings, keys 
 	// What decides which folders are volumes is read before the VM has
 	// run, from the project as the session found it.
 	w := &workspace{real: top, skip: map[string]bool{}, git: isGitWorkTree(top)}
-	pol.VMVolumes = vmVolumesAt(w, top, pol.VMImage, setup, volumes, keys)
+	pol.VMVolumes = vmVolumesAt(w, top, pol.VMImage, setup, volumes, vo)
 }

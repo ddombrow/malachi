@@ -81,7 +81,7 @@ func run() int {
 		noMCP       = flag.Bool("no-mcp", false, "start no MCP servers (mcp.json is not read), so the tools offered are only the built-in ones")
 		answerFile  = flag.String("answer-schema", "", `with -p: a JSON Schema file (an object schema) for the run's result; the agent answers through a tool, and the answer, which fits the schema, is printed on stdout as JSON. The file may instead hold {"schema": ..., "tool": ..., "description": ...}`)
 	)
-	var readable, envNames stringList
+	var readable, envNames, vmSetup stringList
 	execMode := flag.Bool("exec", false, "run the command after -- under malachi's sandbox, without a model, and exit with its status (122: it succeeded in a VM, but changes were held; 124: timed out, 125: could not run it, 126: could not start it, 128+n: killed by signal n, 130: interrupted). It gets a private TMPDIR; the shared temp directories are read-only to it. With -sandbox vm it runs in a VM on a clone of the project, whose changes come back as a session's do. Takes -cwd, -sandbox (on or vm), -network, -loopback, -readable, -env and -timeout (default 10m)")
 	embedMode := flag.Bool("embed", false, "print an embedding model's vectors (-model) for each argument, or for stdin as one text, as JSON: RPC's embed reply. Takes -model, -dimensions and -timeout (default 2m)")
 	dimensions := flag.Int("dimensions", 0, "with -embed: shorten the vectors to this many dimensions, on models that support it")
@@ -92,12 +92,15 @@ func run() int {
 	flag.BoolVar(cont, "continue", false, "same as -c")
 	vmReset := flag.Bool("vm-reset", false, "remove the volumes -sandbox vm keeps for this directory's project (its build folders and the VM's home, with their caches), or for -vm-volume-key's key, so the next session starts afresh, and exit")
 	vmKey := flag.String("vm-volume-key", "", "in VM mode, keep the VM's volumes (build folders, its home) under this name instead of the project's path: an orchestrator's slot, say, so work in different directories shares warm volumes and work in parallel does not share any")
+	vmImage := flag.String("vm-image", "", "in VM mode, the image the VM boots, in place of the one settings name (vmImage, vmProjects)")
+	flag.Var(&vmSetup, "vm-setup", "in VM mode, a command run as root, with the network, on the image to make the one the VM boots, after the setup settings name (vmSetup, vmProjects); repeatable, in order")
 	vmSeed := flag.String("vm-volume-seed", "", "in VM mode, start a volume that does not exist yet as a copy of the same volume of this key, if that one exists and no VM is using it (Linux; a copy-on-write copy on btrfs and XFS)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: malachi [flags] [prompt]\n\n")
 		flag.PrintDefaults()
 	}
 	positional := parseInterspersed(os.Args[1:])
+	vmOpts := coding.VMOptions{VolumeKey: *vmKey, VolumeSeed: *vmSeed, Image: *vmImage, Setup: vmSetup}
 	if *version {
 		fmt.Println("malachi", coding.Version)
 		return 0
@@ -138,14 +141,14 @@ func run() int {
 	}
 
 	if *execMode {
-		if agentOnly := otherFlags("exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout", "vm-volume-key", "vm-volume-seed"); len(agentOnly) > 0 {
-			fmt.Fprintf(os.Stderr, "malachi: -exec runs a command, not an agent: it takes only -cwd, -sandbox, -network, -loopback, -readable, -env, -timeout, -vm-volume-key and -vm-volume-seed, not %s\n", strings.Join(agentOnly, ", "))
+		if agentOnly := otherFlags("exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout", "vm-image", "vm-setup", "vm-volume-key", "vm-volume-seed"); len(agentOnly) > 0 {
+			fmt.Fprintf(os.Stderr, "malachi: -exec runs a command, not an agent: it takes only -cwd, -sandbox, -network, -loopback, -readable, -env, -timeout and the -vm- flags, not %s\n", strings.Join(agentOnly, ", "))
 			return exitExecCannotRun
 		}
 		return execRun(execOptions{
 			cwd: *cwd, sandbox: *sandboxSet, network: *networkSet, loopback: *loopbackSet,
 			readable: readable, env: envNames, timeout: *timeout,
-			vmVolumes: coding.VMVolumeKeys{Key: *vmKey, Seed: *vmSeed},
+			vm: vmOpts,
 		}, positional)
 	}
 	if *embedMode && *decideMode {
@@ -215,7 +218,7 @@ func run() int {
 			Network:       *networkSet,
 			Loopback:      *loopbackSet,
 			CodeMode:      *codeModeSet,
-			VMVolumes:     coding.VMVolumeKeys{Key: *vmKey, Seed: *vmSeed},
+			VM:            vmOpts,
 		})
 	}
 
@@ -282,7 +285,7 @@ func run() int {
 		Network:       *networkSet,
 		Loopback:      *loopbackSet,
 		CodeMode:      *codeModeSet,
-		VMVolumes:     coding.VMVolumeKeys{Key: *vmKey, Seed: *vmSeed},
+		VM:            vmOpts,
 		Role:          role,
 		Tools:         tools,
 		NoMCP:         *noMCP,

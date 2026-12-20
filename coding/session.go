@@ -54,7 +54,7 @@ type Options struct {
 	Loopback string
 	// VMVolumes choose whose volumes the VM gets in VM mode (a key in
 	// place of the project), and what a new one starts from.
-	VMVolumes VMVolumeKeys
+	VM VMOptions
 	// CodeMode is the code mode the session opens in: CodeModeOff,
 	// CodeModeOn, CodeModeExplore or CodeModeStrict. Empty uses settings.
 	CodeMode string
@@ -224,12 +224,12 @@ type Session struct {
 	// execCancel stops the command Exec runs, while one does; no run,
 	// compaction or setter starts meanwhile.
 	execCancel context.CancelFunc
-	// vmVolumeKeys are Options.VMVolumes, kept for Reopen.
-	vmVolumeKeys VMVolumeKeys
-	held         string
-	runCancel    context.CancelFunc
-	runCtx       context.Context // the run in progress, as startRunLocked made it
-	limits       RunLimits
+	// vmOptions are Options.VMVolumes, kept for Reopen.
+	vmOptions VMOptions
+	held      string
+	runCancel context.CancelFunc
+	runCtx    context.Context // the run in progress, as startRunLocked made it
+	limits    RunLimits
 	// typed is what embed and decide calls have cost, against limits'
 	// MaxCostUSD.
 	typed typedSpend
@@ -337,10 +337,10 @@ func Open(opts Options) (_ *Session, err error) {
 	if err := opts.Limits.validate(); err != nil {
 		return nil, err
 	}
-	if err := opts.VMVolumes.check(); err != nil {
+	if err := opts.VM.check(); err != nil {
 		return nil, err
 	}
-	s := &Session{cwd: cwd, home: opts.Home, settings: opts.Settings, diag: NewDiagnostics(opts.Home), limits: opts.Limits, vmVolumeKeys: opts.VMVolumes}
+	s := &Session{cwd: cwd, home: opts.Home, settings: opts.Settings, diag: NewDiagnostics(opts.Home), limits: opts.Limits, vmOptions: opts.VM}
 
 	// Pick the session file and replay it.
 	var state session.State
@@ -468,9 +468,9 @@ func Open(opts Options) (_ *Session, err error) {
 	s.sandboxSet, s.networkSet, s.loopbackSet, s.sandbox = opts.Sandbox, opts.Network, opts.Loopback, sandbox.Build(sbCfg)
 	switch {
 	case s.work != nil:
-		s.work.configureVM(&s.sandbox, opts.Settings, opts.VMVolumes)
+		s.work.configureVM(&s.sandbox, opts.Settings, opts.VM)
 	case s.sandbox.VM && s.sandbox.VMInPlace:
-		configureInPlace(&s.sandbox, cwd, opts.Settings, opts.VMVolumes)
+		configureInPlace(&s.sandbox, cwd, opts.Settings, opts.VM)
 	}
 	toolOpts := opts.Settings.ToolOptions()
 	if s.credentials, err = opts.Settings.credentials(); err != nil {
@@ -1216,7 +1216,7 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 		opts.Answer = &s.baseAnswer.spec
 	}
 	opts.Sandbox = s.sandboxSet
-	opts.VMVolumes = s.vmVolumeKeys
+	opts.VM = s.vmOptions
 	s.sbMu.Lock()
 	opts.Network = s.networkSet
 	plan := s.planMode

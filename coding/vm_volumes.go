@@ -19,9 +19,10 @@ type VMProjectSettings struct {
 	Volumes []string `json:"volumes,omitempty"`
 }
 
-// vmProject is what settings say of the VM for the project at top: its
-// image ("" for the default), setup and extra volumes.
-func (s *Settings) vmProject(top string) (image string, setup, volumes []string) {
+// vmProject is what settings say of the VM for the project at top, with
+// the flags' choices over them: its image ("" for the default), setup and
+// extra volumes.
+func (s *Settings) vmProject(top string, o VMOptions) (image string, setup, volumes []string) {
 	sb := s.Sandbox
 	image, setup, volumes = sb.VMImage, slices.Clone(sb.VMSetup), slices.Clone(sb.VMVolumes)
 	for p, ps := range sb.VMProjects {
@@ -34,6 +35,10 @@ func (s *Settings) vmProject(top string) (image string, setup, volumes []string)
 		setup = append(setup, ps.Setup...)
 		volumes = append(volumes, ps.Volumes...)
 	}
+	if o.Image != "" {
+		image = o.Image
+	}
+	setup = append(setup, o.Setup...)
 	return image, setup, volumes
 }
 
@@ -56,35 +61,48 @@ var buildFolders = []struct {
 // They are named for the project, image and folder, so the next session
 // on the project finds them, and a change of image starts afresh, as what
 // was built for one image may not run on another.
-func vmVolumes(w *workspace, image string, setup, extra []string, keys VMVolumeKeys) []sandbox.VMVolume {
-	return vmVolumesAt(w, w.clone, image, setup, extra, keys)
+func vmVolumes(w *workspace, image string, setup, extra []string, vo VMOptions) []sandbox.VMVolume {
+	return vmVolumesAt(w, w.clone, image, setup, extra, vo)
 }
 
-// VMVolumeKeys choose whose volumes a VM gets. Key names them in place of
-// the project, as an orchestrator's slot does, so work in different
-// places shares warm volumes, and work in parallel does not share any.
-// Seed names a key whose volumes a new one starts as copies of (Linux).
-// Both are the user's, by flag.
-type VMVolumeKeys struct {
-	Key, Seed string
+// VMOptions are the user's choices for one run's VM, by flag, over what
+// settings say (vmProject): for an orchestrator, which keeps them in its
+// own store rather than in the repositories it works on.
+type VMOptions struct {
+	// VolumeKey names the VM's volumes in place of the project, as an
+	// orchestrator's slot does, so work in different places shares warm
+	// volumes, and work in parallel does not share any.
+	VolumeKey string
+	// VolumeSeed names a key whose volumes a new one starts as copies of
+	// (Linux).
+	VolumeSeed string
+	// Image replaces the image settings name; Setup adds to their setup.
+	Image string
+	Setup []string
 }
 
 var vmKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
-// check refuses a key that is not a short name.
-func (k VMVolumeKeys) check() error {
-	for _, v := range []string{k.Key, k.Seed} {
+// check refuses a key that is not a short name, and empty setup.
+func (k VMOptions) check() error {
+	for _, v := range []string{k.VolumeKey, k.VolumeSeed} {
 		if v != "" && !vmKeyPattern.MatchString(v) {
 			return fmt.Errorf("a VM volume key is up to 64 letters, digits, dots, dashes and underscores, not %q", v)
 		}
+	}
+	if slices.ContainsFunc(k.Setup, func(c string) bool { return strings.TrimSpace(c) == "" }) {
+		return fmt.Errorf("a VM setup command is empty")
+	}
+	if strings.TrimSpace(k.Image) != k.Image {
+		return fmt.Errorf("the VM image %q has spaces around it", k.Image)
 	}
 	return nil
 }
 
 // owner is whose the volumes of the project at project are.
-func (k VMVolumeKeys) owner(project string) string {
-	if k.Key != "" {
-		return vmKeyOwner(k.Key)
+func (k VMOptions) owner(project string) string {
+	if k.VolumeKey != "" {
+		return vmKeyOwner(k.VolumeKey)
 	}
 	return project
 }
@@ -93,17 +111,17 @@ func vmKeyOwner(key string) string { return "key:" + key }
 
 // vmVolumesAt is vmVolumes with the folders mounted in at, the clone or,
 // in place, the project.
-func vmVolumesAt(w *workspace, at, image string, setup, extra []string, keys VMVolumeKeys) []sandbox.VMVolume {
+func vmVolumesAt(w *workspace, at, image string, setup, extra []string, vo VMOptions) []sandbox.VMVolume {
 	if image == "" {
 		image = sandbox.DefaultVMImage
 	}
 	key := image + "\x00" + strings.Join(setup, "\x00")
-	owner := keys.owner(w.real)
+	owner := vo.owner(w.real)
 	seed := func(rel string) string {
-		if keys.Seed == "" {
+		if vo.VolumeSeed == "" {
 			return ""
 		}
-		return sandbox.VMVolumeName(vmKeyOwner(keys.Seed), key, rel)
+		return sandbox.VMVolumeName(vmKeyOwner(vo.VolumeSeed), key, rel)
 	}
 	vols := []sandbox.VMVolume{{Name: sandbox.VMVolumeName(owner, key, "~"), Project: owner, Seed: seed("~")}}
 	for _, rel := range w.volumeFolders(extra) {
@@ -192,7 +210,7 @@ func linkWithin(top, rel string) bool {
 // is malachi's.
 func ResetVMVolumes(home, cwd, key string) ([]string, error) {
 	if key != "" {
-		if err := (VMVolumeKeys{Key: key}).check(); err != nil {
+		if err := (VMOptions{VolumeKey: key}).check(); err != nil {
 			return nil, err
 		}
 		return sandbox.RemoveVMVolumes(vmStore(home), vmKeyOwner(key))

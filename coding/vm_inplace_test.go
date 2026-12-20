@@ -114,7 +114,7 @@ func TestVMInPlaceLeavesAHomeRepositoryAlone(t *testing.T) {
 	cwd := filepath.Join(home, "src", "app")
 	put(t, filepath.Join(cwd, "main.go"), "package main\n", 0o644)
 	pol := sandbox.Build(sandbox.Config{Cwd: cwd, VM: true, VMInPlace: true})
-	configureInPlace(&pol, cwd, &Settings{}, VMVolumeKeys{})
+	configureInPlace(&pol, cwd, &Settings{}, VMOptions{})
 	if len(pol.VMReadOnly) != 0 {
 		t.Fatalf("read-only %q: want none", pol.VMReadOnly)
 	}
@@ -224,12 +224,12 @@ func TestVMVolumesFollowTheirKey(t *testing.T) {
 			}
 		}
 	})
-	run := func(dir string, keys VMVolumeKeys, script string) (string, error) {
+	run := func(dir string, keys VMOptions, script string) (string, error) {
 		settings := &Settings{}
 		settings.Sandbox.VMImage = "alpine:3.22"
 		var out bytes.Buffer
 		res, err := RunCommand(t.Context(), CommandOptions{
-			Cwd: dir, Home: home, Settings: settings, Sandbox: "vm-in-place", VMVolumes: keys, Output: &out,
+			Cwd: dir, Home: home, Settings: settings, Sandbox: "vm-in-place", VM: keys, Output: &out,
 		}, "sh", "-c", script)
 		if err == nil && res.ExitCode != 0 {
 			err = fmt.Errorf("exit %d: %s", res.ExitCode, out.String())
@@ -237,18 +237,18 @@ func TestVMVolumesFollowTheirKey(t *testing.T) {
 		return out.String(), err
 	}
 	a, b := sandbox.Canonical(t.TempDir()), sandbox.Canonical(t.TempDir())
-	if _, err := run(a, VMVolumeKeys{Key: keyA}, "echo warm > ~/mark"); err != nil {
+	if _, err := run(a, VMOptions{VolumeKey: keyA}, "echo warm > ~/mark"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := run(b, VMVolumeKeys{Key: keyA}, "cat ~/mark"); err != nil || out != "warm\n" {
+	if out, err := run(b, VMOptions{VolumeKey: keyA}, "cat ~/mark"); err != nil || out != "warm\n" {
 		t.Fatalf("another directory under the key: %q, %v", out, err)
 	}
-	out, err := run(b, VMVolumeKeys{Key: keyB, Seed: keyA}, "cat ~/mark; echo b >> ~/mark")
+	out, err := run(b, VMOptions{VolumeKey: keyB, VolumeSeed: keyA}, "cat ~/mark; echo b >> ~/mark")
 	if runtime.GOOS == "linux" {
 		if err != nil || out != "warm\n" {
 			t.Fatalf("seeded from the key: %q, %v", out, err)
 		}
-		if out, _ := run(a, VMVolumeKeys{Key: keyA}, "cat ~/mark"); out != "warm\n" {
+		if out, _ := run(a, VMOptions{VolumeKey: keyA}, "cat ~/mark"); out != "warm\n" {
 			t.Fatalf("the seed changed with its copy: %q", out)
 		}
 		imgs, _ := filepath.Glob(filepath.Join(vmStore(home), "volumes", "*.img"))
@@ -272,4 +272,17 @@ func randomToken(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// -vm-image and -vm-setup reach the VM, with no settings naming either.
+func TestVMImageAndSetupFromFlags(t *testing.T) {
+	requireVM(t)
+	var out bytes.Buffer
+	res, err := RunCommand(t.Context(), CommandOptions{
+		Cwd: sandbox.Canonical(t.TempDir()), Home: t.TempDir(), Settings: &Settings{}, Sandbox: "vm-in-place", Output: &out,
+		VM: VMOptions{Image: "alpine:3.22", Setup: []string{"echo from-flag > /etc/malachi-flag-setup", "chmod 644 /etc/malachi-flag-setup"}},
+	}, "sh", "-c", "cat /etc/malachi-flag-setup /etc/alpine-release")
+	if err != nil || res.ExitCode != 0 || !strings.HasPrefix(out.String(), "from-flag\n3.22") {
+		t.Fatalf("exit %d, %v: %q", res.ExitCode, err, out.String())
+	}
 }
