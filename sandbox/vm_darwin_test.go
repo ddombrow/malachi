@@ -29,3 +29,20 @@ func forgetSetupImage(t *testing.T, base string, setup []string) {
 	_ = exec.Command(vmTool, "image", "rm", ref).Run()
 	t.Cleanup(func() { _ = exec.Command(vmTool, "image", "rm", ref).Run() })
 }
+
+func TestVMCommandsLeaveNoRecordsBehind(t *testing.T) {
+	vm := startTestVM(t, VMSpec{})
+	for range 3 {
+		vmRun(t, vm, "/", nil, "true")
+	}
+	vmRun(t, vm, "/", nil, "kill -KILL $$")
+	// What remains is the record of the command that looks.
+	if out, _ := vmRun(t, vm, "/", nil, "ls /run/malachi"); strings.Count(out, "p-") != 1 || strings.Contains(out, "n-") {
+		t.Fatalf("records in the VM: %q, want only the running command's", out)
+	}
+	// The record is written whole and the command's own output is its own:
+	// no word from a wrapper on how it ended.
+	if out, code := vmRun(t, vm, "/", nil, "kill -KILL $$"); out != "" || code != 137 {
+		t.Fatalf("a killed command: %q exit %d, want no output and 137", out, code)
+	}
+}

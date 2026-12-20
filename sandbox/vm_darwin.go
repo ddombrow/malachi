@@ -433,11 +433,17 @@ func (v *VM) Command(ctx context.Context, dir string, env []string, script strin
 	}
 	var tok [8]byte
 	_, _ = rand.Read(tok[:])
-	pidFile := "/run/malachi/" + hex.EncodeToString(tok[:])
+	pidFile := "/run/malachi/p-" + hex.EncodeToString(tok[:])
+	newFile := "/run/malachi/n-" + hex.EncodeToString(tok[:])
 	// The exec'd process leads a process group in the VM; it records its
-	// id so the group can be killed from outside, which killing the
-	// container tool on the host does not do.
-	wrapper := `echo $$ >` + pidFile + `; exec "$@"`
+	// id so the group can be stopped from outside (see Cancel), which
+	// signalling the container tool on the host does not do. The record
+	// cannot be removed when the command ends, as nothing of the wrapper is
+	// left then; each command removes those of commands that have ended
+	// instead. A record is written whole, then named, so none is read half
+	// written.
+	wrapper := `for f in /run/malachi/p-*; do [ -e "$f" ] && ! kill -0 -"$(cat "$f")" 2>/dev/null && rm -f "$f"; done; ` +
+		`echo $$ >` + newFile + ` && mv ` + newFile + ` ` + pidFile + `; exec "$@"`
 	user := strconv.Itoa(v.spec.UID) + ":" + strconv.Itoa(v.spec.GID)
 	cmd := exec.CommandContext(ctx, vmTool, "exec",
 		"--user", user,
