@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -41,6 +44,54 @@ type execOptions struct {
 	readable, env     []string
 	timeout           time.Duration
 	vm                coding.VMOptions
+	json              bool
+}
+
+// execReport is -exec -json's one line on stdout, in place of the
+// command's output, which it holds: a caller reads what the command wrote
+// and what malachi says apart, and never mixed.
+type execReport struct {
+	// Status is what malachi exits with: the command's, or one of
+	// -exec's own (exitExec...).
+	Status   int  `json:"status"`
+	ExitCode int  `json:"exitCode"` // the command's, -1 when it has none
+	Signal   int  `json:"signal,omitempty"`
+	TimedOut bool `json:"timedOut,omitempty"`
+	// Stdout and Stderr are the command's, up to coding.MaxExecOutput
+	// bytes each.
+	Stdout          string                           `json:"stdout"`
+	Stderr          string                           `json:"stderr"`
+	StdoutTruncated bool                             `json:"stdoutTruncated,omitempty"`
+	StderrTruncated bool                             `json:"stderrTruncated,omitempty"`
+	Synced          *coding.WorkspaceSyncedEvent     `json:"synced,omitempty"`
+	FilesChanged    *coding.ProjectFilesChangedEvent `json:"filesChanged,omitempty"`
+	Notices         []string                         `json:"notices,omitempty"` // malachi's, as stderr has them without -json
+	Error           string                           `json:"error,omitempty"`   // why malachi could not run it, or gave up
+}
+
+// say is a message of malachi's: on stderr, or a notice in the report.
+func (r *execReport) say(o execOptions, text string) {
+	if o.json {
+		r.Notices = append(r.Notices, text)
+		return
+	}
+	fmt.Fprintln(os.Stderr, "malachi:", text)
+}
+
+// cappedWriter keeps the first max bytes written to it.
+type cappedWriter struct {
+	buf bytes.Buffer
+	max int
+	cut bool
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if room := w.max - w.buf.Len(); len(p) > room {
+		w.cut = true
+		w.buf.Write(p[:max(room, 0)])
+		return len(p), nil
+	}
+	return w.buf.Write(p)
 }
 
 // execRun runs one command under the sandbox a session in o.cwd would
@@ -48,9 +99,31 @@ type execOptions struct {
 // stdout and stderr pass through as they arrive, each to its own. It gets a
 // temp directory of its own in place of the shared ones, removed when it
 // ends, so commands run one after another do not see each other's files.
+//
+// With -json, stdout is one JSON object (execReport) instead, written when
+// the command ends, whatever became of it.
 func execRun(o execOptions, argv []string) int {
+	r := execReport{ExitCode: -1}
+	r.Status = execRunInto(o, argv, &r)
+	if o.json {
+		b, err := json.Marshal(r)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "malachi: -exec:", err)
+			return exitExecCannotRun
+		}
+		os.Stdout.Write(append(b, '\n')) //nolint:errcheck
+	}
+	return r.Status
+}
+
+func execRunInto(o execOptions, argv []string, r *execReport) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(os.Stderr, "malachi: -exec: "+format+"\n", a...)
+		msg := fmt.Sprintf(format, a...)
+		if o.json {
+			r.Error = msg
+		} else {
+			fmt.Fprintln(os.Stderr, "malachi: -exec:", msg)
+		}
 		return exitExecCannotRun
 	}
 	if len(argv) == 0 {
@@ -75,6 +148,15 @@ func execRun(o execOptions, argv []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	var stdout, stderr io.Writer = os.Stdout, os.Stderr
+	capOut, capErr := &cappedWriter{max: coding.MaxExecOutput}, &cappedWriter{max: coding.MaxExecOutput}
+	if o.json {
+		stdout, stderr = capOut, capErr
+		defer func() {
+			r.Stdout, r.StdoutTruncated = capOut.buf.String(), capOut.cut
+			r.Stderr, r.StderrTruncated = capErr.buf.String(), capErr.cut
+		}()
+	}
 	res, err := coding.RunCommand(ctx, coding.CommandOptions{
 		Cwd:        cwd,
 		Sandbox:    sb,
@@ -84,31 +166,35 @@ func execRun(o execOptions, argv []string) int {
 		Readable:   o.readable,
 		Env:        o.env,
 		Timeout:    o.timeout,
-		Output:     os.Stdout,
-		Stderr:     os.Stderr,
+		Output:     stdout,
+		Stderr:     stderr,
 		PrivateTmp: true,
-		Notice:     func(s string) { fmt.Fprintln(os.Stderr, "malachi:", s) },
+		Notice:     func(s string) { r.say(o, s) },
 	}, argv[0], argv[1:]...)
+	r.ExitCode, r.Signal, r.TimedOut = res.ExitCode, res.Signal, res.TimedOut
+	r.Synced, r.FilesChanged = res.Synced, res.FilesChanged
 	held := false
 	if s := res.Synced; s != nil {
 		// What came back from the VM, and what did not, whatever became of
 		// the command: it is in the project, or in the clone, either way.
-		fmt.Fprintln(os.Stderr, "malachi:", s.Notice())
+		r.say(o, s.Notice())
 		held = len(s.Held) > 0 || s.HeldCommits != nil
 	}
 	if fc := res.FilesChanged; fc != nil {
-		fmt.Fprintln(os.Stderr, "malachi:", fc.Notice())
+		r.say(o, fc.Notice())
 	}
 	switch {
 	case ctx.Err() != nil:
-		fmt.Fprintln(os.Stderr, "malachi: -exec: interrupted")
+		r.Error = "interrupted"
+		r.say(o, "-exec: interrupted")
 		return exitExecInterrupt
 	case err != nil && errors.Is(err, context.Canceled):
+		r.Error = "interrupted"
 		return exitExecInterrupt
 	case err != nil:
 		return fail("%v", err)
 	case res.TimedOut:
-		fmt.Fprintf(os.Stderr, "malachi: -exec: %s timed out\n", argv[0])
+		r.say(o, fmt.Sprintf("-exec: %s timed out", argv[0]))
 		return exitExecTimedOut
 	case res.Signal != 0:
 		return exitExecSignal + res.Signal

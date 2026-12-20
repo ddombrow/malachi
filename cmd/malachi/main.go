@@ -92,6 +92,7 @@ func run() int {
 	flag.BoolVar(cont, "continue", false, "same as -c")
 	vmReset := flag.Bool("vm-reset", false, "remove the volumes -sandbox vm keeps for this directory's project (its build folders and the VM's home, with their caches), or for -vm-volume-key's key, so the next session starts afresh, and exit")
 	vmKey := flag.String("vm-volume-key", "", "in VM mode, keep the VM's volumes (build folders, its home) under this name instead of the project's path: an orchestrator's slot, say, so work in different directories shares warm volumes and work in parallel does not share any")
+	execJSON := flag.Bool("json", false, "with -exec: print one JSON object on stdout when the command ends, holding its exit status, its stdout and stderr (up to 1 MiB each) and what malachi says, instead of passing the output through")
 	vmImage := flag.String("vm-image", "", "in VM mode, the image the VM boots, in place of the one settings name (vmImage, vmProjects)")
 	flag.Var(&vmSetup, "vm-setup", "in VM mode, a command run as root, with the network, on the image to make the one the VM boots, after the setup settings name (vmSetup, vmProjects); repeatable, in order")
 	vmSeed := flag.String("vm-volume-seed", "", "in VM mode, start a volume that does not exist yet as a copy of the same volume of this key, if that one exists and no VM is using it (Linux; a copy-on-write copy on btrfs and XFS)")
@@ -141,15 +142,19 @@ func run() int {
 	}
 
 	if *execMode {
-		if agentOnly := otherFlags("exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout", "vm-image", "vm-setup", "vm-volume-key", "vm-volume-seed"); len(agentOnly) > 0 {
-			fmt.Fprintf(os.Stderr, "malachi: -exec runs a command, not an agent: it takes only -cwd, -sandbox, -network, -loopback, -readable, -env, -timeout and the -vm- flags, not %s\n", strings.Join(agentOnly, ", "))
+		if agentOnly := otherFlags("exec", "cwd", "sandbox", "network", "loopback", "readable", "env", "timeout", "json", "vm-image", "vm-setup", "vm-volume-key", "vm-volume-seed"); len(agentOnly) > 0 {
+			fmt.Fprintf(os.Stderr, "malachi: -exec runs a command, not an agent: it takes only -cwd, -sandbox, -network, -loopback, -readable, -env, -timeout, -json and the -vm- flags, not %s\n", strings.Join(agentOnly, ", "))
 			return exitExecCannotRun
 		}
 		return execRun(execOptions{
 			cwd: *cwd, sandbox: *sandboxSet, network: *networkSet, loopback: *loopbackSet,
 			readable: readable, env: envNames, timeout: *timeout,
-			vm: vmOpts,
+			vm: vmOpts, json: *execJSON,
 		}, positional)
+	}
+	if *execJSON {
+		fmt.Fprintln(os.Stderr, "malachi: -json is for -exec; for JSON events from -p, use -mode json")
+		return 2
 	}
 	if *embedMode && *decideMode {
 		fmt.Fprintln(os.Stderr, "malachi: -embed and -decide each call one model: pick one")

@@ -163,6 +163,20 @@ the exit status is the command's.
 malachi -exec -sandbox vm -network on -- npm test
 ```
 
+`-json` prints one JSON object on stdout when the command ends, instead of
+passing its output through: what a program running checks reads without
+telling the command's output from malachi's. `status` is what malachi
+exits with, `exitCode` the command's own (-1 when it has none), `signal`
+and `timedOut` say what became of it, `stdout` and `stderr` are its output
+(up to 1 MiB each, with `stdoutTruncated` and `stderrTruncated`), `synced`
+is what came back from a VM or was held (as RPC's `workspace_synced`),
+`filesChanged` what it changed that runs outside the sandbox, `notices`
+what malachi would have said on stderr, and `error` why it could not run.
+
+```sh
+malachi -exec -json -sandbox vm -vm-volume-key slot-3 -- go test ./... | jq .status
+```
+
 ### Run limits
 
 Headless runs (`-p` and `-mode rpc`) can be given a budget, so an unattended
