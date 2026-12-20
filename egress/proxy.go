@@ -89,7 +89,17 @@ func (c Credential) applies(req *http.Request) bool {
 		strings.Contains(p, "\\") || strings.Contains(p, "//") || path.Clean(p) != strings.TrimSuffix(p, "/") && path.Clean(p) != p {
 		return false
 	}
-	return slices.ContainsFunc(c.Paths, func(prefix string) bool { return strings.HasPrefix(p, prefix) })
+	return slices.ContainsFunc(c.Paths, func(prefix string) bool { return underPath(p, prefix) })
+}
+
+// underPath is whether p is prefix or below it. A prefix that does not end
+// in a slash ends at a segment: /repos/you/app takes /repos/you/app and
+// /repos/you/app/pulls, never /repos/you/app-secrets.
+func underPath(p, prefix string) bool {
+	if strings.HasSuffix(prefix, "/") || p == prefix {
+		return strings.HasPrefix(p, prefix)
+	}
+	return strings.HasPrefix(p, prefix+"/")
 }
 
 // methodOverrides are the headers frameworks take a method from.

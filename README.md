@@ -1491,8 +1491,10 @@ commands in the VM use it without ever holding it:
 are then withheld from every command. A credential is added only to HTTPS
 requests to its host whose method is in `methods` (GET and HEAD unless you
 list more: a token that may POST is one the model may use to publish) and
-whose path starts with one of `paths` (any, unless listed; a path that
-climbs out with `..`, or hides it in an escape, gets nothing); others go
+whose path is one of `paths` or below it (any, unless listed;
+`/repos/you/app` takes `/repos/you/app/pulls` but not
+`/repos/you/app-secrets`, and a path that climbs out with `..`, or hides
+it in an escape, gets nothing); others go
 out without it. `host` names one host, or `*.example.com`, never a preset. To add it, the proxy reads those hosts' requests: it presents a
 certificate of an authority malachi makes for the session, which the VM
 trusts (`SSL_CERT_FILE` and its kin name the bundle). Other hosts' HTTPS

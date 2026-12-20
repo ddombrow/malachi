@@ -230,6 +230,20 @@ func TestCredentialPathsCannotBeClimbedOutOf(t *testing.T) {
 			t.Errorf("%s: applies = %v, want %v", target, got, want)
 		}
 	}
+	// A prefix without a slash at its end ends at a segment.
+	app := Credential{Paths: []string{"/repos/me/app"}}
+	for target, want := range map[string]bool{
+		"/repos/me/app":         true,
+		"/repos/me/app/":        true,
+		"/repos/me/app/pulls":   true,
+		"/repos/me/app-secrets": false,
+		"/repos/me/apps":        false,
+	} {
+		req := httptest.NewRequest("GET", "https://api.example"+target, nil)
+		if got := app.applies(req); got != want {
+			t.Errorf("%s under /repos/me/app: applies = %v, want %v", target, got, want)
+		}
+	}
 	req := httptest.NewRequest("GET", "https://api.example/repos/me/x", nil)
 	req.Header.Set("X-HTTP-Method-Override", "DELETE")
 	if c.applies(req) {
