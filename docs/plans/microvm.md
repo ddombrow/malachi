@@ -32,6 +32,7 @@ user's on the host, with libkrun's own network (TSI).
 This plan runs commands in a lightweight virtual machine, one for each
 session, and brings their changes back to the project through a
 checked step. The Seatbelt and Landlock sandboxes stay as the fallback.
+The design below is as built; where the first plan differed, it says so.
 
 ## Why
 
@@ -84,25 +85,31 @@ it is one that runs `container exec`.
 
 ### The project is an APFS clone, at the same path
 
-When the session starts, malachi clones the project with `cp -c` into the
-session's folder under malachi's home. The clone is mounted read-write into
+When the session starts, malachi clones the project into a new temporary
+directory (`malachi-work-*`): an APFS clone on macOS, `cp -a
+--reflink=auto` on Linux. (The first plan put it under malachi's home,
+which the sandbox hides.) The clone is mounted read-write into
 the VM **at the project's own path**: if malachi starts in
 `/Users/you/src/foo`, the VM sees the clone at `/Users/you/src/foo`. Paths in
 command output, errors, session files and the model's context then match the
 host, and nothing translates them.
 
 File tools (`read`, `write`, `edit`, `grep`) run on the host against the
-clone, with today's policy checks. Only commands run in the VM. Both work on
-the clone.
+clone, with today's policy checks, and every host read and write in the
+clone goes through an `os.Root`, so a link the VM plants leads nowhere.
+Only commands run in the VM. Both work on the clone.
 
-Ignored build folders (`node_modules`, `.venv`, `target` and the like) are
-not cloned: the host's copies hold macOS binaries that would not run in the
-Linux guest. Each becomes a volume for the project that lives only in the VM,
-persists between sessions and never comes back.
+Ignored build folders (`node_modules`, `.venv`, `target` and the like, and
+those `vmVolumes` names) are volumes of the VM's own: the host's copies hold
+macOS binaries that would not run in the Linux guest. Each is mounted over
+the clone's copy, persists between sessions and never comes back. On macOS
+the clone still holds the host's copy, since an APFS clone of it is free;
+on Linux the clone is made without the folders the sync skips whole.
 
-When the session starts, malachi also records what the clone holds (a
-manifest of each file's size and hash, or a second clone). The sync below
-compares against that record.
+When the session starts, malachi also records what each side holds: each
+file's mode, size, modification time, inode and link target, for every
+path but `.git` and those git ignores. The sync below compares against
+that record.
 
 ### Changes come back when a run settles
 
@@ -117,25 +124,32 @@ record, the clone and the real project.
   manifests' script sections. The list is the user's to extend in settings.
 
 Changes that can come back do, even when others wait. What waits is reported
-as a session event, like `GitHooksChangedEvent`, that every frontend shows
-and answers. The rule belongs to `coding.Session`, so `rpc` and `acp` get it
-too.
+as a session event (`WorkspaceSyncedEvent`) that every frontend shows;
+`/changes` shows each held change's diff, made by malachi from both sides'
+files rather than by git, and `/apply` and `/discard` settle them. The rule
+belongs to `coding.Session`, so `rpc` and `acp` get it too.
 
 Before each run, the same comparison goes the other way: what you changed in
 the project since the last sync is applied to the clone, so the VM sees your
 edits in Zed. An edit you make while a command is running is not seen until
 the next run. That is the price of a step between the VM and the project.
 
-### Git comes back by fetch
+### Git comes back as objects, never by running git in the clone
 
 The clone has its own `.git`, so the model can commit, branch and read the
-log as now. Its commits reach the real repository by `git fetch` from the
-clone, which brings over commits and refs and nothing else. Hooks and
-configuration written into the clone's `.git` are never copied, and the hook
-escape is gone instead of being reported after the fact.
+log as now. The first plan was `git fetch` from the clone, but that runs
+git on the clone's configuration, which the model writes. Instead git runs
+only in the project: it reads the clone's objects as data
+(`GIT_ALTERNATE_OBJECT_DIRECTORIES`), `pack-objects` copies the commits
+over, and the clone's refs are read and written as files. Commits come back
+by fast-forward only; otherwise (another branch, a diverged project,
+something staged, a held path touched, review on) they wait under
+`refs/malachi/vm/<branch>`. Hooks and configuration written into the
+clone's `.git` are never copied, and the hook escape is gone instead of
+being reported after the fact.
 
 `.git` is excluded from the file sync. In a directory that is not a git
-repository there is nothing to fetch, and the file sync alone applies.
+repository the file sync alone applies.
 
 ### Review
 
@@ -147,7 +161,10 @@ the model cannot change it: it decides what leaves the VM.
 ### Network
 
 The VM has no network (`--network none`). Its one way out is a proxy malachi
-runs on the host. A host-only network was the first idea, but anything on
+runs on the host. What follows is macOS; on Linux the guest's agent listens
+instead and carries connections over vsock (port 1001).
+
+A host-only network was the first idea, but anything on
 the Mac listening on all interfaces is reachable from one, and closing that
 takes a `pf` rule, so root. Instead a static helper in the VM listens on
 `127.0.0.1:3128` and multiplexes connections (yamux) over the standard
@@ -168,21 +185,24 @@ authority the VM trusts; other HTTPS passes through as a tunnel.
   `homeMount = "rw"`; separate containers with explicit mounts are what this
   plan assumes.
 - **The default kernel** is Kata's 6.18 debug build. Pick and pin one.
-- **Images** are pulled for `linux/arm64` only. A project's toolchains are
+- **Images** are pulled for `linux/arm64` on macOS, and for the computer's
+  own architecture on Linux. A project's toolchains are
   a base image plus setup commands (`vmSetup`, `vmProjects`), run once and
   committed; setup runs with the network, outside the proxy, as the user
   wrote it. A project file cannot name them: the model writes those.
 - **Volumes attach to one VM at a time.** A second session on a project
   gets empty folders instead. Sharing would need a file server in front of
   the volume, or one VM per project that sessions share.
-- **Running as root in the guest.** Tests that expect permission errors
-  passed as root and so failed. Commands should run as an ordinary user
-  matching the host's uid.
 - **Large repositories.** Cloning costs about one metadata operation per file.
   Measure on a repository with 100 000 files before relying on it.
 - **macOS-only work.** `xcodebuild`, `swift build` for Apple platforms and
-  Metal need macOS. Those projects stay on Seatbelt; how a session picks a
-  backend (setting, flag, per project) is to be decided.
+  Metal need macOS. Those projects stay on Seatbelt: VM mode is a flag
+  (`-sandbox vm`) or a setting, and `vmProjects` gives a project its own
+  image and setup, but nothing yet turns VM mode on for some projects only.
+
+Settled since the first plan: commands run as the host's uid and gid in
+the guest, not as root (tests that expect permission errors failed as
+root); plan mode mounts the volumes read-only and the VM's home not at all.
 
 ## Linux
 
@@ -199,7 +219,12 @@ Open on Linux:
   would end that, at the cost of a large download (libkrunfw holds the
   kernel).
 - **The kernel** is libkrunfw's, whatever version is installed.
-- **Clones** are full copies on file systems without reflinks (ext4).
+- **Clones** are full copies on file systems without reflinks (ext4),
+  but for the build folders, which are left out.
+- **`vmSetup` cannot give files to users other than root**, who map to
+  the host user; a subuid mapping would be needed.
+- **A cancelled command's group is killed at once**, with no SIGTERM
+  first as on macOS.
 
 ## Stages
 
@@ -207,7 +232,8 @@ Open on Linux:
    `container exec`, project mounted directly (no clone yet). Shows that
    commands, background jobs and terminals work.
 2. **Clone and sync back.** Clone, record, sync when a run settles, sync in
-   before each run, risky paths and conflicts held as events, git by fetch.
+   before each run, risky paths and conflicts held as events, commits by
+   fast-forward.
 3. **`/review`** and its setting.
 4. **Network proxy**, with credentials added on the host.
 5. **Build-folder volumes and images.**
