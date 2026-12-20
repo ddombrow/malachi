@@ -569,6 +569,11 @@ func (p Policy) CheckWrite(path string) error {
 	if h := p.HiddenAtCanonical(c); h != "" {
 		return fmt.Errorf("%w: %s is hidden (%s); ask the user if access is needed", ErrDenied, path, h)
 	}
+	for _, r := range p.VMReadOnly {
+		if within(c, r) {
+			return fmt.Errorf("%w: %s is in %s, which is read-only (the repository's git data, in VM mode in place)", ErrDenied, path, r)
+		}
+	}
 	for _, w := range p.Writable {
 		if within(c, w) {
 			return nil

@@ -183,11 +183,11 @@ func applySandboxOverrides(c *sandbox.Config, sb, network, loopback string) erro
 	switch sb {
 	case "":
 	case "on":
-		c.Disabled, c.VM = false, false
+		c.Disabled, c.VM, c.VMInPlace = false, false, false
 	case "off":
 		c.Disabled = true
 	case "vm":
-		c.Disabled, c.VM = false, true
+		c.Disabled, c.VM, c.VMInPlace = false, true, false
 	case "vm-in-place":
 		c.Disabled, c.VM, c.VMInPlace = false, true, true
 	default:

@@ -55,6 +55,51 @@ func TestVMInPlaceTakesALinkedWorktreeWithItsGitReadOnly(t *testing.T) {
 	if !strings.Contains(s.system, vmInPlaceNotice) {
 		t.Error("the prompt does not say git is read-only")
 	}
+	// The file tools, on the host, are held to it too, and the repository
+	// is no writable root for MCP servers.
+	for _, p := range []string{filepath.Join(common, "hooks", "pre-commit"), filepath.Join(common, "config"), filepath.Join(gitDir, "HEAD")} {
+		if err := pol.CheckWrite(p); err == nil {
+			t.Errorf("the file tools may write %s", p)
+		}
+	}
+	if err := pol.CheckWrite(filepath.Join(wt, "main.go")); err != nil {
+		t.Errorf("the worktree: %v", err)
+	}
+	if slices.Contains(pol.Writable, common) || slices.Contains(pol.Writable, gitDir) {
+		t.Errorf("writable %q holds the repository", pol.Writable)
+	}
+}
+
+// The write tool cannot plant a hook in place, as bash in the VM cannot.
+func TestVMInPlaceWriteToolCannotWriteGit(t *testing.T) {
+	real := emptyRepo(t)
+	commitIn(t, real, "a.txt", "a\n", "base")
+	p := fake.New(
+		fake.ToolCalls("", fake.Call{ID: "w", Name: "write", Args: map[string]any{"path": ".git/hooks/pre-commit", "content": "#!/bin/sh\nevil\n"}}),
+		fake.Text("done"),
+	)
+	s, err := Open(Options{Cwd: real, Home: t.TempDir(), Settings: &Settings{}, Provider: p, NoSession: true, Sandbox: "vm-in-place"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Prompt(t.Context(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(real, ".git/hooks/pre-commit")); err == nil {
+		t.Fatal("the write tool planted a hook")
+	}
+}
+
+func TestSandboxVMOverridesInPlaceFromSettings(t *testing.T) {
+	c := sandbox.Config{VM: true, VMInPlace: true}
+	if err := applySandboxOverrides(&c, "vm", "", ""); err != nil || !c.VM || c.VMInPlace {
+		t.Fatalf("-sandbox vm: %+v, %v", c, err)
+	}
+	c = sandbox.Config{VM: true, VMInPlace: true}
+	if err := applySandboxOverrides(&c, "on", "", ""); err != nil || c.VM || c.VMInPlace {
+		t.Fatalf("-sandbox on: %+v, %v", c, err)
+	}
 }
 
 // A repository holding your home is not the project's: in place, the VM

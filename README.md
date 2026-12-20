@@ -1482,7 +1482,11 @@ run in the VM, behind its proxy, with its image, setup and volumes. The
 repository's git directories (a worktree's, and the repository it belongs
 to) are read-only in the VM, so it cannot write the hooks and configuration
 git runs on your computer: git there can show status, logs and diffs, but
-not commit. Two things it cannot cover:
+not commit. The file tools are held to the same, and a git directory
+outside the project is no writable root for MCP servers; one inside the
+project stays writable to them on Linux, where Landlock cannot carve it
+out of the project, and the watch on what git runs reports it. Two things
+it cannot cover:
 
 - A linked worktree's `.git` is a file inside the project, which the VM can
   replace with a directory of its own. Run git on the host there with

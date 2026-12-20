@@ -1,6 +1,8 @@
 package coding
 
 import (
+	"slices"
+
 	"github.com/ddombrow/malachi/sandbox"
 )
 
@@ -28,6 +30,18 @@ func configureInPlace(pol *sandbox.Policy, cwd string, settings *Settings) {
 	// (projectTop passes over it) is none of the VM's business.
 	if repo, ok := findRepo(cwd); ok && repo.Top == top {
 		pol.VMReadOnly = repo.GitDirs
+		// Read-only for the file tools too (Policy.CheckWrite), and not
+		// writable for MCP servers on the host: a git directory outside the
+		// project (a linked worktree's repository) stops being a writable
+		// root. One inside the project stays writable to them under the
+		// project's root, as the operating system's sandbox cannot carve
+		// it out (on Linux); the watch on what git runs still reports it.
+		pol.Writable = slices.DeleteFunc(pol.Writable, func(w string) bool { return slices.Contains(repo.GitDirs, w) })
+		for _, g := range repo.GitDirs {
+			if !slices.Contains(pol.Readable, g) {
+				pol.Readable = append(pol.Readable, g)
+			}
+		}
 	}
 	image, setup, volumes := settings.vmProject(top)
 	if image != "" {
