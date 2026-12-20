@@ -223,8 +223,13 @@ Open on Linux:
   but for the build folders, which are left out.
 - **`vmSetup` cannot give files to users other than root**, who map to
   the host user; a subuid mapping would be needed.
-- **A cancelled command's group is killed at once**, with no SIGTERM
-  first as on macOS.
+
+Stopping commands: each command in the Linux VM runs in a cgroup of its
+own. A cancelled one gets SIGTERM and two seconds (vmproto.StopGrace)
+before the cgroup is killed, so what left its process group (setsid, a
+daemon) is stopped with it. On macOS a command is still stopped by its
+process group, as `container exec` gives malachi no way into the VM's
+cgroups.
 
 ## Stages
 

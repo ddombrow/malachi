@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -150,6 +151,58 @@ func TestVMCancelKillsWhatTheCommandStarted(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("still running in the VM after cancel:\n%s", out)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// A stopped command is asked first: it gets SIGTERM, and time to act on
+// it, before it is killed. What left its process group is stopped too
+// (Linux, where each command has a cgroup).
+func TestVMCancelAsksFirstAndReachesWhatLeftTheGroup(t *testing.T) {
+	project := Canonical(t.TempDir())
+	vm := startTestVM(t, VMSpec{Mounts: []VMMount{{Path: project}}})
+	ctx, cancel := context.WithCancel(context.Background())
+	script := `trap 'echo asked > stopped; exit 3' TERM; echo > ready; while :; do sleep 0.1; done`
+	if runtime.GOOS == "linux" {
+		script = `setsid sleep 303 & ` + script
+	}
+	cmd, err := vm.Command(ctx, project, nil, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; ; i++ {
+		if _, err := os.Stat(filepath.Join(project, "ready")); err == nil {
+			break
+		}
+		if i > 200 {
+			t.Fatal("the command never started")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	start := time.Now()
+	cancel()
+	_ = cmd.Wait()
+	if b, err := os.ReadFile(filepath.Join(project, "stopped")); err != nil || string(b) != "asked\n" {
+		t.Fatalf("the command was not asked to stop: %q, %v", b, err)
+	}
+	if took := time.Since(start); took > 4*time.Second {
+		t.Errorf("stopping took %v, though the command left at once", took)
+	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		out, _ := vmRun(t, vm, "/", nil, "ps -o args")
+		if !strings.Contains(out, "sleep 303") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("what left the process group still runs after the stop:\n%s", out)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

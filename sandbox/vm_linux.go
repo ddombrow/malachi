@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -350,8 +351,9 @@ type execRequest struct {
 // Command returns a command that runs script with v's shell in dir, inside
 // v, with env (adjusted by vmEnv). It is malachi again, as the command's
 // client on the host (runExecClient), in a process group of its own, as
-// the host sandbox's commands are; ending it, or its group, ends what the
-// command started in the VM.
+// the host sandbox's commands are. Cancelling it asks the command to stop:
+// what the command started in the VM gets SIGTERM, and is killed after
+// vmproto.StopGrace. Killing the client stops it so too.
 func (v *VM) Command(ctx context.Context, dir string, env []string, script string) (*exec.Cmd, error) {
 	if g := v.spec.guestPath(dir); g != "" {
 		dir = g
@@ -376,14 +378,17 @@ func (v *VM) Command(ctx context.Context, dir string, env []string, script strin
 	cmd := exec.CommandContext(ctx, self)
 	cmd.Env = []string{vmExecEnv + "=" + path}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 2 * time.Second
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// Past the grace, and the moment the VM takes to say so, the client
+	// is killed: the VM stops the command when it hangs up.
+	cmd.WaitDelay = vmproto.StopGrace + 3*time.Second
 	return cmd, nil
 }
 
 // runExecClient is a command's client: it sends the request at path to
-// the VM and passes on the command's output and exit status. When it is
-// killed, the VM kills the command. It returns the exit status.
+// the VM and passes on the command's output and exit status. SIGTERM or
+// SIGINT asks the VM to stop the command, whose output and status still
+// come. It returns the exit status.
 func runExecClient(path string) int {
 	fail := func(err error) int {
 		fmt.Fprintln(os.Stderr, "malachi:", err)
@@ -398,7 +403,14 @@ func runExecClient(path string) int {
 	if err := json.Unmarshal(b, &req); err != nil {
 		return fail(err)
 	}
-	code, err := execOver(req.Sock, req.Request, os.Stdout, os.Stderr)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	stop := make(chan struct{})
+	go func() {
+		<-signals
+		close(stop)
+	}()
+	code, err := execOver(req.Sock, req.Request, os.Stdout, os.Stderr, stop)
 	if err != nil {
 		return fail(err)
 	}
@@ -406,8 +418,9 @@ func runExecClient(path string) int {
 }
 
 // execOver runs req in the VM taking commands at sock, passing on its
-// output, and returns its exit status.
-func execOver(sock string, req vmproto.Request, stdout, stderr io.Writer) (int, error) {
+// output, and returns its exit status. Closing stop (nil for never) asks
+// the VM to stop the command.
+func execOver(sock string, req vmproto.Request, stdout, stderr io.Writer, stop <-chan struct{}) (int, error) {
 	var c net.Conn
 	var err error
 	for range 20 {
@@ -423,6 +436,17 @@ func execOver(sock string, req vmproto.Request, stdout, stderr io.Writer) (int, 
 	line, _ := json.Marshal(req)
 	if _, err := c.Write(append(line, '\n')); err != nil {
 		return 0, err
+	}
+	if stop != nil {
+		ended := make(chan struct{})
+		defer close(ended)
+		go func() {
+			select {
+			case <-stop:
+				_, _ = c.Write([]byte{0}) // anything more is a stop (vmproto.StopGrace)
+			case <-ended:
+			}
+		}()
 	}
 	for {
 		kind, data, err := vmproto.ReadFrame(c)
@@ -449,7 +473,7 @@ func (v *VM) Close() error {
 	if v.sess != nil {
 		done := make(chan struct{})
 		go func() {
-			_, _ = execOver(v.cmdSock, vmproto.Request{Shutdown: true}, io.Discard, io.Discard)
+			_, _ = execOver(v.cmdSock, vmproto.Request{Shutdown: true}, io.Discard, io.Discard, nil)
 			close(done)
 		}()
 		select {

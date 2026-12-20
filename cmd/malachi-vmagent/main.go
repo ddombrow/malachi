@@ -120,6 +120,7 @@ func setup(cfg vmproto.Config) (string, error) {
 			return "", fmt.Errorf("%s: %w", m.target, err)
 		}
 	}
+	setupCgroups(in)
 	for _, m := range cfg.Mounts {
 		var flags uintptr
 		if m.ReadOnly {
@@ -333,9 +334,9 @@ func (f frameWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// serveCommand runs one command, as its request asks, in a process group
-// of its own, which is killed if malachi hangs up first (the command was
-// cancelled).
+// serveCommand runs one command, as its request asks, in a cgroup and a
+// process group of its own. Anything more from malachi, or its hanging
+// up, before the command ends stops it (vmproto.StopGrace).
 func serveCommand(c net.Conn, cfg vmproto.Config) {
 	defer c.Close()
 	br := bufio.NewReader(c)
@@ -361,6 +362,11 @@ func serveCommand(c net.Conn, cfg vmproto.Config) {
 	cmd.Stderr = frameWriter{&mu, c, vmproto.Stderr}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: uint32(cfg.UID), Gid: uint32(cfg.GID), NoSetGroups: true}}
 	cmd.WaitDelay = 2 * time.Second
+	cg, cgErr := newCgroup()
+	if cgErr == nil {
+		defer cg.close()
+		cmd.SysProcAttr.UseCgroupFD, cmd.SysProcAttr.CgroupFD = true, cg.fd
+	}
 	status := 0
 	if err := cmd.Start(); err != nil {
 		mu.Lock()
@@ -369,16 +375,42 @@ func serveCommand(c net.Conn, cfg vmproto.Config) {
 		status = 127
 	} else {
 		done := make(chan struct{})
+		stopped := make(chan struct{})
+		var state sync.Mutex
+		finished, stopping := false, false
 		go func() {
-			_, _ = io.Copy(io.Discard, br) // returns when malachi hangs up
+			defer close(stopped)
+			// Returns on a byte from malachi, or its hanging up.
+			_, _ = br.ReadByte()
+			state.Lock()
+			if finished {
+				state.Unlock()
+				return
+			}
+			stopping = true
+			state.Unlock()
+			if cg != nil {
+				cg.stop(vmproto.StopGrace)
+				return
+			}
+			_ = unix.Kill(-cmd.Process.Pid, unix.SIGTERM)
 			select {
 			case <-done:
-			default:
-				_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
+			case <-time.After(vmproto.StopGrace):
 			}
+			_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
 		}()
 		_ = cmd.Wait()
 		close(done)
+		state.Lock()
+		finished = true
+		wait := stopping
+		state.Unlock()
+		if wait {
+			// A stop under way finishes first: what the command left is
+			// gone before its exit is told, and before its cgroup goes.
+			<-stopped
+		}
 		ws, _ := cmd.ProcessState.Sys().(syscall.WaitStatus)
 		switch {
 		case ws.Signaled():

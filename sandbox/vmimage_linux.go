@@ -264,7 +264,7 @@ func setupImage(ctx context.Context, store, ref, base string, setup []string, no
 			var out limitedTail
 			code, err := execOver(v.cmdSock, vmproto.Request{
 				Argv: []string{v.shell, "-c", c}, Dir: "/", Env: overEnv(baseEnv, []string{"HOME=/root"}),
-			}, &out, &out)
+			}, &out, &out, nil)
 			if err == nil && code != 0 {
 				err = fmt.Errorf("exit status %d", code)
 			}

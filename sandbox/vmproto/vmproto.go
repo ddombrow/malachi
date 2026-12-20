@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"time"
 )
 
 // The vsock ports of the agent's connections.
@@ -69,6 +70,13 @@ type Hello struct {
 	Shell string `json:"shell,omitempty"`
 	Error string `json:"error,omitempty"`
 }
+
+// StopGrace is how long a command's processes have to exit, once asked,
+// before they are killed. After a command's Request line, anything more
+// from the host, or its hanging up, asks the command to stop: the agent
+// sends SIGTERM to everything it started, and kills what is left after
+// StopGrace. Its exit status still comes, as for a command that ended.
+const StopGrace = 2 * time.Second
 
 // Request is a command to run, as the Config's user (never one the request
 // names: anything in the VM can connect to the agent), or, with Shutdown,
