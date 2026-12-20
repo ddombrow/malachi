@@ -94,7 +94,11 @@ type Policy struct {
 	// runs outside the VM.
 	VMInPlace  bool
 	VMReadOnly []string
-	Writable   []string // roots under which writes are allowed
+	// VMEnv are variables every command in the VM gets, NAME=value, over
+	// its own: stand-ins for credentials the VM's proxy adds, so tools
+	// that want a token in the environment run. From the user's settings.
+	VMEnv    []string
+	Writable []string // roots under which writes are allowed
 	// Private directories (the user's home) are readable only under a
 	// Readable or Writable root. Everything outside them stays readable:
 	// commands need the system's files to run at all, and private data

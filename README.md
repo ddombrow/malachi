@@ -1500,6 +1500,27 @@ certificate of an authority malachi makes for the session, which the VM
 trusts (`SSL_CERT_FILE` and its kin name the bundle). Other hosts' HTTPS
 passes through unread.
 
+Some tools will not start without a token in their environment. `env`
+gives every command in the VM that variable, set to a stand-in worth
+nothing anywhere (`malachi-proxy-adds-the-credential`, over any value of
+yours passed to commands): the tool sends it, and the proxy sets the
+header in its place. `basic` names a user, and the header becomes HTTP
+Basic authentication of that user with `value` as the password, as git
+over HTTPS sends it (`header` is `Authorization` unless named). For `gh`,
+and for git that may fetch the project but not push it:
+
+```json
+{ "sandbox": { "credentials": [
+  { "host": "api.github.com", "header": "Authorization", "value": "Bearer ${GITHUB_TOKEN}",
+    "env": "GH_TOKEN", "paths": ["/repos/you/project"] },
+  { "host": "github.com", "basic": "x-access-token", "value": "${GITHUB_TOKEN}",
+    "methods": ["GET", "POST"], "paths": ["/you/project.git/info/refs", "/you/project.git/git-upload-pack"] }
+] } }
+```
+
+git fetches with a POST to `git-upload-pack` and pushes with one to
+`git-receive-pack`, so listing the paths is what keeps a push out.
+
 The git tool runs in the VM too: the clone's repository is the VM's to
 configure, and its configuration can name programs git runs. MCP servers
 and scripts' other tool calls run on your computer under the sandbox as

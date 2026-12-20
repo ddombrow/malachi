@@ -64,7 +64,9 @@ type VMSpec struct {
 	// kept, by Image and Setup, so they run once.
 	Setup []string
 	// Volumes are disks of the VM's own, at paths in the VM.
-	Volumes  []VMVolume
+	Volumes []VMVolume
+	// Env are variables every command gets, over its own (Policy.VMEnv).
+	Env      []string
 	UID, GID int
 }
 
@@ -139,6 +141,9 @@ func (s VMSpec) Key() string {
 	}
 	for _, v := range s.Volumes {
 		fmt.Fprintf(h, "v%s\x00%s\x00%t\x00", v.Name, v.Path, v.ReadOnly)
+	}
+	for _, e := range s.Env {
+		fmt.Fprintf(h, "e%s\x00", e)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -226,6 +231,7 @@ func VMSpecFor(p Policy) (VMSpec, error) {
 		}
 	}
 	spec.Setup = slices.Clone(p.VMSetup)
+	spec.Env = slices.Clone(p.VMEnv)
 	for _, v := range p.VMVolumes {
 		target := VMHome
 		if v.Path != "" {

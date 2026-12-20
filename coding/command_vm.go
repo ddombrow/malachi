@@ -48,7 +48,7 @@ func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home str
 	if err := o.VM.check(); err != nil {
 		return res, err
 	}
-	creds, err := settings.credentials()
+	creds, standIns, err := settings.credentials()
 	if err != nil {
 		return res, err
 	}
@@ -80,6 +80,7 @@ func runInVM(ctx context.Context, o CommandOptions, settings *Settings, home str
 		pol = sandbox.Build(cfg)
 		work.configureVM(&pol, settings, o.VM)
 	}
+	pol.VMEnv = standIns
 
 	jobsDir, err := os.MkdirTemp("", "malachi-exec-vm-")
 	if err != nil {

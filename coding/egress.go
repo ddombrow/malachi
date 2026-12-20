@@ -1,8 +1,11 @@
 package coding
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -54,27 +57,62 @@ type CredentialSetting struct {
 	Value   string   `json:"value"`
 	Methods []string `json:"methods,omitempty"`
 	Paths   []string `json:"paths,omitempty"`
+	// Basic, a user name, makes the header HTTP Basic authentication of
+	// that user with Value as the password, as git over HTTPS sends it;
+	// Header is Authorization unless named.
+	Basic string `json:"basic,omitempty"`
+	// Env names a variable every command in the VM gets, set to a
+	// stand-in (CredentialStandIn): a tool that will not start without a
+	// token in its environment (gh with GH_TOKEN, an SDK) then sends the
+	// stand-in, and the proxy puts the real one in its place. The VM
+	// never holds the credential either way.
+	Env string `json:"env,omitempty"`
 }
+
+// CredentialStandIn is what a credential's Env variable holds in the VM.
+// It is worth nothing anywhere: the proxy sets the header the
+// credential names, whatever the request held.
+const CredentialStandIn = "malachi-proxy-adds-the-credential"
+
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // credentials are the settings' credentials as the proxy takes them, or
 // what is wrong with one: no host or header, or a value that comes out
 // empty (its variable is not set), which would only fail later as a
 // refusal from the host.
-func (s *Settings) credentials() ([]egress.Credential, error) {
-	var out []egress.Credential
+//
+// env are the stand-ins commands in the VM get, NAME=value
+// (sandbox.Policy.VMEnv).
+func (s *Settings) credentials() (creds []egress.Credential, env []string, err error) {
 	for i, c := range s.Sandbox.Credentials {
 		v := os.ExpandEnv(c.Value)
-		switch {
-		case c.Host == "" || c.Header == "":
-			return nil, fmt.Errorf("sandbox.credentials[%d] needs a host and a header", i)
-		case strings.HasPrefix(c.Host, "@"):
-			return nil, fmt.Errorf("sandbox.credentials[%d]: %s is a preset of many hosts, some anyone can serve from; name the host the credential is for", i, c.Host)
-		case strings.TrimSpace(v) == "":
-			return nil, fmt.Errorf("sandbox.credentials[%d] (%s): the value %q is empty; set the variables it names (in malachi's .env, say)", i, c.Host, c.Value)
+		header := c.Header
+		if header == "" && c.Basic != "" {
+			header = "Authorization"
 		}
-		out = append(out, egress.Credential{Host: c.Host, Header: c.Header, Value: v, Methods: c.Methods, Paths: c.Paths})
+		switch {
+		case c.Host == "" || header == "":
+			return nil, nil, fmt.Errorf("sandbox.credentials[%d] needs a host and a header", i)
+		case strings.HasPrefix(c.Host, "@"):
+			return nil, nil, fmt.Errorf("sandbox.credentials[%d]: %s is a preset of many hosts, some anyone can serve from; name the host the credential is for", i, c.Host)
+		case strings.TrimSpace(v) == "":
+			return nil, nil, fmt.Errorf("sandbox.credentials[%d] (%s): the value %q is empty; set the variables it names (in malachi's .env, say)", i, c.Host, c.Value)
+		case strings.Contains(c.Basic, ":"):
+			return nil, nil, fmt.Errorf("sandbox.credentials[%d] (%s): the basic user %q holds a colon, which ends a user name there", i, c.Host, c.Basic)
+		case c.Env != "" && !envNamePattern.MatchString(c.Env):
+			return nil, nil, fmt.Errorf("sandbox.credentials[%d] (%s): env %q is not a variable name", i, c.Host, c.Env)
+		case c.Env != "" && sandbox.VMSetsEnv(c.Env):
+			return nil, nil, fmt.Errorf("sandbox.credentials[%d] (%s): env %s is a variable the VM sets itself", i, c.Host, c.Env)
+		}
+		if c.Basic != "" {
+			v = "Basic " + base64.StdEncoding.EncodeToString([]byte(c.Basic+":"+v))
+		}
+		creds = append(creds, egress.Credential{Host: c.Host, Header: header, Value: v, Methods: c.Methods, Paths: c.Paths})
+		if c.Env != "" && !slices.Contains(env, c.Env+"="+CredentialStandIn) {
+			env = append(env, c.Env+"="+CredentialStandIn)
+		}
 	}
-	return out, nil
+	return creds, env, nil
 }
 
 // netOut is the way out of a jobManager's VMs. Its proxy lasts as long

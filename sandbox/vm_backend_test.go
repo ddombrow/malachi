@@ -222,6 +222,16 @@ func TestVMEnv(t *testing.T) {
 	if !slices.Contains(got, "HTTPS_PROXY=http://"+VMProxy) || !slices.Contains(got, "https_proxy=http://"+VMProxy) || !slices.Contains(got, "SSL_CERT_FILE="+vmBundlePath) {
 		t.Fatalf("with a way out, vmEnv = %q", got)
 	}
+	// The spec's own win over the command's.
+	spec.Env = []string{"GH_TOKEN=stand-in"}
+	if got = vmEnv(spec, append(env, "GH_TOKEN=real"), true); !slices.Contains(got, "GH_TOKEN=stand-in") || slices.Contains(got, "GH_TOKEN=real") {
+		t.Fatalf("with a stand-in, vmEnv = %q", got)
+	}
+	for name, sets := range map[string]bool{"https_proxy": true, "SSL_CERT_FILE": true, "NODE_EXTRA_CA_CERTS": true, "HOME": true, "GH_TOKEN": false, "NPM_TOKEN": false} {
+		if VMSetsEnv(name) != sets {
+			t.Errorf("VMSetsEnv(%s) = %t", name, !sets)
+		}
+	}
 }
 
 func TestVMMountsAtAnotherPath(t *testing.T) {

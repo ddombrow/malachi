@@ -286,3 +286,22 @@ func TestVMImageAndSetupFromFlags(t *testing.T) {
 		t.Fatalf("exit %d, %v: %q", res.ExitCode, err, out.String())
 	}
 }
+
+// A credential's env gives commands in the VM a stand-in, over a token of
+// the host's passed to them, and nothing outside the VM.
+func TestCredentialStandInInTheVM(t *testing.T) {
+	requireVM(t)
+	t.Setenv("GH_TOKEN", "the-hosts-own")
+	t.Setenv("MALACHI_TEST_TOKEN", "s3cret")
+	settings := &Settings{}
+	settings.Sandbox.VMImage = "alpine:3.22"
+	settings.Sandbox.Credentials = []CredentialSetting{{Host: "api.github.com", Header: "Authorization", Value: "Bearer ${MALACHI_TEST_TOKEN}", Env: "GH_TOKEN"}}
+	var out bytes.Buffer
+	res, err := RunCommand(t.Context(), CommandOptions{
+		Cwd: sandbox.Canonical(t.TempDir()), Home: t.TempDir(), Settings: settings, Sandbox: "vm-in-place", Output: &out,
+		Env: []string{"GH_TOKEN"},
+	}, "sh", "-c", `echo "$GH_TOKEN"; env | grep -c s3cret`)
+	if err != nil || out.String() != CredentialStandIn+"\n0\n" {
+		t.Fatalf("exit %d, %v: %q", res.ExitCode, err, out.String())
+	}
+}

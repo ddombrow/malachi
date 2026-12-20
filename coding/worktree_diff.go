@@ -77,7 +77,7 @@ func (s *Session) WorkingTreeDiff(ctx context.Context) (WorkingTreeDiff, error) 
 // clone's roots the project's again, every root read-only, no network.
 func hostReadPolicy(pol sandbox.Policy, toReal func(string) string) sandbox.Policy {
 	pol.VM, pol.VMImage, pol.VMPaths, pol.VMSetup, pol.VMVolumes = false, "", nil, nil, nil
-	pol.VMInPlace, pol.VMReadOnly = false, nil
+	pol.VMInPlace, pol.VMReadOnly, pol.VMEnv = false, nil, nil
 	pol.Network = false
 	var readable []string
 	for _, r := range slices.Concat(pol.Readable, pol.Writable) {

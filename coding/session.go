@@ -473,8 +473,12 @@ func Open(opts Options) (_ *Session, err error) {
 		configureInPlace(&s.sandbox, cwd, opts.Settings, opts.VM)
 	}
 	toolOpts := opts.Settings.ToolOptions()
-	if s.credentials, err = opts.Settings.credentials(); err != nil {
+	var standIns []string
+	if s.credentials, standIns, err = opts.Settings.credentials(); err != nil {
 		return nil, err
+	}
+	if s.sandbox.VM {
+		s.sandbox.VMEnv = standIns
 	}
 	s.netHosts = toolOpts.FetchHosts
 	toolOpts.SpillDir = s.spillDir

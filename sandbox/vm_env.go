@@ -34,6 +34,16 @@ var egressEnv = []string{
 	"GIT_SSL_CAINFO=" + vmBundlePath, "NODE_EXTRA_CA_CERTS=" + vmCAPath,
 }
 
+// VMSetsEnv is whether the VM sets the variable name itself, for its way
+// out or its paths, so a stand-in (Policy.VMEnv) may not.
+func VMSetsEnv(name string) bool {
+	up := strings.ToUpper(name)
+	if slices.Contains(hostOnlyEnv, up) || slices.Contains(proxyEnv, up) || up == "NODE_USE_ENV_PROXY" {
+		return true
+	}
+	return slices.ContainsFunc(egressEnv, func(kv string) bool { return strings.HasPrefix(strings.ToUpper(kv), up+"=") })
+}
+
 // vmEnv is env as a command in a VM made with spec gets it: host paths
 // dropped unless the VM sees them (plan mode's temp directory), HOME the
 // VM's own, the host's proxies dropped, the VM's way out named when it has
@@ -56,6 +66,13 @@ func vmEnv(spec VMSpec, env []string, egress bool) []string {
 			}
 			kv = name + "=" + g
 		}
+		out = append(out, kv)
+	}
+	// The spec's own come after the command's, so they win, and before
+	// the VM's way out, which they cannot name (VMSetsEnv).
+	for _, kv := range spec.Env {
+		name, _, _ := strings.Cut(kv, "=")
+		out = slices.DeleteFunc(out, func(o string) bool { return strings.HasPrefix(o, name+"=") })
 		out = append(out, kv)
 	}
 	if egress {
