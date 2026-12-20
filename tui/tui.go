@@ -678,8 +678,8 @@ func (m *model) handleEvent(e any) tea.Cmd {
 			return m.printDim(ev.Notice())
 		}
 		return nil
-	case coding.GitHooksChangedEvent:
-		notice := ev.Notice()
+	case coding.GitHooksChangedEvent, coding.ProjectFilesChangedEvent:
+		notice := ev.(interface{ Notice() string }).Notice()
 		return m.print(func(r *renderer) string {
 			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
 		})

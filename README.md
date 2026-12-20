@@ -17,9 +17,10 @@ events, and sessions, and reads tau session files.
 > But it is a fence, not a VM:
 >
 > - Inside the project the model can delete or rewrite anything, including
->   `.git/hooks`, which run outside the sandbox when *you* next use git.
->   malachi warns you when a command changes what git would run (see
->   below), but it cannot stop it.
+>   `.git/hooks`, which run outside the sandbox when *you* next use git,
+>   and files that other tools run, such as `.envrc`, editor tasks and the
+>   `Makefile`. malachi warns you when a command changes these (see below),
+>   but it cannot stop it. VM mode holds them back instead.
 > - Everything a tool returns is sent to your model provider, network on or
 >   off, and with the network on whatever a command can read it can send
 >   anywhere.
@@ -317,7 +318,10 @@ changed its tools or went stale; carries `mcp` as `get_state` does),
 `get_state` does), `code_mode_changed` (carries `codeMode` as `get_state`
 does), `plan_mode_changed` (carries `planMode`), `git_hooks_changed` (a
 command changed what git runs outside the sandbox; carries `repo` and
-`changes`), `run_limit_reached` (a run stopped at one of its
+`changes`), `project_files_changed` (a command changed files in the project
+that run outside the sandbox, such as `.envrc` or the `Makefile`; carries
+`dir` and `changes`, each `added`, `changed` or `removed` and a path),
+`run_limit_reached` (a run stopped at one of its
 [limits](#run-limits); carries `limit`, `message`, `limits` and `spent`),
 `answer` (the [answer](#structured-answers) of a run that asked for one, or
 why there is none) and `agent_settled` (all work for a prompt is done).
@@ -1262,6 +1266,25 @@ What it does not stop:
   branches and `user.email`, pass quietly. It warns after the fact, so look
   before you next run git there. A background job that keeps running can
   change things between those looks.
+
+  Other files in the project run outside the sandbox too, when you or another
+  tool use it: `.envrc` (direnv), editor and agent settings (`.vscode/`,
+  `.zed/`, `.idea/`, `.claude/`, `.mcp.json`, `AGENTS.md`), CI and hook
+  managers, `Makefile` and its kin, cargo's and mise's configuration, and
+  `package.json` scripts. These are the files VM mode holds
+  (`"vmHeldPaths"` adds to them here too), and malachi watches them the same
+  way: added, changed or removed, as a file or a link, it warns, naming
+  them. A change to `package.json` counts only in its scripts,
+  `packageManager` or `gypfile`. What you change between runs is yours and
+  passes quietly, unless a background job is running. The folders the list
+  names (`.vscode/`, `.github/workflows/`, `.cargo/` and the like) are read
+  first, and one too large to read (over 10 000 entries) is reported as
+  such, as is a top folder of over 50 000. The rest of the project is read after, passing over dependency and
+  build folders (`node_modules`, `.venv`, `target` and the like) and any
+  folder too large to read, and stops after 50 000 entries, so in a larger
+  tree (a session started in your home directory) the rest goes unwatched.
+  After a tool call the look runs in the background; when a run finishes,
+  the warning comes before the run is over.
 - **Anything readable and not hidden** can be read: everything outside your
   home directory, and the readable directories inside it. With the network
   on it can be sent somewhere. Whatever a tool returns is sent to the model

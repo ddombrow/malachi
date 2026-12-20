@@ -517,35 +517,39 @@ var runningKeys = []string{"scripts", "packagemanager", "gypfile"}
 // written, so one file could read as unchanged here and run something
 // new there.
 func packageRunsDiffer(a, b []byte) bool {
-	keys := func(data []byte) ([]string, bool) {
-		if data == nil {
-			return nil, true
-		}
-		dec := json.NewDecoder(bytes.NewReader(data))
-		if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+	ka, okA := packageRunning(a)
+	kb, okB := packageRunning(b)
+	return !okA || !okB || !slices.Equal(ka, kb)
+}
+
+// packageRunning is what in a package.json (nil: none) makes npm and its
+// kin run things: each of runningKeys present, as written, with its value,
+// in order. It is false when the file cannot be read as an object.
+func packageRunning(data []byte) ([]string, bool) {
+	if data == nil {
+		return nil, true
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	var out []string
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
 			return nil, false
 		}
-		var out []string
-		for dec.More() {
-			t, err := dec.Token()
-			if err != nil {
-				return nil, false
-			}
-			k, _ := t.(string)
-			var v any
-			if err := dec.Decode(&v); err != nil {
-				return nil, false
-			}
-			if slices.Contains(runningKeys, strings.ToLower(k)) {
-				canon, _ := json.Marshal(v)
-				out = append(out, k+"\x00"+string(canon))
-			}
+		k, _ := t.(string)
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, false
 		}
-		return out, true
+		if slices.Contains(runningKeys, strings.ToLower(k)) {
+			canon, _ := json.Marshal(v)
+			out = append(out, k+"\x00"+string(canon))
+		}
 	}
-	ka, okA := keys(a)
-	kb, okB := keys(b)
-	return !okA || !okB || !slices.Equal(ka, kb)
+	return out, true
 }
 
 // copyLocked makes rel under to what it is under from: a copy, or gone.

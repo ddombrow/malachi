@@ -282,6 +282,12 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 	if ctx.Err() != nil {
 		return
 	}
+	// What changed in the watched files while no command ran is yours, not
+	// a command's: it is taken as it stands, unless a background job may
+	// have made it.
+	if !s.jobs.anyRunning() {
+		s.git.refreshFiles()
+	}
 	// Servers whose tools are offered directly get to start first, so the
 	// run sees their tools.
 	if s.mcp.await(ctx, false) > 0 {

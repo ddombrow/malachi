@@ -433,6 +433,9 @@ func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec)
 		if gc, ok := e.(coding.GitHooksChangedEvent); ok {
 			fmt.Fprintln(os.Stderr, gc.Notice())
 		}
+		if pf, ok := e.(coding.ProjectFilesChangedEvent); ok {
+			fmt.Fprintln(os.Stderr, pf.Notice())
+		}
 		// Held changes wait for /apply, which print mode has not: only the
 		// session's last word, naming the clone kept with them, is shown.
 		if ws, ok := e.(coding.WorkspaceSyncedEvent); ok && ws.Kept != "" {

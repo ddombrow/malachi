@@ -958,3 +958,13 @@ func TestGitHooksWarningIsShown(t *testing.T) {
 		t.Fatalf("warning: %s", out)
 	}
 }
+
+func TestProjectFilesWarningIsShown(t *testing.T) {
+	m := newTestModel(t)
+	out := shown(m, func() tea.Cmd {
+		return m.handleEvent(coding.ProjectFilesChangedEvent{Dir: "/p", Changes: []string{"added .envrc"}})
+	})
+	if !strings.Contains(out, "changed files that run outside the sandbox in /p") || !strings.Contains(out, "added .envrc") {
+		t.Fatalf("warning: %s", out)
+	}
+}

@@ -68,12 +68,9 @@ func (as *acpSession) event(e any) {
 			as.notice("warning", "malachi's proxy refused a connection from the VM", e.Notice())
 		}
 	case coding.GitHooksChangedEvent:
-		if as.sv.clientCaps().Session.Notices != nil {
-			as.update(noticeUpdate{SessionUpdate: "notice", Severity: "warning", Title: "A command changed what git runs outside the sandbox", Description: e.Notice()})
-		} else {
-			// Said in the reply under way, as no other place is seen.
-			as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock("\n\n**" + e.Notice() + "**\n\n")})
-		}
+		as.notice("warning", "A command changed what git runs outside the sandbox", e.Notice())
+	case coding.ProjectFilesChangedEvent:
+		as.notice("warning", "A command changed files that run outside the sandbox", e.Notice())
 	case coding.ThinkingLevelChangedEvent, coding.SandboxChangedEvent, coding.CodeModeChangedEvent, coding.PlanModeChangedEvent:
 		as.update(configOptionUpdate{SessionUpdate: "config_option_update", ConfigOptions: as.configOptions()})
 	case coding.CompactionStartEvent:

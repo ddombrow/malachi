@@ -507,8 +507,15 @@ func Open(opts Options) (_ *Session, err error) {
 	codeMode := mode != CodeModeOff
 	s.git = opts.git
 	if s.git == nil {
-		s.git = newGitWatch(cwd)
+		// In VM mode these files are held, not watched: none of the VM's
+		// changes reach the project unseen.
+		var watched []string
+		if s.work == nil {
+			watched = append(slices.Clone(DefaultHeldPaths), opts.Settings.Sandbox.VMHeldPaths...)
+		}
+		s.git = newGitWatch(cwd, watched)
 	}
+	s.git.bind(s.filesChanged)
 	freshMCP := opts.mcp == nil
 	s.mcp = opts.mcp
 	if freshMCP {
@@ -615,7 +622,7 @@ func Open(opts Options) (_ *Session, err error) {
 	// git runs: look after each tool call, and when a job starts or ends.
 	s.Harness.Subscribe(func(e agent.Event) {
 		if _, ok := e.(*agent.ToolExecutionEndEvent); ok {
-			s.checkGit()
+			s.checkGit(false)
 		}
 	})
 	s.mcp.bind(s.sandboxPolicy, s.mcpChanged, codeMode)
@@ -1154,6 +1161,7 @@ func (s *Session) Close() {
 	if s.jobs != nil {
 		s.jobs.Close()
 	}
+	s.git.close() // nil once handed over
 	if s.work != nil {
 		// What the last commands and jobs left reaches the project, or is
 		// held; a clone holding changes is kept, and named.
@@ -1207,9 +1215,10 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 		s.mcp.bind(s.sandboxPolicy, s.mcpChanged, s.CodeMode().Enabled)
 		s.jobs.bind(s.jobsChanged)
 		s.jobs.bindVM(s.egressRules, s.netEvent, s.vmNoticeEvent)
+		s.git.bind(s.filesChanged)
 		return nil, err
 	}
-	s.mcp, s.jobs, s.work = nil, nil, nil // handed over
+	s.mcp, s.jobs, s.work, s.git = nil, nil, nil, nil // handed over
 	s.Close()
 	return next, nil
 }
@@ -1423,16 +1432,29 @@ func (s *Session) jobsChanged() {
 // changed in what git runs.
 func (s *Session) afterWork() {
 	s.syncWorkspace()
-	s.checkGit()
+	s.checkGit(true)
 }
 
 // checkGit reports what commands changed in what git runs outside the
-// sandbox since the last look. With the sandbox off nothing is confined, so
-// a hook adds nothing a command could not already do, and only the
-// baseline moves.
-func (s *Session) checkGit() {
-	ev, changed := s.git.check()
-	if changed && s.sandboxPolicy().Enabled {
+// sandbox since the last look, and in the project's other files that run
+// outside it: those now when wait is set (a run settles, a job ends), else
+// in the background. With the sandbox off nothing is confined, so a hook
+// adds nothing a command could not already do, and only the baselines
+// move.
+func (s *Session) checkGit(wait bool) {
+	if ev, changed := s.git.check(); changed && s.sandboxPolicy().Enabled {
+		s.emit(ev)
+	}
+	if wait {
+		s.git.checkFiles()
+	} else {
+		s.git.checkFilesSoon()
+	}
+}
+
+// filesChanged reports what a look at the project's files found.
+func (s *Session) filesChanged(ev ProjectFilesChangedEvent) {
+	if s.sandboxPolicy().Enabled {
 		s.emit(ev)
 	}
 }

@@ -218,6 +218,16 @@ func (m *jobManager) start(cwd string, opts ToolOptions, pol sandbox.Policy, com
 	return j, nil
 }
 
+// anyRunning reports whether a job is running; with no manager, none is.
+func (m *jobManager) anyRunning() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runningLocked() > 0
+}
+
 func (m *jobManager) runningLocked() int {
 	n := 0
 	for _, j := range m.jobs {

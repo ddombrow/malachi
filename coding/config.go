@@ -426,7 +426,8 @@ type SandboxSettings struct {
 	VMImage string `json:"vmImage,omitempty"`
 	// VMReview holds every change the session makes in VM mode until you
 	// apply it (/review switches it for a session). VMHeldPaths add to the
-	// paths whose changes always wait for you (DefaultHeldPaths).
+	// paths whose changes always wait for you (DefaultHeldPaths); outside
+	// VM mode, changes to them are reported (projectwatch.go).
 	VMReview    bool     `json:"vmReview,omitempty"`
 	VMHeldPaths []string `json:"vmHeldPaths,omitempty"`
 	// VMSetup are commands run as root, with the network, on VMImage to

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Git runs programs a repository names: hooks, and commands its
@@ -47,15 +48,123 @@ func (e GitHooksChangedEvent) Notice() string {
 	return b.String()
 }
 
-// gitWatch holds the last fingerprint of the repository around cwd.
+// gitWatch holds the last fingerprint of the repository around cwd, and
+// of the project's files that run outside the sandbox (projectwatch.go).
 type gitWatch struct {
 	mu   sync.Mutex
 	cwd  string
 	last gitPrint
+	// root is the project: the repository's working tree, else cwd.
+	// patterns are the files watched there, as heldPath reads them.
+	root      string
+	patterns  []string
+	lastFiles projectPrint
+	// report passes on what a look at the files found: the session's, as
+	// bound; a session the watch is handed to binds its own. After close
+	// nothing is looked at or reported.
+	report func(ProjectFilesChangedEvent)
+	closed bool
+	// scanning is held for a look at the files, from the scan to the
+	// report, so looks report in turn; queued is set while a look in the
+	// background waits to start.
+	scanning sync.Mutex
+	queued   atomic.Bool
 }
 
-func newGitWatch(cwd string) *gitWatch {
-	return &gitWatch{cwd: cwd, last: scanGit(cwd)}
+func newGitWatch(cwd string, patterns []string) *gitWatch {
+	w := &gitWatch{cwd: cwd, last: scanGit(cwd), patterns: patterns}
+	// A repository holding your home (your dotfiles) is not the project:
+	// its files would be your home's.
+	w.root = w.last.top
+	if home, err := os.UserHomeDir(); w.root == "" || err == nil && withinPath(canonicalPath(home), canonicalPath(w.root)) {
+		w.root = cwd
+	}
+	w.lastFiles = scanProject(w.root, patterns)
+	return w
+}
+
+// bind sets where what a look at the files finds is reported.
+func (w *gitWatch) bind(report func(ProjectFilesChangedEvent)) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.report = report
+	w.mu.Unlock()
+}
+
+// close ends the watch on the files, once a look under way has reported.
+func (w *gitWatch) close() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.closed = true
+	w.mu.Unlock()
+	w.scanning.Lock()
+	w.scanning.Unlock() //nolint:staticcheck // waiting for a look under way
+}
+
+// checkFiles looks at the project's watched files again and reports what
+// changed since the last look, if anything, as check does for git. It
+// waits for a look under way, and is the look of any waiting to start.
+func (w *gitWatch) checkFiles() {
+	if w == nil || len(w.patterns) == 0 {
+		return
+	}
+	w.scanning.Lock()
+	defer w.scanning.Unlock()
+	w.queued.Store(false)
+	w.lookLocked(true)
+}
+
+// checkFilesSoon is checkFiles in the background, as a large project takes
+// a moment to look at and the next tool call need not wait for it. Calls
+// made while a look waits to start are that look.
+func (w *gitWatch) checkFilesSoon() {
+	if w == nil || len(w.patterns) == 0 || !w.queued.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		w.scanning.Lock()
+		defer w.scanning.Unlock()
+		// A look waited for since this was asked for has done its work.
+		if w.queued.Swap(false) {
+			w.lookLocked(true)
+		}
+	}()
+}
+
+// refreshFiles takes the files as they are now for the baseline, without
+// reporting: your own edits between runs are not a command's.
+func (w *gitWatch) refreshFiles() {
+	if w == nil || len(w.patterns) == 0 {
+		return
+	}
+	w.scanning.Lock()
+	defer w.scanning.Unlock()
+	w.queued.Store(false)
+	w.lookLocked(false)
+}
+
+// lookLocked scans the files and moves the baseline, reporting what
+// changed when report is set. w.scanning must be held.
+func (w *gitWatch) lookLocked(report bool) {
+	w.mu.Lock()
+	closed := w.closed
+	w.mu.Unlock()
+	if closed {
+		return
+	}
+	now := scanProject(w.root, w.patterns)
+	w.mu.Lock()
+	before := w.lastFiles
+	w.lastFiles = now
+	fn := w.report
+	w.mu.Unlock()
+	if changes := diffProject(before, now); report && len(changes) > 0 && fn != nil {
+		fn(ProjectFilesChangedEvent{Dir: w.root, Changes: changes})
+	}
 }
 
 // check fingerprints the repository again and returns what changed since
