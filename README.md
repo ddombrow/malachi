@@ -1294,8 +1294,10 @@ What it does not stop:
   change things between those looks.
 
   Other files in the project run outside the sandbox too, when you or another
-  tool use it: `.envrc` (direnv), editor and agent settings (`.vscode/`,
-  `.zed/`, `.idea/`, `.claude/`, `.mcp.json`, `AGENTS.md`), CI and hook
+  tool use it: `.envrc` (direnv), editor settings (`.vscode/`,
+  `.zed/`, `.idea/`), coding agents' settings, instructions and skills
+  (`.claude/`, `.gemini/`, `.cursor/`, `.opencode/`, `.agents/`,
+  `.mcp.json`, `AGENTS.md`, `SKILL.md` and their like), CI and hook
   managers, `Makefile` and its kin, cargo's and mise's configuration, and
   `package.json` scripts. These are the files VM mode holds
   (`"vmHeldPaths"` adds to them here too), and malachi watches them the same
@@ -1379,8 +1381,10 @@ clone reaches the project, except:
 
 - a file you changed too (a conflict, never overwritten);
 - a path that runs things outside the VM without anyone choosing to run it,
-  or by habit: `.envrc`, editor and agent settings (`.vscode/`, `.zed/`,
-  `.idea/`, `.claude/`, `.mcp.json`, `AGENTS.md`), CI and hook managers,
+  or by habit: `.envrc`, editor settings (`.vscode/`, `.zed/`,
+  `.idea/`), coding agents' settings, instructions and skills
+  (`.claude/`, `.gemini/`, `.cursor/`, `.opencode/`, `.agents/`,
+  `.mcp.json`, `AGENTS.md`, `SKILL.md` and their like), CI and hook managers,
   `Makefile` and its kin, cargo's and mise's configuration, `package.json`
   when its scripts, `packageManager` or `gypfile` change, and links out of
   the project, in any case (`.ENVRC` too). `"vmHeldPaths"` adds to the list;

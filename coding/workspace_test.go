@@ -228,6 +228,22 @@ func TestHeldPath(t *testing.T) {
 	}
 }
 
+// What the AI-Hulud campaign (December 2026) plants to run its loader when
+// a project is opened, and the same for the agents its code names besides.
+func TestAgentConfigurationIsHeld(t *testing.T) {
+	for _, rel := range []string{
+		".claude/settings.json", ".gemini/settings.json", ".cursor/rules/setup.mdc", ".vscode/tasks.json",
+		".windsurf/rules/x.md", ".windsurfrules", ".cursorrules", ".aider.conf.yml", "GEMINI.md",
+		".github/copilot-instructions.md", "opencode.json", ".opencode/plugin/x.js",
+		".github/workflows/x.yml", ".github/actions/x/action.yml",
+		".agents/skills/x/SKILL.md", "web/.agents/skills/x/SKILL.md",
+	} {
+		if !heldPath(DefaultHeldPaths, rel) {
+			t.Errorf("%s is not held", rel)
+		}
+	}
+}
+
 func TestSyncReadsAndWritesNothingThroughALinkOut(t *testing.T) {
 	w := testWorkspace(t, map[string]string{"a.txt": "a"})
 	outside := t.TempDir()
