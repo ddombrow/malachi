@@ -578,7 +578,7 @@ var harmlessGitKeys = []string{
 	"remote.*.prune", "remote.*.prunetags", "remote.*.mirror", "remote.*.skipdefaultupdate",
 	"remote.*.promisor", "remote.*.partialclonefilter",
 	"branch.*.remote", "branch.*.merge", "branch.*.rebase", "branch.*.pushremote",
-	"branch.*.description", "branch.autosetupmerge", "branch.autosetuprebase",
+	"branch.*.description", "branch.*.vscode-merge-base", "branch.autosetupmerge", "branch.autosetuprebase",
 	"push.default", "push.autosetupremote", "push.followtags", "pull.rebase", "pull.ff",
 	"fetch.prune", "fetch.prunetags", "fetch.writecommitgraph", "rebase.autosquash",
 	"rebase.autostash", "rebase.updaterefs", "merge.ff", "merge.conflictstyle",

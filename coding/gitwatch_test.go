@@ -105,7 +105,7 @@ func TestGitWatchIgnoresEverydayChanges(t *testing.T) {
 	w := newGitWatch(filepath.Join(top, "src"), nil) // from below the top, as a subdirectory session
 	appendTo(t, filepath.Join(top, ".git/config"),
 		"[remote \"origin\"]\n\turl = git@github.com:a/b.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"+
-			"[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n[user]\n\temail = a@b.c\n")
+			"[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n\tvscode-merge-base = origin/main\n[user]\n\temail = a@b.c\n")
 	put(t, filepath.Join(top, ".git/hooks/post-commit.sample"), "#!/bin/sh\necho\n", 0o755)
 	put(t, filepath.Join(top, ".git/index"), "index", 0o644)
 	expect(t, w)
