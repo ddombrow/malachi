@@ -105,6 +105,9 @@ type Options struct {
 	// git is the replaced session's watch on what git runs, so a change
 	// made just before /new is still reported.
 	git *gitWatch
+	// trustFiles are what a session's yes, carried by Reopen as Trust, was
+	// for; see TrustState.bound.
+	trustFiles map[string]string
 	// work is the replaced session's clone of the project, in VM mode.
 	work *workspace
 }
@@ -383,18 +386,30 @@ func Open(opts Options) (_ *Session, err error) {
 	// always/never policy is absent.
 	trustOverride := opts.Trust
 	sessionTrust := false
+	// bound are the files a session's yes was for (nil: any), and holds
+	// only while they are unchanged.
+	bound := opts.trustFiles
 	managedSession := s.file != nil && withinPath(canonicalPath(s.file.Path()), canonicalPath(dir))
 	if trustOverride == "" && managedSession && opts.Settings.TrustPolicyOrDefault() == TrustAsk &&
 		state.Cwd != "" && canonicalPath(state.Cwd) == canonicalPath(cwd) {
 		switch state.TrustDecision {
 		case string(TrustTrusted):
-			trustOverride, sessionTrust = "yes", true
+			trustOverride, sessionTrust, bound = "yes", true, state.TrustFiles
 		case string(TrustUntrusted):
 			trustOverride, sessionTrust = "no", true
 		}
 	}
 	s.TrustOverride = trustOverride
 	s.trust = ResolveTrust(opts.Home, cwd, opts.Settings.TrustPolicyOrDefault(), trustOverride)
+	if changed := changesSince(bound, s.trust.Resources.Digests); bound != nil && trustOverride == "yes" && len(changed) > 0 {
+		// Changed since the session said yes: what the saved decisions
+		// say, or the question again.
+		s.TrustOverride, sessionTrust = "", false
+		s.trust = ResolveTrust(opts.Home, cwd, opts.Settings.TrustPolicyOrDefault(), "")
+		if s.trust.Pending && len(s.trust.Changed) == 0 {
+			s.trust.Changed = changed
+		}
+	}
 	if sessionTrust && !s.trust.Resources.Empty() {
 		s.trust.Source = "session"
 	}
@@ -600,7 +615,7 @@ func Open(opts Options) (_ *Session, err error) {
 			s.header = append(s.header, session.NewThinkingLevelChange(s.thinking))
 		}
 		if opts.Trust != "" && state.TrustDecision != string(s.trust.Decision) {
-			s.header = append(s.header, session.NewTrustChange(string(s.trust.Decision)))
+			s.header = append(s.header, session.NewTrustChange(string(s.trust.Decision), s.trust.bound()))
 		}
 		s.unsub = s.Harness.Subscribe(s.persist)
 	}
@@ -854,6 +869,14 @@ func (s *Session) trustNow(decision TrustDecision, remember bool, override strin
 			return err
 		}
 	}
+	if override == "" && decision == TrustTrusted {
+		// A yes that outlives the session (saved, or a parent's) is for
+		// the files as they are now, changed ones included.
+		if err := AcceptTrust(s.home, s.cwd); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+	}
 	s.TrustOverride = override
 	s.trust = ResolveTrust(s.home, s.cwd, s.settings.TrustPolicyOrDefault(), s.TrustOverride)
 	resolved := s.trust
@@ -868,7 +891,7 @@ func (s *Session) trustNow(decision TrustDecision, remember bool, override strin
 	s.mu.Unlock()
 
 	s.Harness.Update(func(c *agent.HarnessConfig) { c.System = system })
-	s.recordSetting(session.NewTrustChange(string(resolved.Decision)))
+	s.recordSetting(session.NewTrustChange(string(resolved.Decision), resolved.bound()))
 	// The prompt grew or shrank, so every figure derived from it is stale.
 	s.estimateContext()
 	s.diag.LogTrust(resolved)
@@ -1222,6 +1245,9 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	defer s.releaseChange()
 	opts := Options{Cwd: s.cwd, Home: s.home, Settings: s.settings, Resume: resume}
 	opts.Trust = s.TrustOverride
+	if s.trust.Source == "session" && s.trust.Trusted() {
+		opts.trustFiles = s.trust.bound()
+	}
 	opts.Tools, opts.Role = s.toolNames, s.role
 	opts.Skills = s.skillFilter
 	if s.baseAnswer != nil {

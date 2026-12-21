@@ -241,6 +241,12 @@ func (as *acpSession) settleTrust(ctx context.Context) (bool, error) {
 	if extra := ts.Resources.Total - len(files); extra > 0 {
 		fmt.Fprintf(&desc, "- and %d more\n", extra)
 	}
+	if len(ts.Changed) > 0 {
+		desc.WriteString("\nThey changed since you trusted this project:\n")
+		for _, c := range ts.Changed {
+			fmt.Fprintf(&desc, "- %s\n", c)
+		}
+	}
 	desc.WriteString("\nLoad them only if you trust this repository: they shape what the agent does.")
 	content := textBlock(desc.String())
 	var res permissionResult

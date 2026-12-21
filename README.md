@@ -318,7 +318,7 @@ which follows Pi's, so clients written for those should work here.
 | `set_auto_compact_reserve` (`tokens`, or `restoreDefault: true`) | `autoCompactReserve` and `autoCompactThreshold` in force, for this session |
 | `new_session`, `switch_session` (`sessionPath` or `sessionId`) | `cancelled` |
 | `get_session_stats` | message and token counts, cost, context usage; `typedCost`, what `embed` and `decide` have cost (a malachi extension, left out while 0) |
-| `set_trust` (`decision`: `trusted`/`untrusted`, `remember?`, `scope?: "parent"`) | the new `projectTrust` |
+| `set_trust` (`decision`: `trusted`/`untrusted`, `remember?`, `scope?: "parent"`) | the new `projectTrust`; while it is `pending`, `changed` lists the files changed or added since the project was trusted |
 
 Ordering: a `prompt`'s response comes before the events of the run it
 starts; any other command's response comes after the events its own work
@@ -987,9 +987,19 @@ package can differ without disturbing its siblings. Refusing a parent is not
 offered, because that would withhold instructions from unrelated repositories
 that merely share an ancestor. `-trust yes`/`-trust no` applies to one run.
 
-A session reads instruction files when it opens and when you decide with
-`/trust`, and not again: one that comes or changes meanwhile waits for a new
-session or another `/trust`.
+A yes is for the files as they were when you said it. A repository that
+was clean when you trusted it may not be after the next pull, and a command
+can rewrite its files too. So a saved yes records what each instruction
+file and skill held, and a session's yes is recorded with the session, and
+each holds only while they are unchanged. A file changed or added since is
+asked about again, naming it: `/trust yes --save` (or `save` in the
+`/trust` picker) loads them and remembers them as they are, and `/trust
+yes` loads them for the session alone. A directory opened for the first
+time under a yes saved for its parent has its files recorded then.
+Decisions saved by earlier versions record them the next time they are
+used. A session reads the files when it opens and when you decide, and not
+again: one that comes or changes meanwhile waits for a new session or
+another `/trust`.
 
 A project's skills (its `.agents/skills`, see [Skills](#skills)) are
 instructions too, and wait for the same decision.

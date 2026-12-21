@@ -1,12 +1,18 @@
 package coding
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -19,6 +25,13 @@ import (
 // shell, the network, or any tool. It decides one thing only: whether files
 // found on the way from the root down to the working directory are treated as
 // instructions or ignored. Port of tau_coding/project_trust.py.
+//
+// A decision is for the files as they were: a saved yes records what each
+// file held, and holds only while they hold it. A repository that was clean
+// when you trusted it need not be after the next pull, and a command can
+// rewrite its files too. A file changed or added since is asked about
+// again. A directory opened for the first time under a yes saved for an
+// ancestor has its files recorded as they are then.
 
 // TrustPolicy is what to do with a project that has not been decided.
 type TrustPolicy string
@@ -52,6 +65,9 @@ const maxListedResources = 12
 type ProjectResources struct {
 	Files []string `json:"files"`
 	Total int      `json:"total"`
+	// Digests are what every file holds, by path (fileDigest): what a
+	// decision about them is bound to.
+	Digests map[string]string `json:"-"`
 }
 
 // Empty reports whether the project contributes no instruction files, in which
@@ -75,10 +91,25 @@ type TrustState struct {
 	// has answered yet. It is the difference between "this project has not
 	// been vouched for" and "you said no to this project".
 	Pending bool
+	// Changed, when Pending, are the files that changed or came since the
+	// project was trusted: "changed <path>" or "added <path>".
+	Changed []string
 }
 
 // Trusted reports whether project instructions were folded into the prompt.
 func (t TrustState) Trusted() bool { return t.Decision == TrustTrusted }
+
+// bound is what a session records with its decision: the files a yes was
+// for, never nil; nothing for a no.
+func (t TrustState) bound() map[string]string {
+	if !t.Trusted() {
+		return nil
+	}
+	if t.Resources.Digests == nil {
+		return map[string]string{}
+	}
+	return t.Resources.Digests
+}
 
 // trustEntry is one saved decision, recorded against one exact directory. It
 // is inherited by that directory's descendants (see nearest) but never
@@ -86,6 +117,45 @@ func (t TrustState) Trusted() bool { return t.Decision == TrustTrusted }
 type trustEntry struct {
 	Decision TrustDecision `json:"decision"`
 	At       time.Time     `json:"at"`
+	// Files are what each instruction file held when it was trusted, by
+	// path; Dirs, the working directories whose files were all recorded.
+	// A trusted entry only.
+	Files map[string]string `json:"files,omitempty"`
+	Dirs  []string          `json:"dirs,omitempty"`
+}
+
+// changes compares the files found from cwd, digests, with what e recorded:
+// those changed, and those added where cwd's files were recorded already.
+// record says some are not recorded yet.
+func (e trustEntry) changes(cwd string, digests map[string]string) (changed []string, record bool) {
+	seen := slices.Contains(e.Dirs, cwd)
+	for _, p := range slices.Sorted(maps.Keys(digests)) {
+		was, ok := e.Files[p]
+		switch {
+		case ok && was != digests[p]:
+			changed = append(changed, "changed "+p)
+		case !ok && seen:
+			changed = append(changed, "added "+p)
+		case !ok:
+			record = true
+		}
+	}
+	return changed, record || !seen
+}
+
+// changesSince compares digests with bound, the files a decision was made
+// for, all of them: every file not in it was added.
+func changesSince(bound, digests map[string]string) []string {
+	var out []string
+	for _, p := range slices.Sorted(maps.Keys(digests)) {
+		switch was, ok := bound[p]; {
+		case !ok:
+			out = append(out, "added "+p)
+		case was != digests[p]:
+			out = append(out, "changed "+p)
+		}
+	}
+	return out
 }
 
 // TrustStore holds saved per-directory decisions.
@@ -138,13 +208,55 @@ func (s *TrustStore) nearest(path string) (string, trustEntry, bool) {
 	}
 }
 
-// Save writes a decision for one directory. The file is rewritten whole,
-// which is fine at the scale of directories a person works in.
+// Save writes a decision for one directory. A yes given again keeps what the
+// earlier one recorded, so that trusting a parent again does not take in
+// whatever changed beneath it since.
 func (s *TrustStore) Save(home, path string, decision TrustDecision) error {
 	if s.Entries == nil {
 		s.Entries = map[string]trustEntry{}
 	}
-	s.Entries[canonicalPath(path)] = trustEntry{Decision: decision, At: time.Now().UTC()}
+	key := canonicalPath(path)
+	entry := trustEntry{Decision: decision, At: time.Now().UTC()}
+	if old := s.Entries[key]; old.Decision == TrustTrusted && decision == TrustTrusted {
+		entry.Files, entry.Dirs = old.Files, old.Dirs
+	}
+	s.Entries[key] = entry
+	return s.write(home)
+}
+
+// record notes, in the entry saved for dir, that cwd's files hold digests.
+func (s *TrustStore) record(home, dir, cwd string, digests map[string]string) error {
+	entry := s.Entries[dir]
+	if entry.Files == nil {
+		entry.Files = map[string]string{}
+	}
+	maps.Copy(entry.Files, digests)
+	if !slices.Contains(entry.Dirs, cwd) {
+		entry.Dirs = append(entry.Dirs, cwd)
+		slices.Sort(entry.Dirs)
+	}
+	s.Entries[dir] = entry
+	return s.write(home)
+}
+
+// AcceptTrust records cwd's instruction files as they are now in the yes
+// saved for it or an ancestor: the user has seen what changed and said yes.
+func AcceptTrust(home, cwd string) error {
+	store, err := LoadTrustStore(home)
+	if err != nil {
+		return err
+	}
+	cwd = canonicalPath(cwd)
+	dir, entry, found := store.nearest(cwd)
+	if !found || entry.Decision != TrustTrusted {
+		return fmt.Errorf("%s is not trusted", cwd)
+	}
+	return store.record(home, dir, cwd, DetectProjectResources(home, cwd).Digests)
+}
+
+// write rewrites the store whole, which is fine at the scale of directories
+// a person works in.
+func (s *TrustStore) write(home string) error {
 	entries := make(map[string]trustEntry, len(s.Entries))
 	for k, v := range s.Entries {
 		entries[k] = v
@@ -153,17 +265,28 @@ func (s *TrustStore) Save(home, path string, decision TrustDecision) error {
 	if err != nil {
 		return err
 	}
-	path = TrustStorePath(home)
+	path := TrustStorePath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
+	// A temporary file of its own, as another malachi may be saving too.
 	// Rename is atomic, so an interrupted save leaves the old file intact
 	// rather than a truncated one that would discard every decision.
-	return os.Rename(tmp, path)
+	f, err := os.CreateTemp(filepath.Dir(path), "trust-*.tmp")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(data, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 // SetTrust records a decision for dir and persists it.
@@ -229,13 +352,43 @@ func DetectProjectResources(home, cwd string) ProjectResources {
 	// Its skills too: a skill is instructions the model is told to follow.
 	all = append(all, projectSkillFiles(cwd)...)
 	sort.Strings(all)
-	out := ProjectResources{Total: len(all)}
+	out := ProjectResources{Total: len(all), Digests: map[string]string{}}
+	for _, p := range all {
+		out.Digests[canonicalPath(p)] = fileDigest(p)
+	}
 	if len(all) > maxListedResources {
 		out.Files = append([]string(nil), all[:maxListedResources]...)
 	} else {
 		out.Files = all
 	}
 	return out
+}
+
+// maxDigested is the most of a file read for its digest: past it, its size
+// and modification time stand in.
+const maxDigested = 16 << 20
+
+// fileDigest is what the file at path holds, for comparing with a later
+// look: a hash of its contents. It reads only a plain file, and does not
+// wait on one that is not (a linked SKILL.md may name a pipe).
+func fileDigest(path string) string {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "unreadable"
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	switch {
+	case err != nil || !info.Mode().IsRegular():
+		return "not a file"
+	case info.Size() > maxDigested:
+		return fmt.Sprintf("%d bytes, modified %d", info.Size(), info.ModTime().UnixNano())
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, maxDigested)); err != nil {
+		return "unreadable"
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
 // nextProjectDir walks one step up from dir, stopping at the filesystem root
@@ -294,6 +447,19 @@ func ResolveTrust(home, cwd string, policy TrustPolicy, override string) TrustSt
 			} else {
 				state.Source, state.InheritedFrom = "inherited", dir
 			}
+			if entry.Decision != TrustTrusted {
+				return state
+			}
+			changed, record := entry.changes(state.Path, state.Resources.Digests)
+			if len(changed) > 0 {
+				state.Decision, state.Pending, state.Changed = TrustUntrusted, true, changed
+				return state
+			}
+			if record {
+				// Not saved, it is recorded next time: what is lost is
+				// only that a change before then goes unseen.
+				_ = store.record(home, dir, state.Path, state.Resources.Digests)
+			}
 			return state
 		}
 	}
@@ -311,6 +477,18 @@ func (t TrustState) TrustNotice() string {
 		return ""
 	}
 	var b strings.Builder
+	if len(t.Changed) > 0 {
+		b.WriteString("project instructions changed since you trusted them, and are NOT loaded\n")
+		for i, c := range t.Changed {
+			if i == maxListedResources {
+				fmt.Fprintf(&b, "    and %d more\n", len(t.Changed)-i)
+				break
+			}
+			fmt.Fprintf(&b, "    %s\n", c)
+		}
+		b.WriteString("  /trust yes --save to load them and remember these contents, /trust yes for this session, /trust no to decline")
+		return b.String()
+	}
 	b.WriteString("project instructions are NOT loaded for this directory\n")
 	if len(t.Resources.Files) > 0 {
 		extra := ""

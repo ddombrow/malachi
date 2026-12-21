@@ -52,8 +52,11 @@ type State struct {
 	Model         string
 	ThinkingLevel string
 	TrustDecision string
-	Title         string
-	Cwd           string
+	// TrustFiles are the digests TrustDecision was made for, or nil when
+	// the entry predates them.
+	TrustFiles map[string]string
+	Title      string
+	Cwd        string
 }
 
 // Replay rebuilds conversation state from a root-to-tip path. The latest
@@ -106,7 +109,13 @@ func replay(path []*Entry, honorCompaction bool) State {
 		case TypeThinkingLevelChange:
 			st.ThinkingLevel = e.String("thinking_level")
 		case TypeTrustChange:
-			st.TrustDecision = e.String("decision")
+			st.TrustDecision, st.TrustFiles = e.String("decision"), nil
+			if raw, ok := e.Fields["files"]; ok {
+				var files map[string]string
+				if json.Unmarshal(raw, &files) == nil && files != nil {
+					st.TrustFiles = files
+				}
+			}
 		}
 		if i < start {
 			continue

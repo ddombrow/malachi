@@ -84,6 +84,9 @@ type trustWire struct {
 	InheritedFrom string   `json:"inheritedFrom,omitempty"`
 	Files         []string `json:"files"`
 	Total         int      `json:"total"`
+	// Changed, when pending, are the files changed or added since the
+	// project was trusted ("changed <path>", "added <path>").
+	Changed []string `json:"changed,omitempty"`
 }
 
 func trustOf(t coding.TrustState) trustWire {
@@ -99,6 +102,7 @@ func trustOf(t coding.TrustState) trustWire {
 		InheritedFrom: t.InheritedFrom,
 		Files:         files,
 		Total:         t.Resources.Total,
+		Changed:       t.Changed,
 	}
 }
 

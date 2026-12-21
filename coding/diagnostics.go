@@ -276,6 +276,7 @@ func (d *Diagnostics) LogTrust(t TrustState) {
 		"policy":   string(t.Policy),
 		"source":   t.Source,
 		"files":    t.Resources.Total,
+		"changed":  len(t.Changed),
 	})
 }
 

@@ -166,9 +166,15 @@ func NewThinkingLevelChange(level string) *Entry {
 }
 
 // NewTrustChange records a session-scoped project-instruction decision.
-func NewTrustChange(decision string) *Entry {
+// files, when not nil, are the digests of the instruction files it was
+// made for, by path: a resumed session's decision holds only while they
+// are unchanged.
+func NewTrustChange(decision string, files map[string]string) *Entry {
 	e := newEntry(TypeTrustChange)
 	e.Set("decision", decision)
+	if files != nil {
+		e.Set("files", files)
+	}
 	return e
 }
 

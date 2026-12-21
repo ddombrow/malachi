@@ -269,6 +269,10 @@ func (m *model) trustPicker(state coding.TrustState) tea.Cmd {
 		{label: "yes", detail: "load them for this session", value: "yes"},
 		{label: "no", detail: "withhold them for this session", value: "no"},
 	}
+	if len(state.Changed) > 0 {
+		// A saved yes no longer covers them; this renews it.
+		items = append(items, pickerItem{label: "save", detail: "load them, and remember yes for them as they are now", value: "yes --save"})
+	}
 	// Trusting the parent outlives the session and reaches past this
 	// directory, so the option says how far.
 	if parent := filepath.Dir(state.Path); parent != state.Path {

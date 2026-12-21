@@ -272,6 +272,11 @@ func (m *model) trustSection() []sideRow {
 	case t.Trusted():
 		add(sidePair(s.accent.Render("trust"), s.toolOK.Render("yes")))
 		add(s.dim.Render(files + " loaded"))
+	case t.Pending && len(t.Changed) > 0:
+		add(sidePair(s.accent.Render("trust"), s.toolRun.Render("changed")))
+		add(s.dim.Render(files + " withheld"))
+		add(s.dim.Render("  /trust to decide"))
+		return rows
 	case t.Pending:
 		add(sidePair(s.accent.Render("trust"), s.toolRun.Render("undecided")))
 		add(s.dim.Render(files + " withheld"))
