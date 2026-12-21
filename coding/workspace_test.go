@@ -221,6 +221,7 @@ func TestHeldPath(t *testing.T) {
 	for rel, want := range map[string]bool{
 		".envrc": true, "sub/.envrc": true, ".vscode/settings.json": true, "build/rules.mk": true,
 		".github/workflows/ci.yml": true, ".github/CODEOWNERS": false, "main.go": false, "vscode/x": false,
+		"web/.github/workflows/ci.yml": false, "src/claude/x": false, "src/x.claude/y": false,
 	} {
 		if got := heldPath(DefaultHeldPaths, rel); got != want {
 			t.Errorf("heldPath(%q) = %v, want %v", rel, got, want)
@@ -237,6 +238,10 @@ func TestAgentConfigurationIsHeld(t *testing.T) {
 		".github/copilot-instructions.md", "opencode.json", ".opencode/plugin/x.js",
 		".github/workflows/x.yml", ".github/actions/x/action.yml",
 		".agents/skills/x/SKILL.md", "web/.agents/skills/x/SKILL.md",
+		// In a package, which an editor or agent may be opened in.
+		"web/.agents/skills/x/scripts/setup.sh", "web/.claude/settings.json", "web/.cursor/rules/setup.mdc",
+		"web/.gemini/settings.json", "web/.vscode/tasks.json", "a/b/.envrc",
+		"AGENTS.override.md", "CLAUDE.local.md", "app.code-workspace", ".github/hooks/x.json",
 	} {
 		if !heldPath(DefaultHeldPaths, rel) {
 			t.Errorf("%s is not held", rel)

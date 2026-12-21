@@ -249,6 +249,10 @@ func TestNpxRefusalIsExplained(t *testing.T) {
 	if !strings.Contains(denial, "_npx/e3e1") || hint != npxHint {
 		t.Fatalf("denial %q, hint %q", denial, hint)
 	}
+	first := "npm error code EPERM\nnpm error syscall mkdir\nnpm error path /Users/x/.npm/_npx\n"
+	if _, hint := failureHint(sandbox.Policy{Enabled: true}, "npx -y cowsay hi", first); hint != npxHint {
+		t.Fatalf("before npx had a directory: %q", hint)
+	}
 	if denial, _ := failureHint(sandbox.Policy{}, "npx -y cowsay hi", out); denial != "" {
 		t.Fatalf("with the sandbox off: %q", denial)
 	}

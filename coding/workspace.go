@@ -41,17 +41,20 @@ import (
 // DefaultHeldPaths are paths whose changes from the clone always wait for
 // the user: they run things on the host without anyone choosing to run
 // them (direnv, editors, agents, git hooks managers, CI), or habitually.
-// A pattern ending in / covers a directory; one without / matches the name
-// at any depth. package.json is held only when its scripts change.
+// A pattern ending in / covers a directory: one with no other / anywhere
+// in the project (an editor or agent opened in a package reads its own),
+// one with more only at the top. One without / matches the name at any
+// depth. package.json is held only when its scripts change.
 var DefaultHeldPaths = []string{
 	".envrc", ".env",
 	"Makefile", "makefile", "GNUmakefile", "*.mk", "justfile", "Justfile", "Taskfile.yml", "Taskfile.yaml",
 	".vscode/", ".zed/", ".idea/", ".devcontainer/", ".fleet/",
 	".mcp.json", ".claude/", ".cursor/", ".codex/", ".malachi/", "AGENTS.md", "CLAUDE.md",
+	"AGENTS.override.md", "CLAUDE.local.md", "*.code-workspace",
 	".agents/", "SKILL.md", ".gemini/", "GEMINI.md", ".windsurf/", ".windsurfrules", ".cursorrules",
 	".clinerules", ".clinerules/", ".roo/", ".aider.conf.yml", ".opencode/", "opencode.json", "opencode.jsonc",
 	".github/copilot-instructions.md", ".github/instructions/",
-	".github/workflows/", ".github/actions/", ".gitlab-ci.yml", ".circleci/", ".buildkite/",
+	".github/workflows/", ".github/actions/", ".github/hooks/", ".gitlab-ci.yml", ".circleci/", ".buildkite/",
 	".pre-commit-config.yaml", ".husky/", ".lefthook.yml", "lefthook.yml",
 	".gitattributes", ".gitmodules", ".npmrc", ".yarnrc", ".yarnrc.yml", "package.json",
 	".cargo/", "rust-toolchain", "rust-toolchain.toml", "mise.toml", ".mise.toml", ".mise/", "Rakefile",
@@ -464,6 +467,9 @@ func heldPath(patterns []string, rel string) bool {
 		p = strings.ToLower(p)
 		if dir, ok := strings.CutSuffix(p, "/"); ok {
 			if rel == dir || strings.HasPrefix(rel, dir+"/") {
+				return true
+			}
+			if !strings.Contains(dir, "/") && (strings.HasSuffix(rel, "/"+dir) || strings.Contains(rel, "/"+dir+"/")) {
 				return true
 			}
 			continue

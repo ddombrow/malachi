@@ -635,6 +635,10 @@ const npxHint = "[This is the sandbox: commands cannot write ~/.npm/_npx, where 
 	" Ignore npm's advice about root-owned files and chown. Put the packages in the temp directory instead:" +
 	" `npm_config_cache=\"$TMPDIR/npm\" npx ...`.]"
 
+// npxPath is npx's directory, or something in it, ending a line: npm names
+// the directory itself when it could not make it.
+var npxPath = regexp.MustCompile(`/_npx(/|$)`)
+
 // npxDenial returns the line in which npm says it could not write its npx
 // directory, or "".
 func npxDenial(p sandbox.Policy, output string) string {
@@ -642,7 +646,7 @@ func npxDenial(p sandbox.Policy, output string) string {
 		return ""
 	}
 	for line := range strings.Lines(output) {
-		if strings.HasPrefix(line, "npm ") && strings.Contains(line, " path ") && strings.Contains(line, "/_npx/") {
+		if strings.HasPrefix(line, "npm ") && strings.Contains(line, " path ") && npxPath.MatchString(strings.TrimSpace(line)) {
 			return clipLine(strings.TrimSpace(line), MaxGrepLineWidth)
 		}
 	}

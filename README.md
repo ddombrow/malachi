@@ -1316,7 +1316,7 @@ What it does not stop:
   tool use it: `.envrc` (direnv), editor settings (`.vscode/`,
   `.zed/`, `.idea/`), coding agents' settings, instructions and skills
   (`.claude/`, `.gemini/`, `.cursor/`, `.opencode/`, `.agents/`,
-  `.mcp.json`, `AGENTS.md`, `SKILL.md` and their like), CI and hook
+  `.mcp.json`, `AGENTS.md`, `SKILL.md` and their like, in any folder), CI and hook
   managers, `Makefile` and its kin, cargo's and mise's configuration, and
   `package.json` scripts. These are the files VM mode holds
   (`"vmHeldPaths"` adds to them here too), and malachi watches them the same
@@ -1338,8 +1338,13 @@ What it does not stop:
   not when they use it. So a command could change code there that your next
   build, outside the sandbox, compiles or runs. The Go toolchains go
   downloads are in its module cache, and the Gradles `gradlew` installs in
-  `~/.gradle/wrapper`, which it cannot run without writing. VM mode has
-  caches of its own and shares none of these.
+  `~/.gradle/wrapper`, which it cannot run without writing. Some caches hold
+  programs you run directly, and stay writable because their tools cannot
+  work in the sandbox without them: the environments `uvx` and `pipx` run
+  (`uv`, `pipx`), `pre-commit`'s hooks, which run at your next commit, the
+  Bazel `bazelisk` runs, the browsers of Playwright, Puppeteer and Cypress,
+  and the code Hugging Face models bring (`huggingface/modules`). VM mode
+  has caches of its own and shares none of these.
 - **Anything readable and not hidden** can be read: everything outside your
   home directory, and the readable directories inside it. With the network
   on it can be sent somewhere. Whatever a tool returns is sent to the model
@@ -1403,7 +1408,7 @@ clone reaches the project, except:
   or by habit: `.envrc`, editor settings (`.vscode/`, `.zed/`,
   `.idea/`), coding agents' settings, instructions and skills
   (`.claude/`, `.gemini/`, `.cursor/`, `.opencode/`, `.agents/`,
-  `.mcp.json`, `AGENTS.md`, `SKILL.md` and their like), CI and hook managers,
+  `.mcp.json`, `AGENTS.md`, `SKILL.md` and their like, in any folder), CI and hook managers,
   `Makefile` and its kin, cargo's and mise's configuration, `package.json`
   when its scripts, `packageManager` or `gypfile` change, and links out of
   the project, in any case (`.ENVRC` too). `"vmHeldPaths"` adds to the list;
