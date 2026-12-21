@@ -402,7 +402,7 @@ func Open(opts Options) (_ *Session, err error) {
 	}
 	s.TrustOverride = trustOverride
 	s.trust = ResolveTrust(opts.Home, cwd, opts.Settings.TrustPolicyOrDefault(), trustOverride)
-	if changed := changesSince(bound, s.trust.Resources.Digests); bound != nil && trustOverride == "yes" && len(changed) > 0 {
+	if changed := changesSince(bound, s.trust.Resources.Digests); bound != nil && s.trust.Trusted() && len(changed) > 0 {
 		// Changed since the session said yes: what the saved decisions
 		// say, or the question again.
 		s.TrustOverride, sessionTrust = "", false
