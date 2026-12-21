@@ -994,12 +994,17 @@ file and skill held, and a session's yes is recorded with the session, and
 each holds only while they are unchanged. A file changed or added since is
 asked about again, naming it: `/trust yes --save` (or `save` in the
 `/trust` picker) loads them and remembers them as they are, and `/trust
-yes` loads them for the session alone. A directory opened for the first
-time under a yes saved for its parent has its files recorded then.
-Decisions saved by earlier versions record them the next time they are
-used. A session reads the files when it opens and when you decide, and not
-again: one that comes or changes meanwhile waits for a new session or
-another `/trust`.
+yes` loads them for the session alone, and in the sessions `/new` starts
+from it, while the files stay as they were. A directory opened under a yes
+saved for its parent has its files recorded the first time, along with the
+directories between it and the parent, and one with no instruction files
+at all is noted too, so that files a pull brings later are asked about; a
+directory never opened takes in whatever it holds when first opened.
+Decisions saved by earlier versions record the files the next time they
+are used. A session reads the files when it opens and when you decide, and
+not again: one that comes or changes meanwhile waits for a new session or
+another `/trust`, and `/skill:<name>` refuses a project skill whose file
+changed since.
 
 A project's skills (its `.agents/skills`, see [Skills](#skills)) are
 instructions too, and wait for the same decision.

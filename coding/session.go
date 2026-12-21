@@ -105,9 +105,10 @@ type Options struct {
 	// git is the replaced session's watch on what git runs, so a change
 	// made just before /new is still reported.
 	git *gitWatch
-	// trustFiles are what a session's yes, carried by Reopen as Trust, was
-	// for; see TrustState.bound.
-	trustFiles map[string]string
+	// trustFiles are what a yes carried by Reopen as Trust was for (see
+	// TrustState.bound), and trustSession says it was the session's own.
+	trustFiles   map[string]string
+	trustSession bool
 	// work is the replaced session's clone of the project, in VM mode.
 	work *workspace
 }
@@ -385,7 +386,7 @@ func Open(opts Options) (_ *Session, err error) {
 	// same working directory, and only when a command-line override or global
 	// always/never policy is absent.
 	trustOverride := opts.Trust
-	sessionTrust := false
+	sessionTrust := opts.trustSession && opts.Trust != ""
 	// bound are the files a session's yes was for (nil: any), and holds
 	// only while they are unchanged.
 	bound := opts.trustFiles
@@ -614,7 +615,7 @@ func Open(opts Options) (_ *Session, err error) {
 		if state.ThinkingLevel != s.thinking {
 			s.header = append(s.header, session.NewThinkingLevelChange(s.thinking))
 		}
-		if opts.Trust != "" && state.TrustDecision != string(s.trust.Decision) {
+		if s.TrustOverride != "" && state.TrustDecision != string(s.trust.Decision) {
 			s.header = append(s.header, session.NewTrustChange(string(s.trust.Decision), s.trust.bound()))
 		}
 		s.unsub = s.Harness.Subscribe(s.persist)
@@ -1245,8 +1246,10 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	defer s.releaseChange()
 	opts := Options{Cwd: s.cwd, Home: s.home, Settings: s.settings, Resume: resume}
 	opts.Trust = s.TrustOverride
-	if s.trust.Source == "session" && s.trust.Trusted() {
-		opts.trustFiles = s.trust.bound()
+	if s.TrustOverride != "" {
+		// A yes, the session's or -trust's, is for the files as they were
+		// when it was given, in the next session too.
+		opts.trustFiles, opts.trustSession = s.trust.bound(), s.trust.Source == "session"
 	}
 	opts.Tools, opts.Role = s.toolNames, s.role
 	opts.Skills = s.skillFilter

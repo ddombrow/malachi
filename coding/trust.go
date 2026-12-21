@@ -224,17 +224,38 @@ func (s *TrustStore) Save(home, path string, decision TrustDecision) error {
 	return s.write(home)
 }
 
-// record notes, in the entry saved for dir, that cwd's files hold digests.
-func (s *TrustStore) record(home, dir, cwd string, digests map[string]string) error {
+// see notes, in the entry saved for dir, that cwd's files hold digests,
+// and records the directories between them as well, those not recorded
+// yet whose files are as recorded: what is in them was in view. Without
+// them, a directory opened later for the first time (the repository's top,
+// after working in a package) would take in whatever is there by then.
+func (s *TrustStore) see(home, dir, cwd string, digests map[string]string) error {
 	entry := s.Entries[dir]
 	if entry.Files == nil {
 		entry.Files = map[string]string{}
 	}
-	maps.Copy(entry.Files, digests)
-	if !slices.Contains(entry.Dirs, cwd) {
-		entry.Dirs = append(entry.Dirs, cwd)
-		slices.Sort(entry.Dirs)
+	add := func(d string, digests map[string]string) {
+		maps.Copy(entry.Files, digests)
+		if !slices.Contains(entry.Dirs, d) {
+			entry.Dirs = append(entry.Dirs, d)
+		}
 	}
+	add(cwd, digests)
+	for d := cwd; d != dir; {
+		parent := filepath.Dir(d)
+		if parent == d || !withinPath(parent, dir) {
+			break
+		}
+		d = parent
+		if slices.Contains(entry.Dirs, d) {
+			continue
+		}
+		found := DetectProjectResources(home, d).Digests
+		if changed, _ := entry.changes(d, found); len(changed) == 0 {
+			add(d, found)
+		}
+	}
+	slices.Sort(entry.Dirs)
 	s.Entries[dir] = entry
 	return s.write(home)
 }
@@ -251,7 +272,7 @@ func AcceptTrust(home, cwd string) error {
 	if !found || entry.Decision != TrustTrusted {
 		return fmt.Errorf("%s is not trusted", cwd)
 	}
-	return store.record(home, dir, cwd, DetectProjectResources(home, cwd).Digests)
+	return store.see(home, dir, cwd, DetectProjectResources(home, cwd).Digests)
 }
 
 // write rewrites the store whole, which is fine at the scale of directories
@@ -354,7 +375,9 @@ func DetectProjectResources(home, cwd string) ProjectResources {
 	sort.Strings(all)
 	out := ProjectResources{Total: len(all), Digests: map[string]string{}}
 	for _, p := range all {
-		out.Digests[canonicalPath(p)] = fileDigest(p)
+		// By the directory's real path, not the file's: a link to a
+		// trusted file is a file added.
+		out.Digests[filepath.Join(canonicalPath(filepath.Dir(p)), filepath.Base(p))] = fileDigest(p)
 	}
 	if len(all) > maxListedResources {
 		out.Files = append([]string(nil), all[:maxListedResources]...)
@@ -419,8 +442,16 @@ func ResolveTrust(home, cwd string, policy TrustPolicy, override string) TrustSt
 	}
 	if state.Resources.Empty() {
 		// Nothing to gate. Trusting a project that ships no instructions is
-		// not a question worth asking.
+		// not a question worth asking. Under a saved yes it is noted, so
+		// that instructions a pull brings later are asked about.
 		state.Decision, state.Source = TrustTrusted, "default"
+		if policy == TrustAsk && strings.TrimSpace(override) == "" {
+			if store, err := LoadTrustStore(home); err == nil {
+				if dir, entry, found := store.nearest(state.Path); found && entry.Decision == TrustTrusted && !slices.Contains(entry.Dirs, state.Path) {
+					_ = store.see(home, dir, state.Path, state.Resources.Digests)
+				}
+			}
+		}
 		return state
 	}
 	switch strings.ToLower(strings.TrimSpace(override)) {
@@ -458,7 +489,7 @@ func ResolveTrust(home, cwd string, policy TrustPolicy, override string) TrustSt
 			if record {
 				// Not saved, it is recorded next time: what is lost is
 				// only that a change before then goes unseen.
-				_ = store.record(home, dir, state.Path, state.Resources.Digests)
+				_ = store.see(home, dir, state.Path, state.Resources.Digests)
 			}
 			return state
 		}

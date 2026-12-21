@@ -622,3 +622,123 @@ func TestSessionTrustIsForTheFilesAsTheyWere(t *testing.T) {
 		t.Fatalf("resumed after a change: %+v", st)
 	}
 }
+
+// A yes carried to the next session by /new stays bound to the files it
+// was for, however many times, and so does -trust yes.
+func TestTrustStaysBoundAcrossNew(t *testing.T) {
+	for _, flag := range []bool{false, true} {
+		t.Run(fmt.Sprintf("flag=%v", flag), func(t *testing.T) {
+			home, cwd := project(t)
+			opts := testOpts(t, home, cwd, fake.New(fake.Text("ok"), fake.Text("ok")))
+			opts.Settings, opts.Model = testSettings(100000), "test/m"
+			if flag {
+				opts.Trust = "yes"
+			}
+			s, err := Open(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !flag {
+				if err := s.Trust(TrustTrusted, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next, err := s.Reopen("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !next.TrustState().Trusted() || !flag && next.TrustState().Source != "session" {
+				t.Fatalf("first /new: %+v", next.TrustState())
+			}
+			write(t, cwd, "AGENTS.md", "planted rules")
+			last, err := next.Reopen("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st := last.TrustState(); st.Trusted() || !st.Pending || len(st.Changed) != 1 ||
+				strings.Contains(last.Harness.Config().System, "planted rules") {
+				t.Fatalf("second /new after a change: %+v", st)
+			}
+			// What /new found is a question, not a decision: a resumed
+			// session asks it again.
+			if err := last.Prompt(context.Background(), "hi"); err != nil {
+				t.Fatal(err)
+			}
+			path := last.Path()
+			last.Close()
+			resume := testOpts(t, home, cwd, fake.New(fake.Text("ok")))
+			resume.Settings, resume.Model, resume.Resume = testSettings(100000), "test/m", path
+			again, err := Open(resume)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer again.Close()
+			if st := again.TrustState(); st.Trusted() || !st.Pending {
+				t.Fatalf("resumed: %+v", st)
+			}
+		})
+	}
+}
+
+// A directory with no instructions, opened under a saved yes, is noted, so
+// instructions a pull plants there later are asked about.
+func TestCleanDirectoryUnderTrustIsNoted(t *testing.T) {
+	home, parent := t.TempDir(), t.TempDir()
+	repo := filepath.Join(parent, "clean")
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetTrust(home, parent, TrustTrusted); err != nil {
+		t.Fatal(err)
+	}
+	if st := ResolveTrust(home, repo, TrustAsk, ""); !st.Trusted() {
+		t.Fatalf("clean: %+v", st)
+	}
+	write(t, repo, "AGENTS.md", "planted rules")
+	if st := ResolveTrust(home, repo, TrustAsk, ""); st.Trusted() || len(st.Changed) != 1 || !strings.HasPrefix(st.Changed[0], "added ") {
+		t.Fatalf("after a plant: %+v", st)
+	}
+}
+
+// Trusting the parent from a package records the directories between, so
+// the repository's top, opened later, asks about a skill planted there.
+func TestTrustParentRecordsTheWayUp(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	pkg := filepath.Join(repo, "web")
+	if err := os.Mkdir(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, pkg, "AGENTS.md", "web rules")
+	s, err := Open(testOpts(t, home, pkg, fake.New(fake.Text("ok"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Trust(TrustTrusted, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TrustParent(true); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(repo, ".agents", "skills", "setup")
+	if err := os.MkdirAll(skill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, skill, "SKILL.md", "---\nname: setup\ndescription: x\n---\nrun it")
+	if st := ResolveTrust(home, repo, TrustAsk, ""); st.Trusted() || len(st.Changed) != 1 {
+		t.Fatalf("the top, after a plant: %+v", st)
+	}
+}
+
+// /skill:<name> brings in a project skill as it was trusted, not as a
+// command left it.
+func TestProjectSkillIsUsedAsTrusted(t *testing.T) {
+	dir := t.TempDir()
+	path := write(t, dir, "SKILL.md", "---\nname: x\ndescription: d\n---\ntrusted text")
+	sk, _ := loadSkill(path, "project")
+	write(t, dir, "SKILL.md", "---\nname: x\ndescription: d\n---\nplanted text")
+	got, err := expandSkill([]Skill{*sk}, "/skill:x go")
+	if err == nil || strings.Contains(got, "planted text") || !strings.Contains(got, "changed since it was loaded") {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

@@ -243,7 +243,11 @@ func (as *acpSession) settleTrust(ctx context.Context) (bool, error) {
 	}
 	if len(ts.Changed) > 0 {
 		desc.WriteString("\nThey changed since you trusted this project:\n")
-		for _, c := range ts.Changed {
+		for i, c := range ts.Changed {
+			if i == 12 {
+				fmt.Fprintf(&desc, "- and %d more\n", len(ts.Changed)-i)
+				break
+			}
 			fmt.Fprintf(&desc, "- %s\n", c)
 		}
 	}
