@@ -414,3 +414,48 @@ func TestDarwinClangCaches(t *testing.T) {
 		}
 	}
 }
+
+// What a command may write in the user's home is caches, not the programs
+// the user runs next: a loader that could replace cargo, or an app's
+// staged update, would leave the sandbox by waiting.
+func TestDefaultsKeepProgramsReadOnly(t *testing.T) {
+	cwd := t.TempDir()
+	p := Build(Config{Cwd: cwd, Home: filepath.Join(cwd, "malachi")})
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Skip("no cache directory")
+	}
+	for _, path := range []string{
+		filepath.Join(userHome, ".rustup/toolchains/stable/bin/cargo"),
+		filepath.Join(userHome, ".cargo/bin/cargo"),
+		filepath.Join(userHome, ".npm/_npx/0123/node_modules/x/index.js"),
+		filepath.Join(userHome, ".gradle/jdks/21/bin/java"),
+		filepath.Join(userHome, ".m2/wrapper/dists/maven/bin/mvn"),
+		filepath.Join(cache, "com.example.app.ShipIt/update/App"),
+		filepath.Join(cache, "x"),
+	} {
+		if p.CheckWrite(path) == nil {
+			t.Errorf("a command may write %s", path)
+		}
+	}
+	for _, path := range []string{
+		filepath.Join(userHome, ".npm/_cacache/x"),
+		filepath.Join(userHome, ".cargo/registry/x"),
+		filepath.Join(userHome, ".gradle/wrapper/dists/x"),
+		filepath.Join(cache, "go-build/x"),
+		filepath.Join(cache, "pip/x"),
+	} {
+		if err := p.CheckWrite(path); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, path := range []string{".rustup/settings.toml", ".npm/_npx/x"} {
+		if err := p.CheckRead(filepath.Join(userHome, path)); err != nil {
+			t.Error(err)
+		}
+	}
+}

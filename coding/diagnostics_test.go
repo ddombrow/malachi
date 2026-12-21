@@ -242,6 +242,18 @@ func TestNestedSandboxIsRecognised(t *testing.T) {
 	}
 }
 
+// npm reads the refusal as a root-owned cache and suggests sudo chown.
+func TestNpxRefusalIsExplained(t *testing.T) {
+	out := "npm error code EPERM\nnpm error syscall mkdir\nnpm error path /Users/x/.npm/_npx/e3e1\nnpm error   sudo chown -R 501:20 \"/Users/x/.npm\"\n"
+	denial, hint := failureHint(sandbox.Policy{Enabled: true}, "npx -y cowsay hi", out)
+	if !strings.Contains(denial, "_npx/e3e1") || hint != npxHint {
+		t.Fatalf("denial %q, hint %q", denial, hint)
+	}
+	if denial, _ := failureHint(sandbox.Policy{}, "npx -y cowsay hi", out); denial != "" {
+		t.Fatalf("with the sandbox off: %q", denial)
+	}
+}
+
 func TestServiceCommand(t *testing.T) {
 	on := sandbox.Policy{Enabled: true}
 	for _, tc := range []struct {

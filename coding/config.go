@@ -463,7 +463,7 @@ func (s *Settings) SandboxConfig(cwd, home string) sandbox.Config {
 	}
 	// malachi's own cache holds the script interpreter compiled to machine
 	// code, which malachi loads and runs. It sits in the user's cache
-	// directory, which commands may write (all of it on macOS), so it is
+	// directory, parts of which commands may write, so it is
 	// hidden like malachi's home: a command that could replace it would be
 	// running code in malachi itself.
 	hidden := expand(sb.HiddenPaths)

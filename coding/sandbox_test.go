@@ -385,7 +385,7 @@ func TestSandboxGrants(t *testing.T) {
 	}
 	// A default write root that exists, to be counted: on Linux the fake
 	// home sits under /tmp, which leaves /tmp and TMPDIR out.
-	if err := os.Mkdir(filepath.Join(filepath.Dir(filepath.Dir(project)), ".npm"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(filepath.Dir(project)), ".npm", "_cacache"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	st := s.Sandbox()

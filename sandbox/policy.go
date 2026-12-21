@@ -185,12 +185,12 @@ func Build(c Config) Policy {
 	// containers, it would make the whole home directory writable.
 	writable := []string{c.Cwd, safeDerivedRoot("/tmp", userHome), safeDerivedRoot(os.TempDir(), userHome)}
 	if dir, err := os.UserCacheDir(); err == nil {
-		if runtime.GOOS == "linux" {
-			for _, name := range linuxCaches {
-				writable = append(writable, safeDerivedRoot(filepath.Join(dir, name), userHome))
-			}
-		} else {
-			writable = append(writable, safeDerivedRoot(dir, userHome)) // go-build, pip, and most other caches
+		names := toolCaches
+		if runtime.GOOS == "darwin" {
+			names = slices.Concat(names, darwinCaches)
+		}
+		for _, name := range names {
+			writable = append(writable, safeDerivedRoot(filepath.Join(dir, name), userHome))
 		}
 	}
 	if runtime.GOOS == "linux" {
@@ -201,7 +201,13 @@ func Build(c Config) Policy {
 	}
 	writable = append(writable, safeDerivedRoot(os.Getenv("GOCACHE"), userHome), safeDerivedRoot(goModCache(userHome), userHome),
 		safeDerivedRoot(goSumDB(userHome), userHome),
-		inHome(".npm"), inHome(".cargo/registry"), inHome(".cargo/git"), inHome(".rustup"),
+		// Not ~/.rustup, whose toolchains are the cargo and rustc you run
+		// yourself, nor npm's _npx, the packages npx installed and runs
+		// again without checking them (MCP servers are often started so):
+		// a command that could write either would be choosing what runs
+		// outside the sandbox next.
+		inHome(".npm/_cacache"), inHome(".npm/_logs"),
+		inHome(".cargo/registry"), inHome(".cargo/git"),
 		inHome(".cache/clang"),                        // Swift's module cache
 		inHome("Library/Developer/Xcode/DerivedData")) // xcodebuild's build directory
 	for _, dir := range darwinClangCaches(os.TempDir()) {
@@ -209,9 +215,12 @@ func Build(c Config) Policy {
 	}
 	// Maven's and Gradle's caches and working state, by name: their
 	// settings beside them (settings.xml, gradle.properties, init.d) run or
-	// configure every later build, and stay read-only.
-	for _, rel := range []string{".m2/repository", ".m2/wrapper",
-		".gradle/caches", ".gradle/wrapper", ".gradle/daemon", ".gradle/native", ".gradle/jdks",
+	// configure every later build, and stay read-only. So do the JDKs Gradle
+	// installed and the Mavens mvnw did, which are programs. The Gradles
+	// gradlew installed are too, but gradlew locks a file beside them each
+	// time it runs and fails if it cannot.
+	for _, rel := range []string{".m2/repository",
+		".gradle/caches", ".gradle/wrapper", ".gradle/daemon", ".gradle/native",
 		".gradle/notifications", ".gradle/workers", ".gradle/kotlin", ".gradle/.tmp"} {
 		writable = append(writable, inHome(rel))
 	}
@@ -267,19 +276,21 @@ func Build(c Config) Policy {
 	return p
 }
 
-// linuxCaches are the directories under the user's cache directory
-// (~/.cache) that commands may write: the caches of compilers, package
-// managers, linters and test tools, by name. The cache directory as a whole
-// is not writable, because it is not only caches of that kind. Shells load
-// code from it (oh-my-zsh's and fish's completions, Powerlevel10k's instant
-// prompt, which .zshrc sources), so a file written there runs in the user's
-// next shell, outside the sandbox; and browsers and other programs keep
-// what they fetched there. A tool whose cache is not listed needs its
-// directory added as a writable root.
+// toolCaches are the directories under the user's cache directory
+// (~/.cache on Linux, ~/Library/Caches on macOS) that commands may write:
+// the caches of compilers, package managers, linters and test tools, by
+// name. The cache directory as a whole is not writable, because it is not
+// only caches of that kind. On Linux shells load code from it (oh-my-zsh's
+// and fish's completions, Powerlevel10k's instant prompt, which .zshrc
+// sources), so a file written there runs in the user's next shell, outside
+// the sandbox; on macOS apps keep the updates they are about to install
+// there (*.ShipIt); and browsers and other programs keep what they fetched
+// there. A tool whose cache is not listed needs its directory added as a
+// writable root.
 //
 // Hugging Face's directory is listed by its parts, since the login token is
 // kept beside them.
-var linuxCaches = []string{
+var toolCaches = []string{
 	// Go
 	"go-build", "golangci-lint", "gopls", "staticcheck", "goimports",
 	// Python
@@ -294,6 +305,13 @@ var linuxCaches = []string{
 	"coursier", "JNA", "kotlin", "NuGetPackages", "bundle", "composer", "dart", "mix", "rebar3", "cabal", "nix",
 	// Infrastructure tools
 	"helm", "terraform", "ansible",
+}
+
+// darwinCaches are the caches with names of their own on macOS.
+var darwinCaches = []string{
+	"com.apple.python", // the system Python's bytecode
+	"com.apple.dt.Xcode", "com.apple.dt.xcodebuild", "org.swift.swiftpm", "CocoaPods", "org.carthage.CarthageKit",
+	"Mozilla.sccache", "ms-playwright-go",
 }
 
 // linuxHidden are what a Linux system keeps outside the home directory that
@@ -340,7 +358,7 @@ func defaultReadable(userHome string) []string {
 	for _, rel := range []string{
 		".cargo", ".rustup", ".nvm", ".pyenv", ".rbenv", ".asdf", ".volta", ".bun", ".deno",
 		".local/bin", ".local/share/mise", ".local/share/pnpm", ".local/share/uv",
-		".sdkman", ".gradle", ".m2", ".nix-profile",
+		".sdkman", ".gradle", ".m2", ".npm", ".nix-profile",
 		".gitconfig", ".config/git", ".config/mise",
 		"go/bin", "sdk", // sdk: Go toolchains from golang.org/dl
 	} {

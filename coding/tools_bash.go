@@ -629,6 +629,26 @@ const nestedSandboxHint = "[The command tried to start its own sandbox, which ca
 	" If the tool has an option to skip its own sandbox (`swift build --disable-sandbox`," +
 	" `xcodebuild -IDEPackageSupportDisableManifestSandbox=YES`), use it: malachi's sandbox still confines the command.]"
 
+// npxHint explains npx failing to install a package. npm takes the refusal
+// for a cache left root-owned and says to run sudo chown, which is wrong.
+const npxHint = "[This is the sandbox: commands cannot write ~/.npm/_npx, where npx keeps the packages it installs to run again." +
+	" Ignore npm's advice about root-owned files and chown. Put the packages in the temp directory instead:" +
+	" `npm_config_cache=\"$TMPDIR/npm\" npx ...`.]"
+
+// npxDenial returns the line in which npm says it could not write its npx
+// directory, or "".
+func npxDenial(p sandbox.Policy, output string) string {
+	if !p.Enabled || p.VM || !strings.Contains(output, "EPERM") && !strings.Contains(output, "EACCES") {
+		return ""
+	}
+	for line := range strings.Lines(output) {
+		if strings.HasPrefix(line, "npm ") && strings.Contains(line, " path ") && strings.Contains(line, "/_npx/") {
+			return clipLine(strings.TrimSpace(line), MaxGrepLineWidth)
+		}
+	}
+	return ""
+}
+
 // serviceCommands are macOS tools that only ask another program to act:
 // LaunchServices, the pasteboard, AppleEvents, the keychain daemon. The
 // sandbox closes those services, and the tools then fail with errors that
@@ -671,6 +691,9 @@ func serviceHint(tool string) string {
 // refused it, returning the line that gave it away and the hint, or two
 // empty strings.
 func failureHint(p sandbox.Policy, command, output string) (denial, hint string) {
+	if denial = npxDenial(p, output); denial != "" {
+		return denial, npxHint
+	}
 	denial = sandboxDenial(p, output)
 	switch {
 	case strings.Contains(denial, nestedSandboxSign):

@@ -1000,16 +1000,24 @@ Commands the model runs are confined by the operating system, and the file
 tools (read, write, edit, grep, glob) check the same rules themselves:
 
 - **Writes** only under the project, the temp directories, build and
-  package caches, the Go module cache, and npm, cargo and rustup caches. On
-  macOS that is the whole user cache directory. On Linux it is the caches of
-  compilers, package managers, linters and test tools inside `~/.cache`, by
-  name (`go-build`, `pip`, `uv`, `yarn`, `pnpm`, `ms-playwright`, `ccache`
-  and so on), and not the directory: shells load code from it (oh-my-zsh's
-  and fish's completions, Powerlevel10k's instant prompt), so a file written
-  there would run in your next shell. A tool whose cache is not on the list,
-  or has never run and so has no directory yet, fails to write it: create
-  the directory and add it to `"writableRoots"`. `/dev/shm` is writable
-  too, since semaphores and shared memory live there.
+  package caches, the Go module cache, and npm's, cargo's, Maven's and
+  Gradle's download caches. In the user cache directory (`~/.cache` on
+  Linux, `~/Library/Caches` on macOS) that is the caches of compilers,
+  package managers, linters and test tools, by name (`go-build`, `pip`,
+  `uv`, `yarn`, `pnpm`, `ms-playwright`, `ccache` and so on), and not the
+  directory: shells load code from it on Linux (oh-my-zsh's and fish's
+  completions, Powerlevel10k's instant prompt), and apps keep the updates
+  they are about to install there on macOS, so what is written there can
+  run outside the sandbox. A tool whose cache is not on the list fails to
+  write it: add it to `"writableRoots"` (on Linux the directory must exist
+  first, for those on the list too). On Linux `/dev/shm` is writable as
+  well, since semaphores and shared memory live there.
+- **Toolchains are read-only**, since you run them outside the sandbox too:
+  `~/.rustup`, `~/.cargo/bin`, the JDKs Gradle installs (`~/.gradle/jdks`),
+  the Mavens `mvnw` does (`~/.m2/wrapper`), and the packages `npx` keeps
+  (`~/.npm/_npx`). Installing one is yours to do, or to allow for a session
+  with `/allow-write ~/.rustup`. For `npx`, a command can use a cache of
+  its own: `npm_config_cache="$TMPDIR/npm" npx ...`.
 - **Reads in your home directory** only under the project, the writable
   directories and the toolchains commands need to run: cargo, rustup, nvm,
   pyenv, rbenv, asdf, volta, bun, deno, mise, uv, pnpm, sdkman, gradle and
@@ -1303,6 +1311,14 @@ What it does not stop:
   tree (a session started in your home directory) the rest goes unwatched.
   After a tool call the look runs in the background; when a run finishes,
   the warning comes before the run is over.
+- **What your builds take from the caches.** Commands can write the package
+  caches (Go's modules, cargo's registry, `~/.m2/repository`,
+  `~/.gradle/caches`), and most tools check a package when they download it,
+  not when they use it. So a command could change code there that your next
+  build, outside the sandbox, compiles or runs. The Go toolchains go
+  downloads are in its module cache, and the Gradles `gradlew` installs in
+  `~/.gradle/wrapper`, which it cannot run without writing. VM mode has
+  caches of its own and shares none of these.
 - **Anything readable and not hidden** can be read: everything outside your
   home directory, and the readable directories inside it. With the network
   on it can be sent somewhere. Whatever a tool returns is sent to the model
