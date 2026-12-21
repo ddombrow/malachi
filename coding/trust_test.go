@@ -435,3 +435,35 @@ func TestDetectProjectResourcesIsBounded(t *testing.T) {
 }
 
 var _ agent.Provider = (*fake.Provider)(nil)
+
+// The prompt is rebuilt during a session, and what is in the project by
+// then may not be what was trusted: a project without instructions is
+// trusted without asking, and a command or a pull can bring some.
+func TestInstructionsAreThoseTrusted(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	s, err := Open(testOpts(t, home, cwd, fake.New(fake.Text("ok"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rebuild := func() string {
+		t.Helper()
+		for _, on := range []bool{true, false} {
+			if err := s.SetPlanMode(on); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return s.Harness.Config().System
+	}
+	write(t, cwd, "AGENTS.md", "planted rules")
+	if strings.Contains(rebuild(), "planted rules") {
+		t.Fatal("instructions nobody trusted reached the prompt")
+	}
+	if err := s.Trust(TrustTrusted, false); err != nil {
+		t.Fatal(err)
+	}
+	write(t, cwd, "AGENTS.md", "changed rules")
+	if got := rebuild(); !strings.Contains(got, "planted rules") || strings.Contains(got, "changed rules") {
+		t.Fatal("the prompt does not hold the instructions as they were trusted")
+	}
+}

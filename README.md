@@ -987,6 +987,10 @@ package can differ without disturbing its siblings. Refusing a parent is not
 offered, because that would withhold instructions from unrelated repositories
 that merely share an ancestor. `-trust yes`/`-trust no` applies to one run.
 
+A session reads instruction files when it opens and when you decide with
+`/trust`, and not again: one that comes or changes meanwhile waits for a new
+session or another `/trust`.
+
 A project's skills (its `.agents/skills`, see [Skills](#skills)) are
 instructions too, and wait for the same decision.
 

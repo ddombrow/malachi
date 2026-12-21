@@ -163,6 +163,12 @@ type Session struct {
 	// trust records whether the working directory's instruction files were
 	// folded into the system prompt.
 	trust TrustState
+	// contextFiles are the instruction files as they were when trust was
+	// decided. The prompt is built from these and never from the disk again:
+	// it is rebuilt during a session (plan mode, code mode), and a file that
+	// came or changed since, by a command or a pull, is one nobody has
+	// trusted.
+	contextFiles []ContextFile
 	// TrustOverride is a decision made for this run only, carried across a
 	// reopen so /new does not silently ask again.
 	TrustOverride string
@@ -433,6 +439,7 @@ func Open(opts Options) (_ *Session, err error) {
 	sweepSpill(spillRoot(), time.Now())
 	s.spillDir = filepath.Join(spillRoot(), sessionID+"-"+session.NewID()[:8])
 	s.skillFilter = opts.Skills
+	s.contextFiles = LoadContextFiles(s.home, s.cwd, s.trust.Trusted())
 	s.skills = s.findSkills()
 	s.skillRoots = skillRoots(s.skills.Skills)
 	sandboxFor := func(dir string) (sandbox.Config, error) {
@@ -700,7 +707,7 @@ func (s *Session) buildPrompt(tools []*agent.Tool) string {
 	return BuildSystemPrompt(PromptOptions{
 		Cwd:          s.cwd,
 		Tools:        tools,
-		ContextFiles: LoadContextFiles(s.home, s.cwd, s.trust.Trusted()),
+		ContextFiles: s.contextFiles,
 		Skills:       formatSkills(s.skills.Skills, skillReader(tools, s.coreTools)),
 		Role:         s.role,
 		Append:       s.settings.AppendSystemPrompt,
@@ -854,6 +861,7 @@ func (s *Session) trustNow(decision TrustDecision, remember bool, override strin
 		resolved.Source = "session"
 		s.trust.Source = "session"
 	}
+	s.contextFiles = LoadContextFiles(s.home, s.cwd, s.trust.Trusted())
 	s.reloadSkills()
 	system := s.buildPrompt(s.baseTools)
 	s.system = system
