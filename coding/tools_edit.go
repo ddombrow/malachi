@@ -94,10 +94,39 @@ func parseEdits(args map[string]any) ([]edit, error) {
 		if !ok {
 			return nil, fmt.Errorf("edits[%d] must be an object", i)
 		}
-		o, ok1 := obj["oldText"].(string)
-		n, ok2 := obj["newText"].(string)
+		rawOld, hasOld := obj["oldText"]
+		rawNew, hasNew := obj["newText"]
+		o, ok1 := rawOld.(string)
+		n, ok2 := rawNew.(string)
 		if !ok1 || !ok2 {
-			return nil, fmt.Errorf("edits[%d].oldText and edits[%d].newText must be strings", i, i)
+			switch {
+			case !hasOld && hasNew:
+				msg := fmt.Sprintf("edits[%d] is missing required oldText", i)
+				if i+1 < len(list) {
+					if next, ok := list[i+1].(map[string]any); ok {
+						_, nextHasOld := next["oldText"]
+						_, nextHasNew := next["newText"]
+						if nextHasOld && !nextHasNew {
+							msg += " (did you split one edit across two array entries?)"
+						}
+					}
+				}
+				return nil, errors.New(msg)
+			case hasOld && !hasNew:
+				msg := fmt.Sprintf("edits[%d] is missing required newText", i)
+				if i+1 < len(list) {
+					if next, ok := list[i+1].(map[string]any); ok {
+						_, nextHasOld := next["oldText"]
+						_, nextHasNew := next["newText"]
+						if !nextHasOld && nextHasNew {
+							msg += " (did you split one edit across two array entries?)"
+						}
+					}
+				}
+				return nil, errors.New(msg)
+			default:
+				return nil, fmt.Errorf("edits[%d].oldText and edits[%d].newText must be strings", i, i)
+			}
 		}
 		all, _ := obj["replaceAll"].(bool)
 		edits = append(edits, edit{o, n, all})
@@ -121,9 +150,10 @@ func detectLineEnding(s string) string {
 // LF-normalized content. All edits are validated before any is applied.
 //
 // An oldText that is not found exactly is retried ignoring whitespace and
-// typography differences (see looseIndex); that match is used only if it is
-// unique. notes says which edits matched that way, so the model knows its
-// copy of the file was off.
+// typography differences (see looseIndex), then uniform indentation shifts
+// (see indentIndex, shifting newText to match), and finally a missing trailing
+// newline at EOF; each fallback is used only when unique, and notes says which
+// edits matched that way so the model knows its copy of the file was off.
 //
 // Edits that would leave the file as it is are skipped, with a note, rather
 // than failing the call: a repeat of an earlier edit in the same call, an
@@ -131,6 +161,20 @@ func detectLineEnding(s string) string {
 // oldText is gone and its newText is in the file, see alreadyApplied). A
 // model resending an edit it is unsure landed wants the file in that state,
 // and it is. applied counts the edits that changed something.
+const maxEditErrors = 5
+
+func allOffsets(content, sub string) []int {
+	var out []int
+	for at := 0; ; {
+		k := strings.Index(content[at:], sub)
+		if k < 0 {
+			return out
+		}
+		out = append(out, at+k)
+		at += k + len(sub)
+	}
+}
+
 func ApplyEdits(content string, edits []edit, path string) (out string, applied int, notes []string, err error) {
 	type span struct {
 		start, end int
@@ -146,14 +190,17 @@ func ApplyEdits(content string, edits []edit, path string) (out string, applied 
 	}
 	spans := make([]span, 0, len(edits))
 	seen := make(map[edit]int, len(edits))
+	var errs []string
 	for i, e := range edits {
 		old := normalizeLF(e.oldText)
 		newText := normalizeLF(e.newText)
 		if old == "" {
 			if multi {
-				return "", 0, nil, fmt.Errorf("edits[%d].oldText must not be empty in %s.", i, path)
+				errs = append(errs, fmt.Sprintf("edits[%d].oldText must not be empty in %s.", i, path))
+			} else {
+				errs = append(errs, fmt.Sprintf("oldText must not be empty in %s.", path))
 			}
-			return "", 0, nil, fmt.Errorf("oldText must not be empty in %s.", path)
+			continue
 		}
 		key := edit{old, newText, e.replaceAll}
 		if j, ok := seen[key]; ok {
@@ -167,40 +214,74 @@ func ApplyEdits(content string, edits []edit, path string) (out string, applied 
 				notes = append(notes, fmt.Sprintf("%s has the same oldText and newText, so it changed nothing", name(i)))
 				continue
 			}
-			if _, _, count := looseIndex(content, old); count > 0 {
+			if _, _, count, _ := looseIndex(content, old); count > 0 {
 				notes = append(notes, fmt.Sprintf("%s has the same oldText and newText, so it changed nothing", name(i)))
 				continue
 			}
+			if _, _, count, _, _, _ := indentIndex(content, old); count > 0 {
+				notes = append(notes, fmt.Sprintf("%s has the same oldText and newText, so it changed nothing", name(i)))
+				continue
+			}
+			if strings.HasSuffix(old, "\n") && !strings.HasSuffix(content, "\n") {
+				if trimmed := strings.TrimSuffix(old, "\n"); trimmed != "" && strings.HasSuffix(content, trimmed) {
+					notes = append(notes, fmt.Sprintf("%s has the same oldText and newText, so it changed nothing", name(i)))
+					continue
+				}
+			}
 		}
-		applied++
 		switch {
 		case n > 0 && e.replaceAll:
-			for at := 0; ; {
-				k := strings.Index(content[at:], old)
-				if k < 0 {
-					break
-				}
-				spans = append(spans, span{at + k, at + k + len(old), newText, i})
-				at += k + len(old)
+			applied++
+			for _, off := range allOffsets(content, old) {
+				spans = append(spans, span{off, off + len(old), newText, i})
 			}
 			continue
 		case n == 1:
+			applied++
 			start := strings.Index(content, old)
 			spans = append(spans, span{start, start + len(old), newText, i})
 			continue
 		case n > 1:
-			return "", 0, nil, fmt.Errorf("Found %d occurrences of %s in %s. Each oldText must be unique: add surrounding context, or set replaceAll to change every occurrence.", n, name(i), path)
+			lineList, snippets := formatMatches(content, allOffsets(content, old))
+			errs = append(errs, fmt.Sprintf("Found %d occurrences of %s in %s (%s). Each oldText must be unique: add surrounding context, or set replaceAll to change every occurrence.\n%s", n, name(i), path, lineList, snippets))
+			continue
 		}
-		if start, end, count := looseIndex(content, old); count == 1 {
+		if start, end, count, offsets := looseIndex(content, old); count == 1 {
+			applied++
 			spans = append(spans, span{start, end, newText, i})
 			notes = append(notes, fmt.Sprintf("%s matched only after ignoring whitespace differences", name(i)))
 			continue
 		} else if count > 1 {
-			return "", 0, nil, fmt.Errorf("Could not find %s exactly in %s, and ignoring whitespace it matches %d places. Copy oldText exactly from the file.", name(i), path, count)
+			lineList, snippets := formatMatches(content, offsets)
+			errs = append(errs, fmt.Sprintf("Could not find %s exactly in %s, and ignoring whitespace it matches %d places (%s). Copy oldText exactly from the file.\n%s", name(i), path, count, lineList, snippets))
+			continue
+		}
+		if !e.replaceAll {
+			if start, end, count, add, pad, offsets := indentIndex(content, old); count == 1 {
+				if shifted, ok := shiftIndent(newText, add, pad); ok {
+					applied++
+					spans = append(spans, span{start, end, shifted, i})
+					notes = append(notes, fmt.Sprintf("%s matched after adjusting indentation (%s)", name(i), describeIndentShift(add, pad)))
+					continue
+				}
+			} else if count > 1 {
+				lineList, snippets := formatMatches(content, offsets)
+				errs = append(errs, fmt.Sprintf("Could not find %s exactly in %s, and after adjusting indentation it matches %d places (%s). Copy oldText exactly from the file.\n%s", name(i), path, count, lineList, snippets))
+				continue
+			}
+		}
+		if strings.HasSuffix(old, "\n") && !strings.HasSuffix(content, "\n") {
+			trimmed := strings.TrimSuffix(old, "\n")
+			if trimmed != "" && strings.HasSuffix(content, trimmed) && strings.Count(content, trimmed) == 1 {
+				applied++
+				rep := strings.TrimSuffix(newText, "\n")
+				spans = append(spans, span{len(content) - len(trimmed), len(content), rep, i})
+				notes = append(notes, fmt.Sprintf("%s matched at end of file without a trailing newline", name(i)))
+				continue
+			}
 		}
 		at, sure := alreadyApplied(content, newText)
 		if sure {
-			applied--
 			notes = append(notes, fmt.Sprintf("%s was already applied (its newText is at line %d and its oldText is not in the file)", name(i), lineOf(content, at)))
 			continue
 		}
@@ -210,10 +291,21 @@ func ApplyEdits(content string, edits []edit, path string) (out string, applied 
 		}
 		if at >= 0 {
 			msg += fmt.Sprintf("\nIts newText is already in the file at line %d, so it may have been applied already. Read the file to check.", lineOf(content, at))
-		} else if near := nearestText(content, old); near != "" {
-			msg += "\nThe closest text in the file is:\n" + near + "\nIf the file changed since you read it, read it again."
+		} else if note, near := nearestText(content, old); near != "" {
+			if note != "" {
+				msg += "\nThe closest text in the file (" + note + "):\n" + near + "\nCopy the exact lines above to retry, or read the file if you need more context."
+			} else {
+				msg += "\nThe closest text in the file is:\n" + near + "\nCopy the exact lines above to retry, or read the file if you need more context."
+			}
 		}
-		return "", 0, nil, errors.New(msg)
+		errs = append(errs, msg)
+	}
+	if len(errs) > 0 {
+		if len(errs) > maxEditErrors {
+			extra := len(errs) - maxEditErrors
+			errs = append(errs[:maxEditErrors], fmt.Sprintf("... and %d more error(s).", extra))
+		}
+		return "", 0, nil, errors.New(strings.Join(errs, "\n\n"))
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 	for i := 1; i < len(spans); i++ {

@@ -623,6 +623,305 @@ func TestEditReplaceAll(t *testing.T) {
 	}
 }
 
+func TestEditMatchesUniformIndentShift(t *testing.T) {
+	okCases := []struct {
+		name, content, old, new, want, note string
+	}{
+		{
+			name:    "extra leading spaces",
+			content: "def f():\n                a = 1\n                b = 2\n",
+			old:     "                 a = 1\n                 b = 2",
+			new:     "                 a = 10\n                 b = 2",
+			want:    "def f():\n                a = 10\n                b = 2\n",
+			note:    "removed 1 leading space",
+		},
+		{
+			name:    "multi-level block shifted by 4 spaces",
+			content: "def f():\n            if ok:\n                run()\n\n            return\n",
+			old:     "                if ok:\n                    run()\n\n                return",
+			new:     "                if ok:\n                    run()\n                    done()\n\n                return",
+			want:    "def f():\n            if ok:\n                run()\n                done()\n\n            return\n",
+			note:    "removed 4 leading spaces",
+		},
+		{
+			name:    "fewer leading tabs",
+			content: "func f() {\n\t\t\tcreds, err := open(\n\t\t\t\ta,\n\t\t\t\tb,\n\t\t\t)\n}\n",
+			old:     "\tcreds, err := open(\n\t\ta,\n\t\tb,\n\t)",
+			new:     "\tcreds, err := open(\n\t\ta,\n\t\tc,\n\t)",
+			want:    "func f() {\n\t\t\tcreds, err := open(\n\t\t\t\ta,\n\t\t\t\tc,\n\t\t\t)\n}\n",
+			note:    "added 2 leading tabs",
+		},
+		{
+			name:    "preserves trailing newline span",
+			content: "    a = 1\n    b = 2\n",
+			old:     "        a = 1\n",
+			new:     "        a = 2\n",
+			want:    "    a = 2\n    b = 2\n",
+			note:    "removed 4 leading spaces",
+		},
+	}
+	for _, tc := range okCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := write(t, dir, "f.py", tc.content)
+			r, err := run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "f.py",
+				"edits": []any{map[string]any{"oldText": tc.old, "newText": tc.new}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := os.ReadFile(p); string(got) != tc.want {
+				t.Fatalf("got %q want %q", got, tc.want)
+			}
+			if !strings.Contains(r.Text(), tc.note) {
+				t.Fatalf("result %q lacks %q", r.Text(), tc.note)
+			}
+		})
+	}
+
+	rejectCases := []struct {
+		name, content, old, new, errSub string
+	}{
+		{
+			name:    "non-uniform shift (only first line shifted)",
+			content: "    a = {\n        k: v\n    }\n",
+			old:     "        a = {\n        k: v\n    }",
+			new:     "        a = {\n        k: w\n    }",
+			errSub:  "Could not find",
+		},
+		{
+			name:    "newText lacks prefix being removed",
+			content: "    a = 1\n    b = 2\n",
+			old:     "        a = 1\n        b = 2",
+			new:     "        a = 1\n  b = 3",
+			errSub:  "Could not find",
+		},
+		{
+			name:    "ambiguous uniform shift reports lines",
+			content: "    x = 1\n    y = 2\n    x = 1\n",
+			old:     "        x = 1",
+			new:     "        x = 2",
+			errSub:  "lines 1, 3",
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := write(t, dir, "f.py", tc.content)
+			_, err := run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "f.py",
+				"edits": []any{map[string]any{"oldText": tc.old, "newText": tc.new}}})
+			if err == nil || !strings.Contains(err.Error(), tc.errSub) {
+				t.Fatalf("want error containing %q, got %v", tc.errSub, err)
+			}
+			if got, _ := os.ReadFile(p); string(got) != tc.content {
+				t.Fatalf("file changed on rejected edit: %q", got)
+			}
+		})
+	}
+}
+
+func TestEditMatchesEOFTrailingNewline(t *testing.T) {
+	dir := t.TempDir()
+	p := write(t, dir, ".shellcheckrc", "# keep\ndisable=SC2317")
+	r, err := run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": ".shellcheckrc",
+		"edits": []any{map[string]any{"oldText": "# keep\ndisable=SC2317\n", "newText": "# keep\ndisable=SC2317\ndisable=SC2034\n"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# keep\ndisable=SC2317\ndisable=SC2034"
+	if got, _ := os.ReadFile(p); string(got) != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if !strings.Contains(r.Text(), "without a trailing newline") {
+		t.Fatalf("result %q lacks EOF note", r.Text())
+	}
+}
+
+func TestEditAmbiguousShowsLineNumbersAndContext(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "f.py", "def a():\n    if role == 'x':\n        return 1\n\ndef b():\n    if role == 'x':\n        return 2\n")
+	_, err := run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "f.py",
+		"edits": []any{map[string]any{"oldText": "    if role == 'x':", "newText": "    if role == 'y':"}}})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"Found 2 occurrences", "lines 2, 6", "def a():", "def b():"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message missing %q:\n%s", want, msg)
+		}
+	}
+
+	// More than 5 occurrences: snippets are capped while line numbers are listed.
+	var b strings.Builder
+	for range 7 {
+		b.WriteString("dup()\nkeep\n")
+	}
+	write(t, dir, "many.py", b.String())
+	_, err = run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "many.py",
+		"edits": []any{map[string]any{"oldText": "dup()", "newText": "one()"}}})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if got := strings.Count(err.Error(), "   ..."); got != 4 {
+		t.Fatalf("want 4 snippet separators for 5 snippets, got %d:\n%s", got, err.Error())
+	}
+	if !strings.Contains(err.Error(), "lines 1, 3, 5, 7, 9, 11, 13") {
+		t.Fatalf("missing line list:\n%s", err.Error())
+	}
+
+	// Multiple matches on the same line: snippet is shown once, not duplicated.
+	write(t, dir, "same.py", "header()\nx = foo + foo\ndone()\n")
+	_, err = run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "same.py",
+		"edits": []any{map[string]any{"oldText": "foo", "newText": "bar"}}})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "   ...") {
+		t.Fatalf("same-line matches should not duplicate snippets:\n%s", err.Error())
+	}
+}
+
+func TestEditNearestTextMultiAnchorAndDiffCentered(t *testing.T) {
+	dir := t.TempDir()
+	// Repeated first line: should pick the second call site whose body matches.
+	content := strings.Join([]string{
+		"generate_cert(",
+		"    subject=other,",
+		"    key=other_key,",
+		"    sans=[node_id],",
+		")",
+		"",
+		"generate_cert(",
+		"    subject=cluster_subject,",
+		"    key=cluster_key,",
+		"    sans=[cluster_id],",
+		")",
+		"",
+	}, "\n")
+	write(t, dir, "calls.py", content)
+	_, err := run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "calls.py",
+		"edits": []any{map[string]any{
+			"oldText": "generate_cert(\n    subject=cluster_subject,\n    key=cluster_key,\n    sans=[wrong_id],\n)",
+			"newText": "x",
+		}}})
+	if err == nil {
+		t.Fatal("expected miss")
+	}
+	if !strings.Contains(err.Error(), "cluster_subject") || !strings.Contains(err.Error(), "first difference at line 10") {
+		t.Fatalf("expected second call site centered on line 10:\n%s", err.Error())
+	}
+
+	// Long oldText (>12 lines) differing near the bottom: center on the diff line.
+	var lines []string
+	for i := 1; i <= 20; i++ {
+		lines = append(lines, fmt.Sprintf("line_%02d = %d", i, i))
+	}
+	write(t, dir, "long.py", strings.Join(lines, "\n")+"\n")
+	oldLines := append([]string(nil), lines...)
+	oldLines[15] = "line_16 = WRONG"
+	_, err = run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "long.py",
+		"edits": []any{map[string]any{"oldText": strings.Join(oldLines, "\n"), "newText": "x"}}})
+	if err == nil {
+		t.Fatal("expected miss")
+	}
+	if !strings.Contains(err.Error(), "first difference at line 16") || !strings.Contains(err.Error(), "line_16 = 16") {
+		t.Fatalf("expected window centered on line 16:\n%s", err.Error())
+	}
+
+	// Non-uniform whitespace-only difference calls it out explicitly.
+	write(t, dir, "ws.py", "    a = 1\n        b = 2\n")
+	_, err = run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "ws.py",
+		"edits": []any{map[string]any{"oldText": "        a = 1\n        b = 2", "newText": "x"}}})
+	if err == nil || !strings.Contains(err.Error(), "indentation/whitespace only") {
+		t.Fatalf("expected whitespace hint:\n%v", err)
+	}
+
+	// Repeated boilerplate anchors (>nearestMaxCands) must not starve a target later in the file.
+	var big strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&big, "if err != nil {\n\treturn fmt.Errorf(\"step %d: %%w\", err)\n}\n", i)
+	}
+	big.WriteString("if err != nil {\n\tlog.Println(err)\n\treturn target_sentinel_value\n}\n")
+	write(t, dir, "big.go", big.String())
+	_, err = run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "big.go",
+		"edits": []any{map[string]any{
+			"oldText": "if err != nil {\n\tlog.Println(err)\n\treturn target_sentinel_wrong\n}",
+			"newText": "x",
+		}}})
+	if err == nil || !strings.Contains(err.Error(), "target_sentinel_value") {
+		t.Fatalf("expected late-file target despite boilerplate anchors:\n%v", err)
+	}
+}
+
+func TestEditReportsMultipleErrorsAtomically(t *testing.T) {
+	dir := t.TempDir()
+	p := write(t, dir, "f.txt", "keep\nok\n")
+	_, err := run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "f.txt", "edits": []any{
+		map[string]any{"oldText": "missing_one", "newText": "a"},
+		map[string]any{"oldText": "ok", "newText": "changed"},
+		map[string]any{"oldText": "missing_two", "newText": "b"},
+	}})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "edits[0]") || !strings.Contains(err.Error(), "edits[2]") {
+		t.Fatalf("expected both edits[0] and edits[2] reported:\n%s", err.Error())
+	}
+	if got, _ := os.ReadFile(p); string(got) != "keep\nok\n" {
+		t.Fatalf("file modified on partial failure: %q", got)
+	}
+}
+
+func TestEditParseErrorsDistinguishSplitObjects(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "f.txt", "a\n")
+	_, err := run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "f.txt", "edits": []any{
+		map[string]any{"newText": "b"},
+		map[string]any{"oldText": "a"},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "missing required oldText") || !strings.Contains(err.Error(), "split one edit") {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	_, err = run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "f.txt", "edits": []any{
+		map[string]any{"oldText": "a"},
+		map[string]any{"newText": "b"},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "missing required newText") || !strings.Contains(err.Error(), "split one edit") {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	_, err = run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "f.txt", "edits": []any{
+		map[string]any{"oldText": "a"},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "missing required newText") || strings.Contains(err.Error(), "split one edit") {
+		t.Fatalf("unexpected err: %v", err)
+	}
+}
+
+func TestEditNoOpFallbackSkipsWithoutError(t *testing.T) {
+	dir := t.TempDir()
+	// Uniform indent shift with oldText == newText should skip as a no-op.
+	write(t, dir, "indent.py", "    a = 1\n    b = 2\n")
+	r, err := run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "indent.py",
+		"edits": []any{map[string]any{"oldText": "        a = 1\n        b = 2", "newText": "        a = 1\n        b = 2"}}})
+	if err != nil {
+		t.Fatalf("unexpected error for indent-shifted no-op: %v", err)
+	}
+	if !strings.Contains(r.Text(), "No changes needed") {
+		t.Fatalf("expected no-op message, got %q", r.Text())
+	}
+
+	// EOF trailing-newline mismatch with oldText == newText should skip as a no-op.
+	write(t, dir, "eof.txt", "alpha\nbeta")
+	r, err = run(t, NewEditTool(dir, ToolOptions{}), map[string]any{"path": "eof.txt",
+		"edits": []any{map[string]any{"oldText": "alpha\nbeta\n", "newText": "alpha\nbeta\n"}}})
+	if err != nil {
+		t.Fatalf("unexpected error for EOF-newline no-op: %v", err)
+	}
+	if !strings.Contains(r.Text(), "No changes needed") {
+		t.Fatalf("expected no-op message, got %q", r.Text())
+	}
+}
+
 // A command runs in a session of its own, so it has no controlling
 // terminal: it cannot write over malachi's interface through /dev/tty, or
 // type into it.

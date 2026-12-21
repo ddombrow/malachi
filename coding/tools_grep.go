@@ -153,7 +153,11 @@ func executeGrep(cwd string, opts ToolOptions, args map[string]any, structured b
 	}
 	re, err := regexp.Compile(expr)
 	if err != nil {
-		return agent.ToolResult{}, fmt.Errorf("invalid pattern %q: %w. To search for the text as it is, set literal", pattern, err)
+		hint := "To search for the text as it is, set literal"
+		if strings.ContainsAny(pattern, "()") {
+			hint += "; in a regex, escape literal '(' or ')' as '\\(' or '\\)'"
+		}
+		return agent.ToolResult{}, fmt.Errorf("invalid pattern %q: %w. %s", pattern, err, hint)
 	}
 
 	pol := opts.policy()

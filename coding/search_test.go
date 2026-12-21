@@ -247,6 +247,8 @@ func TestGrepRejectsBadPattern(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := run(t, NewGrepTool(dir, ToolOptions{}), map[string]any{"pattern": "([a-z"}); err == nil {
 		t.Fatal("expected an error for an uncompilable pattern")
+	} else if !strings.Contains(err.Error(), `escape literal '('`) {
+		t.Fatalf("expected parenthesis escape hint, got %v", err)
 	}
 }
 
