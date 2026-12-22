@@ -133,3 +133,25 @@ func verdict(action uint32) string {
 	}
 	return fmt.Sprintf("%#x", action)
 }
+
+func TestListenFilter(t *testing.T) {
+	const amd64, arm64 = unix.AUDIT_ARCH_X86_64, unix.AUDIT_ARCH_AARCH64
+	for _, c := range []struct {
+		name      string
+		arch, own uint32
+		nr        uint32
+		want      uint32
+	}{
+		{"listen", amd64, amd64, unix.SYS_LISTEN, retEPERM},
+		{"io_uring", amd64, amd64, unix.SYS_IO_URING_SETUP, retEPERM},
+		{"x32 listen", amd64, amd64, unix.SYS_LISTEN | x32Bit, retNoSys},
+		{"bind", amd64, amd64, unix.SYS_BIND, retAllow},
+		{"i386 call", unix.AUDIT_ARCH_I386, amd64, i386Socketcall, retKill},
+		{"arm64 listen", arm64, arm64, unix.SYS_LISTEN, retEPERM},
+		{"arm64 bind", arm64, arm64, unix.SYS_BIND, retAllow},
+	} {
+		if got := runFilter(t, listenFilter(c.own), c.arch, c.nr); got != c.want {
+			t.Errorf("%s: verdict %s, want %s", c.name, verdict(got), verdict(c.want))
+		}
+	}
+}

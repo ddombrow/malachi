@@ -89,10 +89,13 @@ func confineVMM(cfg krunConfig) error {
 	if _, err := purego.Dlopen(libkrunfwName(), purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
 		return fmt.Errorf("libkrunfw: %w", err)
 	}
-	// Opened now: this process may not read it after.
-	sockets, err := os.Open("/proc/self/net/unix")
-	if err != nil {
-		return err
+	var sockets *os.File // for denyListenAfter, which closes it
+	if cfg.Network {
+		// Opened now: this process may not after.
+		var err error
+		if sockets, err = os.Open("/proc/self/net/unix"); err != nil {
+			return err
+		}
 	}
 	var roDirs, rwDirs, roFiles, rwFiles []string
 	roDirs = append(roDirs, cfg.Root)
@@ -111,7 +114,7 @@ func confineVMM(cfg krunConfig) error {
 		}
 	}
 	rwDirs = append(rwDirs, filepath.Dir(cfg.Console), filepath.Dir(cfg.CmdSock), filepath.Dir(cfg.NetSock))
-	err = landlock.V5.BestEffort().RestrictPaths(
+	err := landlock.V5.BestEffort().RestrictPaths(
 		landlock.RODirs(roDirs...),
 		landlock.RWDirs(rwDirs...).WithRefer(),
 		landlock.ROFiles(roFiles...),
@@ -120,6 +123,7 @@ func confineVMM(cfg krunConfig) error {
 		landlock.RWFiles(devices...).IgnoreIfMissing(),
 	)
 	if err != nil {
+		_ = sockets.Close() // fine when nil
 		return fmt.Errorf("landlock: %w", err)
 	}
 	if cfg.Network {

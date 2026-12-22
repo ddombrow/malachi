@@ -188,15 +188,29 @@ func denyListen() error {
 	if err != nil {
 		return err
 	}
-	return installFilter([]unix.SockFilter{
+	return installFilter(listenFilter(arch))
+}
+
+// listenFilter is denyListen's program, for a process whose system-call
+// table is arch: calls from any other kill it, and x32's fail.
+func listenFilter(arch uint32) []unix.SockFilter {
+	f := []unix.SockFilter{
 		load(seccompArch),
-		unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 1, K: arch},
+		{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 1, K: arch},
 		ret(retKill),
 		load(seccompNr),
+	}
+	if arch == unix.AUDIT_ARCH_X86_64 {
+		f = append(f,
+			unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K, Jf: 1, K: x32Bit},
+			ret(retNoSys),
+		)
+	}
+	return append(f,
 		ifNot(unix.SYS_LISTEN, 1), ret(retEPERM),
 		ifNot(unix.SYS_IO_URING_SETUP, 1), ret(retEPERM),
 		ret(retAllow),
-	})
+	)
 }
 
 // installFilter puts filter on every thread of this process.
