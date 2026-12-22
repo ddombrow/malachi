@@ -90,25 +90,41 @@ func main() {
 	}
 }
 
-// root is where the VM's root is put together, when the image is read-only.
+// root is where the VM's root is put together: the image's disk, or with
+// the image read-only, the image under a layer in memory.
 const root = "/run/malachi/root"
 
-// setup puts the VM together and returns the shell commands run with. With
-// the image read-only, the root is the image under a layer in memory, at
-// root, which the agent then makes its own.
+// setup puts the VM together and returns the shell commands run with. The
+// VM starts on malachi's root, which holds the agent; it mounts the
+// image's disk at root, puts the rest in it, and moves in.
 func setup(cfg vmproto.Config) (string, error) {
-	r := "/"
-	if !cfg.Writable {
-		r = root
-		if err := unix.Mount("tmpfs", "/run", "tmpfs", 0, "mode=0755"); err != nil {
-			return "", fmt.Errorf("tmpfs: %w", err)
+	r := root
+	if err := unix.Mount("tmpfs", "/run", "tmpfs", 0, "mode=0755"); err != nil {
+		return "", fmt.Errorf("tmpfs: %w", err)
+	}
+	dev, err := diskBySerial(cfg.RootDisk)
+	if err != nil {
+		return "", err
+	}
+	if cfg.Writable {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return "", err
 		}
-		for _, d := range []string{"/run/malachi/upper", "/run/malachi/work", root} {
+		if err := unix.Mount(dev, root, "ext4", unix.MS_NOATIME, ""); err != nil {
+			return "", fmt.Errorf("the image: %w", err)
+		}
+	} else {
+		const image = "/run/malachi/image"
+		for _, d := range []string{image, "/run/malachi/upper", "/run/malachi/work", root} {
 			if err := os.MkdirAll(d, 0o755); err != nil {
 				return "", err
 			}
 		}
-		if err := unix.Mount("overlay", root, "overlay", 0, "lowerdir=/,upperdir=/run/malachi/upper,workdir=/run/malachi/work"); err != nil {
+		if err := mountExt4(dev, image, unix.MS_RDONLY|unix.MS_NOATIME); err != nil {
+			return "", fmt.Errorf("the image: %w", err)
+		}
+		// No set-id: commands are the user's, as the image's root is not.
+		if err := unix.Mount("overlay", root, "overlay", unix.MS_NOSUID, "lowerdir="+image+",upperdir=/run/malachi/upper,workdir=/run/malachi/work"); err != nil {
 			return "", fmt.Errorf("the layer over the image: %w", err)
 		}
 	}
@@ -146,13 +162,7 @@ func setup(cfg vmproto.Config) (string, error) {
 		if d.ReadOnly {
 			flags |= unix.MS_RDONLY
 		}
-		err = unix.Mount(dev, in(d.Target), "ext4", flags, "")
-		if err != nil && d.ReadOnly {
-			// A journal left to replay cannot be on a read-only disk:
-			// the volume is read as it was last written out.
-			err = unix.Mount(dev, in(d.Target), "ext4", flags, "noload")
-		}
-		if err != nil {
+		if err := mountExt4(dev, in(d.Target), flags); err != nil {
 			return "", fmt.Errorf("%s on %s: %w", dev, d.Target, err)
 		}
 	}
@@ -201,10 +211,13 @@ func setup(cfg vmproto.Config) (string, error) {
 			}
 		}
 	}
-	if r != "/" {
-		if err := unix.Chroot(r); err != nil {
-			return "", err
+	if cfg.Writable && cfg.ResolvConf != "" {
+		if err := writeResolvConf(in("/"), cfg.ResolvConf); err != nil {
+			return "", fmt.Errorf("resolv.conf: %w", err)
 		}
+	}
+	if err := unix.Chroot(r); err != nil {
+		return "", err
 	}
 	// In the root, where the system's bundle may be a link to an absolute
 	// path (Alpine's, Fedora's) that leads into the read-only image
@@ -224,6 +237,30 @@ func setup(cfg vmproto.Config) (string, error) {
 		return "/bin/bash", nil
 	}
 	return "/bin/sh", nil
+}
+
+// mountExt4 mounts the ext4 disk dev at target.
+func mountExt4(dev, target string, flags uintptr) error {
+	err := unix.Mount(dev, target, "ext4", flags, "")
+	if err != nil && flags&unix.MS_RDONLY != 0 {
+		// A journal left to replay cannot be on a read-only disk: the
+		// disk is read as it was last written out.
+		err = unix.Mount(dev, target, "ext4", flags, "noload")
+	}
+	return err
+}
+
+// writeResolvConf puts conf at etc/resolv.conf in the root at dir, in
+// place of what is there (a link, in many images).
+func writeResolvConf(dir, conf string) error {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	_ = r.MkdirAll("etc", 0o755)
+	_ = r.Remove("etc/resolv.conf")
+	return r.WriteFile("etc/resolv.conf", []byte(conf), 0o644)
 }
 
 // diskBySerial is the device whose serial is serial.
@@ -347,7 +384,7 @@ func serveCommand(c net.Conn, cfg vmproto.Config) {
 	}
 	var req vmproto.Request
 	var mu sync.Mutex
-	if err := json.Unmarshal(line, &req); err != nil || len(req.Argv) == 0 && !req.Shutdown {
+	if err := json.Unmarshal(line, &req); err != nil || len(req.Argv) == 0 && !req.Shutdown && !req.Unpack {
 		_ = vmproto.WriteFrame(c, vmproto.Stderr, []byte("malachi-vmagent: bad request\n"))
 		_ = vmproto.WriteFrame(c, vmproto.Exit, []byte{0, 0, 0, 125})
 		return
@@ -355,6 +392,15 @@ func serveCommand(c net.Conn, cfg vmproto.Config) {
 	if req.Shutdown {
 		shutdown(cfg)
 		_ = vmproto.WriteFrame(c, vmproto.Exit, []byte{0, 0, 0, 0})
+		return
+	}
+	if req.Unpack {
+		status := byte(0)
+		if err := unpackFrames(br, cfg); err != nil {
+			_ = vmproto.WriteFrame(c, vmproto.Stderr, []byte(err.Error()+"\n"))
+			status = 1
+		}
+		_ = vmproto.WriteFrame(c, vmproto.Exit, []byte{0, 0, 0, status})
 		return
 	}
 	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
@@ -436,6 +482,12 @@ func shutdown(cfg vmproto.Config) {
 	}
 	for i := len(cfg.Disks) - 1; i >= 0; i-- {
 		_ = unix.Unmount(cfg.Disks[i].Target, unix.MNT_DETACH)
+	}
+	if cfg.Writable {
+		// The image being made is left clean, for VMs to mount read-only
+		// after, many at once, and as small as what it holds.
+		trim("/")
+		_ = unix.Mount("", "/", "", unix.MS_REMOUNT|unix.MS_RDONLY, "")
 	}
 	unix.Sync()
 }

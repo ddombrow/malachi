@@ -102,21 +102,25 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 	if notify == nil {
 		notify = func(string) {}
 	}
-	rootfs, err := vmImage(ctx, opts.Store, spec.Image, notify)
+	image, err := vmImage(ctx, opts.Store, spec.Image, notify)
 	if err != nil {
 		return nil, err
 	}
 	if len(spec.Setup) > 0 {
-		if rootfs, err = setupImage(ctx, opts.Store, spec.Image, rootfs, spec.Setup, notify); err != nil {
+		if image, err = setupImage(ctx, opts.Store, spec.Image, image, spec.Setup, notify); err != nil {
 			return nil, err
 		}
 	}
+	boot, err := bootDir(opts.Store)
+	if err != nil {
+		return nil, err
+	}
 	var id [6]byte
 	_, _ = rand.Read(id[:])
-	v := &VM{spec: spec, name: "malachi-" + hex.EncodeToString(id[:]), dir: dir, env: imageEnv(rootfs)}
+	v := &VM{spec: spec, name: "malachi-" + hex.EncodeToString(id[:]), dir: dir, env: imageEnv(image)}
 
-	agent := vmproto.Config{UID: spec.UID, GID: spec.GID, Home: VMHome, Masked: spec.Masked}
-	cfg := krunConfig{Root: rootfs}
+	agent := vmproto.Config{RootDisk: rootSerial, UID: spec.UID, GID: spec.GID, Home: VMHome, Masked: spec.Masked}
+	cfg := krunConfig{Root: boot, Disks: []krunDisk{{ID: rootSerial, Path: filepath.Join(image, imageDisk), ReadOnly: true}}}
 	for i, m := range spec.Mounts {
 		tag := "m" + strconv.Itoa(i)
 		cfg.Shares = append(cfg.Shares, krunShare{Tag: tag, Path: m.Path, ReadOnly: m.ReadOnly})
@@ -203,16 +207,6 @@ func (v *VM) boot(ctx context.Context, cfg krunConfig, agent vmproto.Config, out
 	var stderr strings.Builder
 	proc.Stdout, proc.Stderr = io.Discard, &limitedWriter{w: &stderr, n: 4096}
 	proc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if cfg.RootWritable {
-		// Making an image, the VM's process is root in a user namespace of
-		// its own, root being the user: what the VM makes root's is the
-		// user's on the host, as package managers want, which the user
-		// could not do otherwise. The process maps itself (vmmMapEnv), as
-		// malachi, not dumpable, cannot for it (see mapSelf).
-		proc.SysProcAttr.Cloneflags = syscall.CLONE_NEWUSER
-		proc.SysProcAttr.AmbientCaps = vmmCaps
-		proc.Env = append(proc.Env, vmmMapEnv+"="+selfIDs())
-	}
 	if err := proc.Start(); err != nil {
 		_ = pr.Close()
 		_ = pw.Close()
@@ -421,16 +415,9 @@ func runExecClient(path string) int {
 // output, and returns its exit status. Closing stop (nil for never) asks
 // the VM to stop the command.
 func execOver(sock string, req vmproto.Request, stdout, stderr io.Writer, stop <-chan struct{}) (int, error) {
-	var c net.Conn
-	var err error
-	for range 20 {
-		if c, err = net.Dial("unix", sock); err == nil {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	c, err := dialVM(sock)
 	if err != nil {
-		return 0, fmt.Errorf("the VM is not running: %w", err)
+		return 0, err
 	}
 	defer c.Close()
 	line, _ := json.Marshal(req)
@@ -467,6 +454,19 @@ func execOver(sock string, req vmproto.Request, stdout, stderr io.Writer, stop <
 	}
 }
 
+// dialVM connects to the VM taking commands at sock.
+func dialVM(sock string) (net.Conn, error) {
+	var c net.Conn
+	var err error
+	for range 20 {
+		if c, err = net.Dial("unix", sock); err == nil {
+			return c, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return nil, fmt.Errorf("the VM is not running: %w", err)
+}
+
 // Close stops v and removes its files. The agent is asked first to write
 // out what the disks hold, which would otherwise be lost with the VM.
 func (v *VM) Close() error {
@@ -481,6 +481,7 @@ func (v *VM) Close() error {
 		case <-time.After(10 * time.Second):
 		}
 		_ = v.sess.Close()
+		v.sess = nil
 	}
 	if v.proc != nil {
 		_ = v.proc.Process.Kill()
@@ -571,12 +572,8 @@ func seedVolume(path, seed string) (seeded, busy bool, err error) {
 	_, _ = rand.Read(tok[:])
 	tmp := path + "." + hex.EncodeToString(tok[:]) + ".tmp"
 	defer os.Remove(tmp)
-	if out, err := exec.Command("cp", "--reflink=auto", "--sparse=always", "--", seed, tmp).CombinedOutput(); err != nil {
-		return false, false, fmt.Errorf("cannot copy the VM volume %s: %s", filepath.Base(seed), lastLines(out, err, 5))
-	}
-	// The user's alone, as makeVolume's are: cp made it by the umask.
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		return false, false, err
+	if err := copyDisk(seed, tmp); err != nil {
+		return false, false, fmt.Errorf("cannot copy the VM volume %s: %w", filepath.Base(seed), err)
 	}
 	// A link, as in makeVolume: one made meanwhile stays.
 	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
@@ -588,6 +585,24 @@ func seedVolume(path, seed string) (seeded, busy bool, err error) {
 // makeVolume makes an empty ext4 disk at path, whose top is the user's,
 // unless one is there.
 func makeVolume(path string, uid, gid int) error {
+	var tok [8]byte
+	_, _ = rand.Read(tok[:])
+	tmp := path + "." + hex.EncodeToString(tok[:]) + ".tmp"
+	defer os.Remove(tmp)
+	if err := makeDisk(tmp, vmVolumeSize, uid, gid); err != nil {
+		return fmt.Errorf("cannot make a VM volume: %w", err)
+	}
+	// A link, not a rename: one another malachi made meanwhile, and may
+	// hold locked already, stays, and this one goes.
+	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
+}
+
+// makeDisk makes a new, empty ext4 disk at path, sparse, of size bytes,
+// whose top is uid's and gid's.
+func makeDisk(path string, size int64, uid, gid int) error {
 	mkfs, err := exec.LookPath("mkfs.ext4")
 	if err != nil {
 		for _, p := range []string{"/usr/sbin/mkfs.ext4", "/sbin/mkfs.ext4"} {
@@ -597,37 +612,35 @@ func makeVolume(path string, uid, gid int) error {
 		}
 	}
 	if err != nil {
-		return errors.New("VM volumes need mkfs.ext4 (e2fsprogs)")
+		return errors.New("VMs need mkfs.ext4 (e2fsprogs)")
 	}
-	var tok [8]byte
-	_, _ = rand.Read(tok[:])
-	tmp := path + "." + hex.EncodeToString(tok[:]) + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	err = f.Truncate(vmVolumeSize)
+	err = f.Truncate(size)
 	_ = f.Close()
-	if err == nil {
-		var out []byte
-		// The journal is not written out: the file is sparse, so it reads
-		// as zeros already, and writing it would take half a gigabyte of
-		// the host's disk (on btrfs) for every volume, used or not.
-		out, err = exec.Command(mkfs, "-q", "-F", "-E", fmt.Sprintf("root_owner=%d:%d,lazy_journal_init=1", uid, gid), "-L", "malachi", tmp).CombinedOutput()
-		if err != nil {
-			err = fmt.Errorf("cannot make a VM volume: %s", lastLines(out, err, 5))
-		}
-	}
-	defer os.Remove(tmp)
 	if err != nil {
 		return err
 	}
-	// A link, not a rename: one another malachi made meanwhile, and may
-	// hold locked already, stays, and this one goes.
-	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
+	// The journal and inode tables are not written out: the file is
+	// sparse, so they read as zeros already, and writing them would take
+	// space on the host for every disk, used or not.
+	out, err := exec.Command(mkfs, "-q", "-F", "-E", fmt.Sprintf("root_owner=%d:%d,lazy_journal_init=1,lazy_itable_init=1", uid, gid), "-L", "malachi", path).CombinedOutput()
+	if err != nil {
+		return errors.New(lastLines(out, err, 5))
 	}
 	return nil
+}
+
+// copyDisk copies the disk at from to a new file at to, the user's alone,
+// sharing its blocks where the file system can (btrfs, XFS).
+func copyDisk(from, to string) error {
+	if out, err := exec.Command("cp", "--reflink=auto", "--sparse=always", "--", from, to).CombinedOutput(); err != nil {
+		return errors.New(lastLines(out, err, 5))
+	}
+	// cp made it by the umask.
+	return os.Chmod(to, 0o600)
 }
 
 // RemoveVMVolumes removes the volumes kept in store for the project at

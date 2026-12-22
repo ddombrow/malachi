@@ -1447,9 +1447,7 @@ from the clone's `.git` but commits reaches your repository.
 **Images.** `"vmImage"` names the image (default
 `buildpack-deps:bookworm-scm`: bash, git and curl, no compilers); pick one
 with the toolchains the project needs, or add them with `"vmSetup"`:
-commands run as root, with the network, on the image, once (on Linux the
-files they make are yours, and a command that gives a file to another user,
-as some packages' install scripts do, fails). The result is
+commands run as root, with the network, on the image, once. The result is
 kept (on macOS as `malachi-image:<hash>`, on Linux in `~/.malachi/vm`), so
 it is made again only when the image or the commands change. `"vmProjects"` sets these for one project, by its path:
 
@@ -1473,8 +1471,9 @@ than in the repositories, where the work it checks could change it.
 The VM starts with the first command, which pulls the image (for Linux on
 arm64 on macOS, for the computer's own architecture on Linux) or makes it
 the first time, and stops when the session ends. On Linux malachi pulls
-images from the registry itself and keeps them in `~/.malachi/vm/images`;
-a VM starts in a fraction of a second.
+images from the registry itself and keeps each in `~/.malachi/vm/images`
+as a sparse ext4 disk, written by a VM of its own, so the image keeps its
+owners and modes as it has them; a VM starts in a fraction of a second.
 Its mounts are fixed when it starts, so granting a root or plan mode
 starts a new one; the old one stops once its jobs have.
 

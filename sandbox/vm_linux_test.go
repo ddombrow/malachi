@@ -1,8 +1,6 @@
 package sandbox
 
 import (
-	"archive/tar"
-	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -48,72 +46,6 @@ func forgetSetupImage(t *testing.T, base string, setup []string) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 }
 
-func TestUnpackStaysInItsDirectory(t *testing.T) {
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	add := func(h *tar.Header, body string) {
-		h.Size = int64(len(body))
-		if h.Mode == 0 {
-			h.Mode = 0o644
-		}
-		if err := tw.WriteHeader(h); err != nil {
-			t.Fatal(err)
-		}
-		_, _ = tw.Write([]byte(body))
-	}
-	outside := t.TempDir()
-	add(&tar.Header{Name: "etc/", Typeflag: tar.TypeDir, Mode: 0o555}, "")
-	add(&tar.Header{Name: "etc/passwd", Typeflag: tar.TypeReg, Mode: 0o4755}, "root:x:0:0")
-	add(&tar.Header{Name: "../escape", Typeflag: tar.TypeReg}, "up")
-	add(&tar.Header{Name: "out", Typeflag: tar.TypeSymlink, Linkname: outside}, "")
-	add(&tar.Header{Name: "out/planted", Typeflag: tar.TypeReg}, "through the link")
-	add(&tar.Header{Name: "hard", Typeflag: tar.TypeLink, Linkname: "etc/passwd"}, "")
-	add(&tar.Header{Name: "dev/null", Typeflag: tar.TypeChar}, "")
-	_ = tw.Close()
-	dir := filepath.Join(t.TempDir(), "rootfs")
-	err := unpack(&buf, dir)
-	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
-		t.Fatalf("unpack wrote outside its directory (err %v)", err)
-	}
-	if _, serr := os.Stat(filepath.Join(filepath.Dir(dir), "escape")); serr == nil {
-		t.Fatal("a name with .. left the directory")
-	}
-	if err == nil {
-		t.Fatal("writing through a link out of the directory did not fail")
-	}
-}
-
-func TestUnpackKeepsFilesAndDropsSetID(t *testing.T) {
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	for _, h := range []*tar.Header{
-		{Name: "bin/", Typeflag: tar.TypeDir, Mode: 0o555},
-		{Name: "bin/sh", Typeflag: tar.TypeReg, Mode: 0o4755, Size: 2},
-		{Name: "bin/ash", Typeflag: tar.TypeSymlink, Linkname: "sh"},
-		{Name: "bin/sh2", Typeflag: tar.TypeLink, Linkname: "bin/sh"},
-	} {
-		_ = tw.WriteHeader(h)
-		if h.Size > 0 {
-			_, _ = tw.Write([]byte("ok"))
-		}
-	}
-	_ = tw.Close()
-	dir := filepath.Join(t.TempDir(), "rootfs")
-	if err := unpack(&buf, dir); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(filepath.Join(dir, "bin/sh"))
-	if err != nil || info.Mode()&os.ModeSetuid != 0 || info.Mode().Perm() != 0o755 {
-		t.Fatalf("bin/sh: %v %v", info.Mode(), err)
-	}
-	if l, _ := os.Readlink(filepath.Join(dir, "bin/ash")); l != "sh" {
-		t.Fatalf("link %q", l)
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "bin/sh2")); string(b) != "ok" {
-		t.Fatal("hard link")
-	}
-}
-
 // TestVMSetupUsesTheNetwork installs a package from the internet, so it
 // runs only with MALACHI_LIVE set.
 func TestVMSetupUsesTheNetwork(t *testing.T) {
@@ -137,14 +69,13 @@ func TestVMSetupUsesTheNetwork(t *testing.T) {
 
 func TestImageEnvKeepsTheImagesPath(t *testing.T) {
 	dir := t.TempDir()
-	rootfs := filepath.Join(dir, "rootfs")
-	if got := imageEnv(rootfs); !slices.Equal(got, []string{defaultPath}) {
+	if got := imageEnv(dir); !slices.Equal(got, []string{defaultPath}) {
 		t.Fatalf("no env.json: %q", got)
 	}
 	if err := writeImageEnv(dir, []string{"PATH=/usr/local/go/bin:/usr/bin", "GOLANG_VERSION=1.27"}); err != nil {
 		t.Fatal(err)
 	}
-	env := overEnv(imageEnv(rootfs), []string{"HOME=/home/malachi", "GOLANG_VERSION=mine"})
+	env := overEnv(imageEnv(dir), []string{"HOME=/home/malachi", "GOLANG_VERSION=mine"})
 	want := []string{"PATH=/usr/local/go/bin:/usr/bin", "HOME=/home/malachi", "GOLANG_VERSION=mine"}
 	if !slices.Equal(env, want) {
 		t.Fatalf("env %q, want %q", env, want)

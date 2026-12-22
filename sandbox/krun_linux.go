@@ -12,7 +12,6 @@ import (
 
 	"github.com/ddombrow/malachi/sandbox/vmproto"
 	"github.com/ebitengine/purego"
-	"golang.org/x/sys/unix"
 )
 
 // The Linux VM backend runs each VM with libkrun (github.com/containers/
@@ -29,34 +28,8 @@ const libkrunName = "libkrun.so.1"
 // (vmExecEnv, see vm_linux.go), instead of itself.
 const (
 	vmmEnv    = "MALACHI_VMM"     // the path of the VM's krunConfig
-	vmmMapEnv = "MALACHI_VMM_MAP" // "uid:gid" to map to root, in a user namespace
 	vmExecEnv = "MALACHI_VM_EXEC" // the path of a command's execRequest
 )
-
-// vmmCaps are what a VM's process in a user namespace keeps across its
-// exec: to map itself, and for libkrun's file server to act as root on the
-// root being made.
-var vmmCaps = []uintptr{unix.CAP_SETUID, unix.CAP_SETGID, unix.CAP_CHOWN, unix.CAP_DAC_OVERRIDE, unix.CAP_DAC_READ_SEARCH,
-	unix.CAP_FOWNER, unix.CAP_FSETID, unix.CAP_SETFCAP, unix.CAP_MKNOD, unix.CAP_SYS_ADMIN}
-
-// mapRoot maps the user and group in ids ("uid:gid") to root in the user
-// namespace this process was started in.
-func mapRoot(ids string) error {
-	uid, gid, ok := strings.Cut(ids, ":")
-	if !ok {
-		return fmt.Errorf("user namespace: bad ids %q", ids)
-	}
-	for _, w := range []struct{ file, data string }{
-		{"/proc/self/setgroups", "deny"},
-		{"/proc/self/uid_map", "0 " + uid + " 1"},
-		{"/proc/self/gid_map", "0 " + gid + " 1"},
-	} {
-		if err := os.WriteFile(w.file, []byte(w.data), 0); err != nil {
-			return fmt.Errorf("user namespace: %w", err)
-		}
-	}
-	return nil
-}
 
 func init() {
 	// Before anything else of malachi's (or a test's) runs.
@@ -70,14 +43,12 @@ func init() {
 
 // krunConfig is what a VM's process makes the VM with.
 type krunConfig struct {
-	CPUs   int    `json:"cpus"`
-	MemMiB int    `json:"memMiB"`
-	Root   string `json:"root"`
-	// RootWritable shares the root writable, to make an image; otherwise
-	// the VM gets it read-only.
-	RootWritable bool        `json:"rootWritable,omitempty"`
-	Shares       []krunShare `json:"shares,omitempty"`
-	Disks        []krunDisk  `json:"disks,omitempty"`
+	CPUs   int `json:"cpus"`
+	MemMiB int `json:"memMiB"`
+	// Root is the directory the VM starts on, read-only (bootDir).
+	Root   string      `json:"root"`
+	Shares []krunShare `json:"shares,omitempty"`
+	Disks  []krunDisk  `json:"disks,omitempty"`
 	// CmdSock is where malachi connects to run a command; NetSock is where
 	// the agent connects to malachi.
 	CmdSock string `json:"cmdSock"`
@@ -199,11 +170,6 @@ func runVMM(path string) int {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0) // malachi went away
 	}()
-	if ids := os.Getenv(vmmMapEnv); ids != "" {
-		if err := mapRoot(ids); err != nil {
-			return fail("%v", err)
-		}
-	}
 	k, err := loadKrun()
 	if err != nil {
 		return fail("%v", err)
@@ -224,7 +190,7 @@ func runVMM(path string) int {
 	}{
 		{"size", func() int32 { return k.setVMConfig(ctx, uint8(cfg.CPUs), uint32(cfg.MemMiB)) }},
 		{"root", func() int32 {
-			return k.addVirtiofs3(ctx, "/dev/root", cfg.Root, 0, !cfg.RootWritable)
+			return k.addVirtiofs3(ctx, "/dev/root", cfg.Root, 0, true)
 		}},
 		{"agent", func() int32 {
 			return k.addOverlayFile(ctx, "/dev/root", "malachi-vmagent", &agentImage[0], uintptr(len(agentImage)), 0o100755, false)

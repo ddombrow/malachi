@@ -29,10 +29,20 @@ const (
 const ConfigPath = "/malachi-vmagent.json"
 
 // Config is how the agent sets the VM up.
+//
+// The VM starts on a root of malachi's that holds only the agent and this
+// file. The image is an ext4 disk, RootDisk, which the agent mounts and
+// moves into: so the image keeps its owners, modes and names exactly as
+// the image has them, whatever the host's file system can hold.
 type Config struct {
-	// Writable: the root is writable and is the VM's, to make an image;
-	// otherwise it is the image, read-only, under a layer in memory.
+	// RootDisk is the serial of the image's disk.
+	RootDisk string `json:"rootDisk"`
+	// Writable: the image's disk is the VM's, read-write, to make an
+	// image; otherwise it is read-only, under a layer in memory.
 	Writable bool `json:"writable,omitempty"`
+	// ResolvConf, with Writable, is written to the image's
+	// /etc/resolv.conf, for setup commands to reach the network with.
+	ResolvConf string `json:"resolvConf,omitempty"`
 	// Mounts are shared directories, parents before what they hold.
 	Mounts []Mount `json:"mounts,omitempty"`
 	// Disks are block devices, found by serial, mounted as ext4.
@@ -82,8 +92,14 @@ const StopGrace = 2 * time.Second
 // names: anything in the VM can connect to the agent), or, with Shutdown,
 // that the VM is to stop:
 // the agent writes out what the disks hold and answers with an exit.
+//
+// With Unpack, in a Writable VM, the host sends a tar stream as Stdout
+// frames and ends it with an Exit frame; the agent writes it into the
+// root, as root, with its owners and modes, and answers with an exit
+// (and why it failed, on Stderr).
 type Request struct {
 	Shutdown bool     `json:"shutdown,omitempty"`
+	Unpack   bool     `json:"unpack,omitempty"`
 	Argv     []string `json:"argv"`
 	Dir      string   `json:"dir"`
 	Env      []string `json:"env"`

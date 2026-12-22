@@ -3,8 +3,6 @@
 package sandbox
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,8 +12,6 @@ import (
 	"io"
 	"net/netip"
 	"os"
-	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -27,37 +23,52 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 )
 
-// A libkrun VM's root is a directory: an image unpacked into malachi's
-// store, which the VM sees read-only, under a layer in memory, so what
-// one session does there no other sees. Images are pulled once, for this
-// machine's architecture; vmSetup makes a copy and changes it.
+// A libkrun VM's root is an ext4 disk: the image, written into it by a VM
+// of its own, as root, so it keeps the owners, modes and names the image
+// gives, whatever the host's file system can hold (macOS's takes names
+// that differ only in case for one). VMs mount it read-only, under a
+// layer in memory, many at once, so what one session does there no other
+// sees. Images are pulled once, for this machine's architecture; vmSetup
+// makes a copy and changes it.
+
+// imageDisk is the image's disk in its directory, beside imageEnvFile.
+const imageDisk = "root.img"
+
+// vmImageSize is how large an image's disk may grow. Its file is sparse:
+// it takes what is written.
+const vmImageSize = 64 << 30
+
+// rootSerial is the serial the VM finds the image's disk by.
+const rootSerial = "malachi-root"
 
 // imageDir is where the image named key is kept in store.
 func imageDir(store, key string) string {
-	sum := sha256.Sum256([]byte(key))
+	// "disk": images kept as directories, before, are not read as disks.
+	sum := sha256.Sum256([]byte("disk\x00" + key))
 	return filepath.Join(store, "images", hex.EncodeToString(sum[:8]))
 }
 
-// vmImage is the root of the image ref, pulled into store unless it was
-// before.
+// bootDir is the root VMs start on: empty but for the places the VM's
+// own file systems go over, and the agent, which libkrun adds from memory.
+func bootDir(store string) (string, error) {
+	dir := filepath.Join(store, "boot")
+	for _, d := range []string{"dev", "proc", "sys", "run", "tmp"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}
+
+// vmImage is the directory of the image ref, pulled into store unless it
+// was before.
 func vmImage(ctx context.Context, store, ref string, notify func(string)) (string, error) {
 	dir := imageDir(store, ref+"\x00"+runtime.GOARCH)
-	rootfs := filepath.Join(dir, "rootfs")
-	platform := crane.WithPlatform(&v1.Platform{OS: "linux", Architecture: runtime.GOARCH})
-	if _, err := os.Stat(rootfs); err == nil {
-		if _, err := os.Stat(filepath.Join(dir, imageEnvFile)); err != nil {
-			// Pulled before images kept their environment: its config
-			// is small to fetch.
-			if b, err := crane.Config(ref, crane.WithContext(ctx), platform); err == nil {
-				if cfg, err := v1.ParseConfigFile(bytes.NewReader(b)); err == nil {
-					_ = writeImageEnv(dir, cfg.Config.Env)
-				}
-			}
-		}
-		return rootfs, nil
+	if _, err := os.Stat(filepath.Join(dir, imageDisk)); err == nil {
+		return dir, nil
 	}
 	notify(fmt.Sprintf("pulling the VM's image %s; this happens once", ref))
-	img, err := crane.Pull(ref, crane.WithContext(ctx), platform)
+	img, err := crane.Pull(ref, crane.WithContext(ctx), crane.WithPlatform(&v1.Platform{OS: "linux", Architecture: runtime.GOARCH}))
 	if err != nil {
 		return "", fmt.Errorf("cannot pull the VM's image %s: %w", ref, err)
 	}
@@ -65,17 +76,111 @@ func vmImage(ctx context.Context, store, ref string, notify func(string)) (strin
 	if err != nil {
 		return "", fmt.Errorf("cannot read the VM's image %s: %w", ref, err)
 	}
-	return rootfs, keep(dir, func(tmp string) error {
-		rc := mutate.Extract(img)
-		defer rc.Close()
-		if err := unpack(rc, tmp); err != nil {
-			return fmt.Errorf("cannot unpack the VM's image %s: %w", ref, err)
-		}
-		if err := writeImageEnv(filepath.Dir(tmp), cfg.Config.Env); err != nil {
+	return dir, keep(dir, func(tmp string) error {
+		disk := filepath.Join(tmp, imageDisk)
+		if err := makeDisk(disk, vmImageSize, 0, 0); err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(filepath.Dir(tmp), "ref"), []byte(ref+"\n"), 0o600)
+		rc := mutate.Extract(img)
+		defer rc.Close()
+		if err := writeImage(ctx, store, disk, rc); err != nil {
+			return fmt.Errorf("cannot unpack the VM's image %s: %w", ref, err)
+		}
+		if err := writeImageEnv(tmp, cfg.Config.Env); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(tmp, "ref"), []byte(ref+"\n"), 0o600)
 	})
+}
+
+// writeImage writes the tar stream r into the empty disk at disk, in a VM
+// of its own.
+func writeImage(ctx context.Context, store, disk string, r io.Reader) error {
+	v, err := bootWritable(ctx, store, disk, false)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	return unpackOver(v.cmdSock, r)
+}
+
+// bootWritable starts a VM whose root is the image's disk at disk,
+// read-write, as root, to make an image: with network, the host's.
+func bootWritable(ctx context.Context, store, disk string, network bool) (*VM, error) {
+	boot, err := bootDir(store)
+	if err != nil {
+		return nil, err
+	}
+	vmDir, err := os.MkdirTemp("", "malachi-image-")
+	if err != nil {
+		return nil, err
+	}
+	v := &VM{name: "malachi-image", dir: vmDir}
+	agent := vmproto.Config{RootDisk: rootSerial, Writable: true}
+	if network {
+		agent.ResolvConf = resolvConf()
+	}
+	cfg := krunConfig{Root: boot, Disks: []krunDisk{{ID: rootSerial, Path: disk}}, Network: network}
+	if err := v.boot(ctx, cfg, agent, nil); err != nil {
+		_ = v.Close()
+		return nil, err
+	}
+	return v, nil
+}
+
+// unpackOver sends the tar stream r to the VM taking commands at sock, to
+// write into its root (vmproto.Request's Unpack).
+func unpackOver(sock string, r io.Reader) error {
+	c, err := dialVM(sock)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	line, _ := json.Marshal(vmproto.Request{Unpack: true})
+	if _, err := c.Write(append(line, '\n')); err != nil {
+		return err
+	}
+	sent := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 1<<20)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				if werr := vmproto.WriteFrame(c, vmproto.Stdout, buf[:n]); werr != nil {
+					sent <- werr
+					return
+				}
+			}
+			if errors.Is(err, io.EOF) {
+				sent <- vmproto.WriteFrame(c, vmproto.Exit, nil)
+				return
+			}
+			if err != nil {
+				sent <- err
+				_ = c.Close() // the VM's side ends, with the stream broken off
+				return
+			}
+		}
+	}()
+	var msg strings.Builder
+	for {
+		kind, data, err := vmproto.ReadFrame(c)
+		if err != nil {
+			if serr := <-sent; serr != nil {
+				return serr
+			}
+			return errors.New("the VM stopped while it wrote the image")
+		}
+		switch kind {
+		case vmproto.Stderr:
+			msg.Write(data)
+		case vmproto.Exit:
+			if len(data) == 4 && data[3] == 0 && data[0]|data[1]|data[2] == 0 {
+				return <-sent
+			}
+			return errors.New(strings.TrimSpace(msg.String()))
+		}
+	}
 }
 
 // imageEnvFile, beside an image's root, holds the environment the image
@@ -93,11 +198,11 @@ func writeImageEnv(dir string, env []string) error {
 	return os.WriteFile(filepath.Join(dir, imageEnvFile), b, 0o600)
 }
 
-// imageEnv is the environment the image whose root is rootfs gives its
-// commands, with a PATH whether it sets one or not.
-func imageEnv(rootfs string) []string {
+// imageEnv is the environment the image kept in dir gives its commands,
+// with a PATH whether it sets one or not.
+func imageEnv(dir string) []string {
 	var env []string
-	if b, err := os.ReadFile(filepath.Join(filepath.Dir(rootfs), imageEnvFile)); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dir, imageEnvFile)); err == nil {
 		_ = json.Unmarshal(b, &env)
 	}
 	if !slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "PATH=") }) {
@@ -122,10 +227,10 @@ func overEnv(base, over []string) []string {
 	return append(out, over...)
 }
 
-// keep makes dir by make, which fills a root file system in a directory
-// beside it, and then puts it in place. Another malachi making the same
-// meanwhile is fine: the first in place stays.
-func keep(dir string, make func(rootfs string) error) error {
+// keep makes dir by make, which fills a directory beside it with an
+// image's disk and what goes with it, and then puts it in place. Another
+// malachi making the same meanwhile is fine: the first in place stays.
+func keep(dir string, make func(tmp string) error) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
@@ -134,11 +239,11 @@ func keep(dir string, make func(rootfs string) error) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	if err := make(filepath.Join(tmp, "rootfs")); err != nil {
+	if err := make(tmp); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, dir); err != nil {
-		if _, serr := os.Stat(filepath.Join(dir, "rootfs")); serr == nil {
+		if _, serr := os.Stat(filepath.Join(dir, imageDisk)); serr == nil {
 			return nil
 		}
 		return err
@@ -146,120 +251,30 @@ func keep(dir string, make func(rootfs string) error) error {
 	return nil
 }
 
-// unpack writes the tar stream r into dir, which it makes. Nothing in it
-// is written outside dir, whatever its names and links say; devices are
-// left out, and set-id bits, as the files are the user's.
-func unpack(r io.Reader, dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	clean := func(name string) string {
-		name = path.Clean("/" + name)
-		return strings.TrimPrefix(name, "/")
-	}
-	tr := tar.NewReader(r)
-	var dirs []*tar.Header
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		name := clean(h.Name)
-		if name == "" {
-			continue
-		}
-		if parent := path.Dir(name); parent != "." {
-			if err := root.MkdirAll(parent, 0o755); err != nil {
-				return err
-			}
-		}
-		mode := os.FileMode(h.Mode) & 0o777
-		switch h.Typeflag {
-		case tar.TypeDir:
-			if err := root.MkdirAll(name, 0o755); err != nil {
-				return err
-			}
-			h.Name = name
-			dirs = append(dirs, h)
-		case tar.TypeReg:
-			_ = root.Remove(name)
-			f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(f, tr)
-			if cerr := f.Close(); err == nil {
-				err = cerr
-			}
-			if err != nil {
-				return err
-			}
-			if err := root.Chmod(name, mode|0o400); err != nil {
-				return err
-			}
-		case tar.TypeSymlink:
-			_ = root.Remove(name)
-			if err := root.Symlink(h.Linkname, name); err != nil {
-				return err
-			}
-		case tar.TypeLink:
-			_ = root.Remove(name)
-			if err := root.Link(clean(h.Linkname), name); err != nil {
-				return err
-			}
-		}
-	}
-	// Directories' modes last, so none kept the user from writing in it.
-	for _, h := range dirs {
-		mode := os.FileMode(h.Mode)&0o777 | 0o700
-		if h.Mode&0o1000 != 0 {
-			mode |= os.ModeSticky // /tmp's, so users there keep to their own files
-		}
-		_ = root.Chmod(h.Name, mode)
-	}
-	return nil
-}
-
-// setupImage is the root made by running setup, as root and with the
-// network, on a copy of base (the image ref's root), unless it was made
-// before. It is kept for ref and setup, so a change to either makes
-// another.
+// setupImage is the directory of the image made by running setup, as
+// root and with the network, on a copy of base (the directory of the image
+// ref), unless it was made before. It is kept for ref and setup, so a
+// change to either makes another.
 func setupImage(ctx context.Context, store, ref, base string, setup []string, notify func(string)) (string, error) {
 	dir := imageDir(store, "setup\x00"+ref+"\x00"+runtime.GOARCH+"\x00"+strings.Join(setup, "\x00"))
-	rootfs := filepath.Join(dir, "rootfs")
-	if _, err := os.Stat(rootfs); err == nil {
-		return rootfs, nil
+	if _, err := os.Stat(filepath.Join(dir, imageDisk)); err == nil {
+		return dir, nil
 	}
 	notify(fmt.Sprintf("making the VM's image: %s with your vmSetup (%s); this happens once", ref, plural(len(setup), "command")))
-	return rootfs, keep(dir, func(tmp string) error {
-		if out, err := exec.CommandContext(ctx, "cp", "-a", "--reflink=auto", base, tmp).CombinedOutput(); err != nil {
-			return fmt.Errorf("cannot copy the VM's image: %s", lastLines(out, err, 5))
+	return dir, keep(dir, func(tmp string) error {
+		disk := filepath.Join(tmp, imageDisk)
+		if err := copyDisk(filepath.Join(base, imageDisk), disk); err != nil {
+			return fmt.Errorf("cannot copy the VM's image: %w", err)
 		}
 		baseEnv := imageEnv(base)
-		if err := writeImageEnv(filepath.Dir(tmp), baseEnv); err != nil {
+		if err := writeImageEnv(tmp, baseEnv); err != nil {
 			return err
 		}
-		if err := writeResolvConf(tmp); err != nil {
-			return err
-		}
-		vmDir, err := os.MkdirTemp("", "malachi-setup-")
+		v, err := bootWritable(ctx, store, disk, true)
 		if err != nil {
 			return err
 		}
-		v := &VM{name: "malachi-setup", dir: vmDir}
 		defer v.Close()
-		agent := vmproto.Config{Writable: true}
-		if err := v.boot(ctx, krunConfig{Root: tmp, RootWritable: true, Network: true}, agent, nil); err != nil {
-			return err
-		}
 		for _, c := range setup {
 			var out limitedTail
 			code, err := execOver(v.cmdSock, vmproto.Request{
@@ -270,19 +285,20 @@ func setupImage(ctx context.Context, store, ref, base string, setup []string, no
 			}
 			if err != nil {
 				msg := lastLines(out.b, err, 15)
-				if console, _ := os.ReadFile(filepath.Join(vmDir, "console.log")); len(console) > 0 && code == 0 {
+				if console, _ := os.ReadFile(filepath.Join(v.dir, "console.log")); len(console) > 0 && code == 0 {
 					msg += "\n" + lastLines(console, nil, 10) // the VM stopped: why
 				}
 				return fmt.Errorf("vmSetup command %q failed: %s", c, msg)
 			}
 		}
-		return nil
+		// Written out, and left clean, before it is kept.
+		return v.Close()
 	})
 }
 
-// writeResolvConf gives the root being set up the host's name servers,
-// but loopback ones, which in the VM would be its own.
-func writeResolvConf(rootfs string) error {
+// resolvConf is a resolv.conf for an image being set up: the host's name
+// servers, but loopback ones, which in the VM would be its own.
+func resolvConf() string {
 	var servers []string
 	for _, f := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
 		b, err := os.ReadFile(f)
@@ -308,17 +324,10 @@ func writeResolvConf(rootfs string) error {
 	if len(servers) == 0 {
 		servers = []string{"nameserver 1.1.1.1", "nameserver 8.8.8.8"}
 	}
-	root, err := os.OpenRoot(rootfs)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	_ = root.MkdirAll("etc", 0o755)
-	_ = root.Remove("etc/resolv.conf")
 	// DNS over TCP: libkrun's network (TSI) carries glibc's queries over
 	// UDP to no answer, and over TCP fine. musl ignores the option, and
 	// does well over UDP.
-	return root.WriteFile("etc/resolv.conf", []byte(strings.Join(servers, "\n")+"\noptions use-vc\n"), 0o644)
+	return strings.Join(servers, "\n") + "\noptions use-vc\n"
 }
 
 // limitedTail keeps the last 64 KiB written.
