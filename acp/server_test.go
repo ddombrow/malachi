@@ -711,14 +711,18 @@ func TestSecondPromptIsRefusedBeforeTheFirstStartsRunning(t *testing.T) {
 	}
 	first := prompt("go")
 	c.until("the notice", func(u map[string]any) bool { return u["sessionUpdate"] == "agent_message_chunk" })
-	if resp, _ := c.await(prompt("again")); resp["error"] == nil {
+	resp, us := c.await(prompt("again"))
+	if resp["error"] == nil {
 		t.Fatalf("a second prompt was accepted: %v", resp)
 	}
-	c.until("the run", func(u map[string]any) bool {
+	isWorking := func(u map[string]any) bool {
 		return u["sessionUpdate"] == "agent_message_chunk" && strings.Contains(mustJSON(u), "working")
-	})
+	}
+	if !slices.ContainsFunc(us, isWorking) {
+		c.until("the run's first chunk", isWorking)
+	}
 	c.notify("session/cancel", map[string]any{"sessionId": id})
-	resp, _ := c.await(first)
+	resp, _ = c.await(first)
 	if r := result(t, resp); r["stopReason"] != "cancelled" {
 		t.Fatalf("after cancel: %v", r)
 	}
