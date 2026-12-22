@@ -20,9 +20,10 @@ import (
 )
 
 // libkrunNames are the names libkrun is loaded by, tried in order:
-// Homebrew's, on Apple silicon and then Intel's prefix, then dyld's own
-// search.
-var libkrunNames = []string{"/opt/homebrew/lib/libkrun.1.dylib", "/usr/local/lib/libkrun.1.dylib", "libkrun.1.dylib"}
+// Homebrew's, on Apple silicon and then Intel's prefix. Only whole paths:
+// dyld looks a bare name up in the working directory too, which is the
+// project's, and what is loaded runs before the process is confined.
+var libkrunNames = []string{"/opt/homebrew/lib/libkrun.1.dylib", "/usr/local/lib/libkrun.1.dylib"}
 
 const libkrunHint = "install it with Homebrew: brew install libkrun"
 
@@ -33,6 +34,27 @@ var mkfsPaths = []string{"/opt/homebrew/opt/e2fsprogs/sbin/mkfs.ext4", "/usr/loc
 const mkfsHint = "VMs need mkfs.ext4: brew install e2fsprogs"
 
 const codesign = "/usr/bin/codesign"
+
+// krunInstalled reports that libkrun is missing, or nil. Only the VM's
+// process loads it (vmmProgram): malachi may be a program that cannot,
+// one under the hardened runtime, whose library validation refuses a
+// library signed by someone else, as Homebrew's is.
+func krunInstalled() error {
+	if libkrunFile() == "" {
+		return fmt.Errorf("libkrun is not installed (not in %s); %s", strings.Join(libkrunNames, " or "), libkrunHint)
+	}
+	return nil
+}
+
+// libkrunFile is the first of libkrunNames that is a file, or "".
+func libkrunFile() string {
+	for _, name := range libkrunNames {
+		if _, err := os.Stat(name); err == nil {
+			return name
+		}
+	}
+	return ""
+}
 
 // vmHostReady reports why this computer cannot run VMs, or nil.
 func vmHostReady() error {
@@ -47,13 +69,14 @@ func vmHostReady() error {
 
 // vmmEnviron is what a VM's process takes of malachi's environment:
 // libkrun loads libkrunfw by its name alone, which dyld finds only on its
-// fallback path, so that is the directory malachi found libkrun (lib) in.
-func vmmEnviron(lib string) []string {
-	if !filepath.IsAbs(lib) {
-		return nil
-	}
-	return []string{"DYLD_FALLBACK_LIBRARY_PATH=" + filepath.Dir(lib)}
+// fallback path, so that is libkrun's directory.
+func vmmEnviron() []string {
+	return []string{"DYLD_FALLBACK_LIBRARY_PATH=" + filepath.Dir(libkrunFile())}
 }
+
+// cpProgram is macOS's own cp: another on PATH (GNU's, from Homebrew) has
+// no -c.
+const cpProgram = "/bin/cp"
 
 // copyDiskArgs are cp's arguments to copy the disk at from to to: a clone
 // (APFS), which shares the blocks until either is written.
@@ -65,28 +88,37 @@ const hypervisorEntitlements = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
 `
 
-var vmmSigned struct {
+// vmmSelf is what vmmProgram learned of malachi's own program: whether it
+// can run VMs, or else the name of its signed copy.
+var vmmSelf struct {
 	sync.Mutex
-	path string
+	runsVMs bool
+	copy    string
 }
 
 // vmmProgram is the program a VM's process runs: malachi, which macOS
 // lets use the hypervisor only when signed for it. A malachi that is not
-// (built with go, say) runs a copy of itself it signs (ad hoc, with only
-// that entitlement), kept in store's bin, out of the sandbox's reach as
-// the images are.
+// (built with go, say), or is under the hardened runtime too (see
+// canRunVMs), runs a copy of itself it signs (ad hoc, with only that
+// entitlement), kept in store's bin, out of the sandbox's reach as the
+// images are.
 func vmmProgram(store string) (string, error) {
-	vmmSigned.Lock()
-	defer vmmSigned.Unlock()
-	if vmmSigned.path != "" {
-		return vmmSigned.path, nil
-	}
+	vmmSelf.Lock()
+	defer vmmSelf.Unlock()
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	if canVirtualize(self) {
-		vmmSigned.path = self
+	if vmmSelf.runsVMs {
+		return self, nil
+	}
+	dir := filepath.Join(store, "bin")
+	if vmmSelf.copy != "" {
+		if path := filepath.Join(dir, vmmSelf.copy); useVMM(path) {
+			return path, nil
+		}
+	} else if canRunVMs(self) {
+		vmmSelf.runsVMs = true
 		return self, nil
 	}
 	f, err := os.Open(self)
@@ -98,26 +130,46 @@ func vmmProgram(store string) (string, error) {
 	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
-	dir := filepath.Join(store, "bin")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "malachi-vmm-"+hex.EncodeToString(h.Sum(nil)[:8]))
-	if _, err := os.Stat(path); err != nil {
+	name := "malachi-vmm-" + hex.EncodeToString(h.Sum(nil)[:8])
+	path := filepath.Join(dir, name)
+	if !useVMM(path) {
 		if err := signCopy(f, path); err != nil {
 			return "", fmt.Errorf("cannot sign malachi to run VMs: %w", err)
 		}
 		removeOldVMMs(dir, path)
 	}
-	vmmSigned.path = path
+	vmmSelf.copy = name
 	return path, nil
 }
 
-// canVirtualize reports whether the program at path is signed to use the
-// hypervisor.
-func canVirtualize(path string) bool {
-	out, err := exec.Command(codesign, "-d", "--entitlements", "-", "--xml", path).Output()
-	return err == nil && bytes.Contains(out, []byte("com.apple.security.hypervisor"))
+// useVMM reports whether the signed copy at path is there, and marks it
+// used now, for removeOldVMMs.
+func useVMM(path string) bool {
+	now := time.Now()
+	return os.Chtimes(path, now, now) == nil
+}
+
+// canRunVMs reports whether the program at path can be a VM's process:
+// signed to use the hypervisor, and not under the hardened runtime (an
+// app's, notarized), which would refuse Homebrew's libkrun (library
+// validation) and the environment that finds libkrunfw.
+func canRunVMs(path string) bool {
+	var info bytes.Buffer
+	cmd := exec.Command(codesign, "-d", "-v", "--entitlements", "-", "--xml", path)
+	cmd.Stderr = &info
+	out, err := cmd.Output()
+	if err != nil || !bytes.Contains(out, []byte("com.apple.security.hypervisor")) {
+		return false
+	}
+	for _, line := range strings.Split(info.String(), "\n") {
+		if strings.Contains(line, "flags=") && strings.Contains(line, "runtime") {
+			return false
+		}
+	}
+	return true
 }
 
 // signCopy copies the program f is to path, signed to use the hypervisor.
@@ -151,7 +203,7 @@ func signCopy(f *os.File, path string) error {
 	return os.Rename(tmp, path)
 }
 
-// removeOldVMMs removes the copies in dir, but keep, made over a week ago:
+// removeOldVMMs removes the copies in dir, but keep, last used over a week ago:
 // other malachis' (an older version's, or a test's). One still in use
 // runs on, and is made again when its malachi next starts a VM.
 func removeOldVMMs(dir, keep string) {

@@ -17,6 +17,12 @@ var mkfsPaths = []string{"/usr/sbin/mkfs.ext4", "/sbin/mkfs.ext4"}
 
 const mkfsHint = "VMs need mkfs.ext4 (e2fsprogs)"
 
+// krunInstalled reports why libkrun cannot be loaded, or nil.
+func krunInstalled() error {
+	_, err := loadKrun()
+	return err
+}
+
 // vmHostReady reports why this computer cannot run VMs, or nil.
 func vmHostReady() error {
 	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
@@ -27,8 +33,8 @@ func vmHostReady() error {
 }
 
 // vmmEnviron is what a VM's process takes of malachi's environment, to
-// find libkrunfw as malachi found libkrun (at lib).
-func vmmEnviron(string) []string {
+// find libkrunfw as malachi found libkrun.
+func vmmEnviron() []string {
 	if lp := os.Getenv("LD_LIBRARY_PATH"); lp != "" {
 		return []string{"LD_LIBRARY_PATH=" + lp}
 	}
@@ -37,6 +43,8 @@ func vmmEnviron(string) []string {
 
 // vmmProgram is the program a VM's process runs: malachi itself.
 func vmmProgram(string) (string, error) { return os.Executable() }
+
+const cpProgram = "cp"
 
 // copyDiskArgs are cp's arguments to copy the disk at from to to, sharing
 // its blocks where the file system can (btrfs, XFS).

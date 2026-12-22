@@ -22,7 +22,7 @@ import (
 // vmmEnv to be one (see init).
 
 // The environment that makes malachi a VM's process, or a command's client
-// (vmExecEnv, see vm_linux.go), instead of itself.
+// (vmExecEnv, see vm_krun.go), instead of itself.
 const (
 	vmmEnv    = "MALACHI_VMM"     // the path of the VM's krunConfig
 	vmExecEnv = "MALACHI_VM_EXEC" // the path of a command's execRequest
@@ -102,15 +102,20 @@ var (
 func loadKrun() (*krun, error) {
 	libkrunOnce.Do(func() {
 		var lib uintptr
-		var err error
+		var err, why error
 		for _, name := range libkrunNames {
 			if lib, err = purego.Dlopen(name, purego.RTLD_NOW|purego.RTLD_GLOBAL); err == nil {
 				libkrunPath = name
 				break
 			}
+			// Why one that is there failed says more than that another
+			// is not.
+			if _, serr := os.Stat(name); why == nil || serr == nil {
+				why = err
+			}
 		}
 		if err != nil {
-			libkrunErr = fmt.Errorf("libkrun is not installed (%v); %s", err, libkrunHint)
+			libkrunErr = fmt.Errorf("libkrun is not installed (%v); %s", why, libkrunHint)
 			return
 		}
 		k := &krun{}

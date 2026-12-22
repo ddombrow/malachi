@@ -48,7 +48,7 @@ func VMAvailable() error {
 	if err := vmHostReady(); err != nil {
 		return err
 	}
-	if _, err := loadKrun(); err != nil {
+	if err := krunInstalled(); err != nil {
 		return err
 	}
 	vmAvailable.ok = true
@@ -94,6 +94,14 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 	}
 	if opts.Store == "" {
 		return nil, errors.New("no directory to keep VM images and volumes in")
+	}
+	// The VM's process has a working directory of its own.
+	var err error
+	if dir, err = filepath.Abs(dir); err != nil {
+		return nil, err
+	}
+	if opts.Store, err = filepath.Abs(opts.Store); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -211,7 +219,9 @@ func (v *VM) boot(ctx context.Context, cfg krunConfig, agent vmproto.Config, out
 		return err
 	}
 	proc := exec.Command(vmm)
-	proc.Env = append([]string{vmmEnv + "=" + cfgPath}, vmmEnviron(libkrunPath)...)
+	// Not the project's directory, whose files the loader might find.
+	proc.Dir = "/"
+	proc.Env = append([]string{vmmEnv + "=" + cfgPath}, vmmEnviron()...)
 	proc.Stdin = pr
 	var stderr strings.Builder
 	proc.Stdout, proc.Stderr = io.Discard, &limitedWriter{w: &stderr, n: 4096}
@@ -653,7 +663,7 @@ func makeDisk(path string, size int64, uid, gid int) error {
 // copyDisk copies the disk at from to a new file at to, the user's alone,
 // sharing its blocks where the file system can (APFS, btrfs, XFS).
 func copyDisk(from, to string) error {
-	if out, err := exec.Command("cp", copyDiskArgs(from, to)...).CombinedOutput(); err != nil {
+	if out, err := exec.Command(cpProgram, copyDiskArgs(from, to)...).CombinedOutput(); err != nil {
 		return errors.New(lastLines(out, err, 5))
 	}
 	// cp made it by the umask.
