@@ -1610,6 +1610,12 @@ the operating system's sandbox (Seatbelt, Landlock):
   computer's kernel, held back by rules; one rule missing in a long
   profile is a way out. In the VM it runs on a kernel of its own, and a way
   out must break the hypervisor, whose surface is a few virtual devices.
+  libkrun serves those devices (the file server for the clone, the disks,
+  vsock) from a process of malachi's that is confined itself, with
+  Seatbelt on macOS and Landlock and a socket filter on Linux, to what the
+  VM has: the clone, the folders you granted, its image and volumes, its
+  sockets. A guest that broke a device would get no more of your computer
+  than the VM sees, and no network.
 - **What it sees.** The operating system's sandbox hides a list of the
   places secrets are known to be. The VM sees nothing of your computer but
   the clone and the folders you grant.

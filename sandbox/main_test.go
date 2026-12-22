@@ -72,9 +72,16 @@ func protectLikeMalachi() {
 	}
 }
 
+// roles are more things the test binary may be asked to be, by tests for
+// one system: each exits when asked.
+var roles []func()
+
 // The test binary doubles as the sandbox helper, as malachi does.
 func TestMain(m *testing.M) {
 	MaybeRunHelper()
+	for _, r := range roles {
+		r()
+	}
 	if spec := os.Getenv(listenEnv); spec != "" {
 		listenAndExit(spec)
 	}

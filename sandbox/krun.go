@@ -238,5 +238,8 @@ func runVMM(path string) int {
 			return fail("%s: error %d", s.what, r)
 		}
 	}
+	if err := confineVMM(cfg); err != nil {
+		return fail("cannot confine the VM's process: %v", err)
+	}
 	return fail("the VM did not start: error %d", k.startEnter(ctx))
 }
