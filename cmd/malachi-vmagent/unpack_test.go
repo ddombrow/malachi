@@ -4,11 +4,15 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/ddombrow/malachi/sandbox/vmproto"
 )
 
 func tarOf(t *testing.T, entries ...struct {
@@ -106,5 +110,35 @@ func TestUnpackKeepsFilesModesAndTimes(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "inc/ipt_ecn.h")); string(b) != "lower" {
 		t.Errorf("ipt_ecn.h: %q", b)
+	}
+}
+
+// The stream is read to its end, past the archive's: the host is still
+// sending, and fails if the connection closes on it.
+func TestUnpackReadsTheStreamToItsEnd(t *testing.T) {
+	dir := t.TempDir()
+	archive := tarOf(t, entry{&tar.Header{Name: "a"}, "x"}).Bytes()
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- unpackStream(bufio.NewReader(pr), dir) }()
+	if err := vmproto.WriteFrame(pw, vmproto.Stdout, archive); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("it ended before the stream did: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := vmproto.WriteFrame(pw, vmproto.Stdout, make([]byte, 64<<10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := vmproto.WriteFrame(pw, vmproto.Exit, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a")); string(b) != "x" {
+		t.Fatalf("%q", b)
 	}
 }

@@ -100,8 +100,18 @@ func writeImage(ctx context.Context, store, disk string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	defer v.Close()
-	return unpackOver(v.cmdSock, r)
+	defer v.stop()
+	defer v.killWhenDone(ctx)()
+	if err := unpackOver(v.cmdSock, r); err != nil {
+		return err
+	}
+	return v.Close() // written out, and left clean, or not kept
+}
+
+// killWhenDone kills v's process if ctx ends before the function it
+// returns is called: an image given up on is not finished first.
+func (v *VM) killWhenDone(ctx context.Context) func() bool {
+	return context.AfterFunc(ctx, func() { _ = v.proc.Process.Kill() })
 }
 
 // bootWritable starts a VM whose root is the image's disk at disk,
@@ -115,14 +125,14 @@ func bootWritable(ctx context.Context, store, disk string, network bool) (*VM, e
 	if err != nil {
 		return nil, err
 	}
-	v := &VM{name: "malachi-image", dir: vmDir, store: store}
+	v := &VM{name: "malachi-image", dir: vmDir, store: store, making: true}
 	agent := vmproto.Config{RootDisk: rootSerial, Writable: true}
 	if network {
 		agent.ResolvConf = resolvConf()
 	}
 	cfg := krunConfig{Root: boot, Disks: []krunDisk{{ID: rootSerial, Path: disk}}, Network: network}
 	if err := v.boot(ctx, cfg, agent, nil); err != nil {
-		_ = v.Close()
+		v.stop()
 		return nil, err
 	}
 	return v, nil
@@ -274,7 +284,8 @@ func setupImage(ctx context.Context, store, ref, base string, setup []string, no
 		if err != nil {
 			return err
 		}
-		defer v.Close()
+		defer v.stop()
+		defer v.killWhenDone(ctx)()
 		for _, c := range setup {
 			var out limitedTail
 			code, err := execOver(v.cmdSock, vmproto.Request{
@@ -285,13 +296,13 @@ func setupImage(ctx context.Context, store, ref, base string, setup []string, no
 			}
 			if err != nil {
 				msg := lastLines(out.b, err, 15)
-				if console, _ := os.ReadFile(filepath.Join(v.dir, "console.log")); len(console) > 0 && code == 0 {
+				if console, _ := os.ReadFile(v.console); len(console) > 0 && code == 0 {
 					msg += "\n" + lastLines(console, nil, 10) // the VM stopped: why
 				}
 				return fmt.Errorf("vmSetup command %q failed: %s", c, msg)
 			}
 		}
-		// Written out, and left clean, before it is kept.
+		// Written out, and left clean, or not kept.
 		return v.Close()
 	})
 }

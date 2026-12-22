@@ -22,6 +22,7 @@ type confineProbe struct {
 	Config krunConfig `json:"config"`
 	Read   []string   `json:"read"`
 	Write  []string   `json:"write"`
+	Move   []string   `json:"move"`
 	Dial   string     `json:"dial"`
 }
 
@@ -50,6 +51,9 @@ func confineAndProbe(spec string) int {
 	for _, w := range p.Write {
 		err := os.WriteFile(w, []byte("x"), 0o600)
 		fmt.Printf("write %s: %v\n", w, err == nil)
+	}
+	for _, m := range p.Move {
+		fmt.Printf("move %s: %v\n", m, os.Rename(m, m+"-moved") == nil)
 	}
 	if p.Dial != "" {
 		c, err := net.Dial("tcp", p.Dial)
@@ -116,5 +120,35 @@ func TestVMProcessIsConfined(t *testing.T) {
 	}
 	if got := strings.Split(strings.TrimSpace(string(out)), "\n"); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("confined, the VM's process:\n%s\nwant:\n%s", out, strings.Join(want, "\n"))
+	}
+}
+
+func TestShortTempDirLeavesRoomForASocket(t *testing.T) {
+	t.Setenv("TMPDIR", "/"+strings.Repeat("d", 90))
+	if got := shortTempDir(); got != "/tmp" {
+		t.Errorf("a long TMPDIR: %s", got)
+	}
+	t.Setenv("TMPDIR", "/short")
+	if got := shortTempDir(); got != "/short" {
+		t.Errorf("a short TMPDIR: %s", got)
+	}
+}
+
+// An image whose VM went before its disk was written out is not kept.
+func TestCloseSaysTheDisksWereNotWrittenOut(t *testing.T) {
+	requireVM(t)
+	project := Canonical(t.TempDir())
+	vm, err := StartVM(t.Context(), VMSpec{Image: vmTestImage, Mounts: []VMMount{{Path: project}}, UID: os.Getuid(), GID: os.Getgid()},
+		filepath.Join(t.TempDir(), "vm"), testVMOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = vm.proc.Process.Kill()
+	<-vm.exited
+	if err := vm.Close(); err == nil {
+		t.Fatal("no error")
+	}
+	if err := vm.Close(); err != nil {
+		t.Fatalf("closed again: %v", err)
 	}
 }

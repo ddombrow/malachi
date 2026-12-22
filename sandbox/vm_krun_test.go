@@ -3,6 +3,8 @@
 package sandbox
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // testStore keeps images between test runs, so each run does not pull
@@ -56,7 +59,20 @@ func TestVMSetupUsesTheNetwork(t *testing.T) {
 	}
 	requireVM(t)
 	project := Canonical(t.TempDir())
-	setup := []string{"apk add --no-cache jq"}
+	const port = 47813 // the same each time, as setup names the image
+	// What a command listens on is for the VM, not the host.
+	opened := make(chan bool, 1)
+	go func() {
+		for t.Context().Err() == nil {
+			if c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+				c.Close()
+				opened <- true
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	setup := []string{"apk add --no-cache jq", fmt.Sprintf("(echo hi | nc -l -p %d >/dev/null &) ; sleep 2; nc -w 2 127.0.0.1 %d </dev/null | grep hi", port, port)}
 	forgetSetupImage(t, vmTestImage, setup)
 	spec := VMSpec{Image: vmTestImage, Mounts: []VMMount{{Path: project}}, Setup: setup, UID: os.Getuid(), GID: os.Getgid()}
 	vm, err := StartVM(t.Context(), spec, filepath.Join(t.TempDir(), "vm"), testVMOptions(t))
@@ -64,6 +80,11 @@ func TestVMSetupUsesTheNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer vm.Close()
+	select {
+	case <-opened:
+		t.Error("the host could connect to a port a setup command listened on")
+	default:
+	}
 	if out, code := vmRun(t, vm, project, nil, "jq --version && wget -T2 -qO- http://example.com 2>&1"); code == 0 || !strings.HasPrefix(out, "jq-") {
 		t.Fatalf("%q exit %d: want jq from the setup, and no network in the VM", out, code)
 	}

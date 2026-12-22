@@ -82,8 +82,7 @@ type VMVolume struct {
 	// user chose in its place.
 	Project string
 	// Seed names the volume this one starts as a copy of, when it does
-	// not exist yet and that one does: a warm start for a new key. Linux
-	// only.
+	// not exist yet and that one does: a warm start for a new key.
 	Seed string
 	// ReadOnly mounts the volume so the VM cannot change it (plan mode).
 	ReadOnly bool

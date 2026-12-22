@@ -23,6 +23,13 @@ func unpackFrames(br *bufio.Reader, cfg vmproto.Config) error {
 	if !cfg.Writable {
 		return errors.New("the image is read-only")
 	}
+	return unpackStream(br, "/")
+}
+
+// unpackStream writes the tar stream in br's frames into dir. It reads the
+// stream to its end, past the archive's: the host is still sending that,
+// and would take a connection closed on it for a failure.
+func unpackStream(br *bufio.Reader, dir string) error {
 	pr, pw := io.Pipe()
 	go func() {
 		for {
@@ -40,7 +47,10 @@ func unpackFrames(br *bufio.Reader, cfg vmproto.Config) error {
 			}
 		}
 	}()
-	err := unpack(pr, "/")
+	err := unpack(pr, dir)
+	if err == nil {
+		_, err = io.Copy(io.Discard, pr)
+	}
 	pr.CloseWithError(err) // the rest of the stream, if any, is dropped
 	return err
 }

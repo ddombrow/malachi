@@ -1,10 +1,12 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,6 +56,43 @@ func TestOnlyAProgramThatCanLoadLibkrunRunsVMs(t *testing.T) {
 		if got := canRunVMs(signed(c.name, c.args...)); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A share read-only inside one that may be written stays so for the VM's
+// process, also by way of moving what it is in.
+func TestVMProcessKeepsANestedShareReadOnly(t *testing.T) {
+	dir := Canonical(t.TempDir())
+	repo := filepath.Join(dir, "repo")
+	git, deep, inner := filepath.Join(repo, ".git"), filepath.Join(repo, "sub", "deep", ".git"), filepath.Join(repo, ".git", "rw")
+	for _, d := range []string{git, deep, inner, filepath.Join(repo, "other"), filepath.Join(dir, "vm"), filepath.Join(dir, "boot")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vm := filepath.Join(dir, "vm")
+	b, _ := json.Marshal(confineProbe{
+		Config: krunConfig{
+			Root: filepath.Join(dir, "boot"),
+			Shares: []krunShare{{Tag: "a", Path: repo}, {Tag: "b", Path: git, ReadOnly: true},
+				{Tag: "c", Path: inner}, {Tag: "d", Path: deep, ReadOnly: true}},
+			CmdSock: filepath.Join(vm, "cmd.sock"), NetSock: filepath.Join(vm, "net.sock"), Console: filepath.Join(vm, "console.log"),
+		},
+		Write: []string{filepath.Join(repo, "new"), filepath.Join(git, "config"), filepath.Join(inner, "new"), filepath.Join(deep, "config")},
+		Move:  []string{git, deep, filepath.Join(repo, "sub", "deep"), filepath.Join(repo, "sub"), filepath.Join(repo, "other")},
+	})
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), confineEnv+"="+string(b))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		got = append(got, l[strings.LastIndex(l, " ")+1:])
+	}
+	if want := "true false true false false false false false true"; strings.Join(got, " ") != want {
+		t.Fatalf("want %s:\n%s", want, out)
 	}
 }
 

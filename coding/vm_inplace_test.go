@@ -211,7 +211,7 @@ func TestExecRunsInTheSessionsVM(t *testing.T) {
 }
 
 // Volumes follow the key, not the directory; a new key's start as copies
-// of a seed's (Linux); a key's volumes are reset by the key.
+// of a seed's; a key's volumes are reset by the key.
 func TestVMVolumesFollowTheirKey(t *testing.T) {
 	requireVM(t)
 	home := t.TempDir()

@@ -178,7 +178,29 @@ func denySockets(p Policy) error {
 	if err != nil {
 		return err
 	}
-	filter := socketFilter(p, arch)
+	return installFilter(socketFilter(p, arch))
+}
+
+// denyListen has listen(2) fail with EPERM from here on, on every thread
+// of this process, and io_uring, which can listen without it.
+func denyListen() error {
+	arch, err := nativeArch()
+	if err != nil {
+		return err
+	}
+	return installFilter([]unix.SockFilter{
+		load(seccompArch),
+		unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, Jt: 1, K: arch},
+		ret(retKill),
+		load(seccompNr),
+		ifNot(unix.SYS_LISTEN, 1), ret(retEPERM),
+		ifNot(unix.SYS_IO_URING_SETUP, 1), ret(retEPERM),
+		ret(retAllow),
+	})
+}
+
+// installFilter puts filter on every thread of this process.
+func installFilter(filter []unix.SockFilter) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("no_new_privs: %w", err)
 	}

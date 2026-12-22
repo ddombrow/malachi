@@ -1614,8 +1614,11 @@ the operating system's sandbox (Seatbelt, Landlock):
   vsock) from a process of malachi's that is confined itself, with
   Seatbelt on macOS and Landlock and a socket filter on Linux, to what the
   VM has: the clone, the folders you granted, its image and volumes, its
-  sockets. A guest that broke a device would get no more of your computer
-  than the VM sees, and no network.
+  sockets. A guest that broke a device would get no more folders of your
+  computer than the VM was given, and no network. Two finer rules rest on
+  the VM alone: a hidden folder inside a granted one, and, on Linux, a
+  read-only folder inside a writable one (`.git`, in place), which Landlock
+  cannot take back.
 - **What it sees.** The operating system's sandbox hides a list of the
   places secrets are known to be. The VM sees nothing of your computer but
   the clone and the folders you grant.

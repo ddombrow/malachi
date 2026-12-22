@@ -65,6 +65,8 @@ type VM struct {
 	store   string // where images, volumes and the program that runs VMs are kept
 	shell   string
 	cmdSock string
+	console string // the file the VM's console is written to
+	making  bool   // its disk is an image being made
 	egress  bool
 
 	proc    *exec.Cmd
@@ -178,18 +180,25 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 // boot starts the VM's process and waits for its agent to say it is ready.
 func (v *VM) boot(ctx context.Context, cfg krunConfig, agent vmproto.Config, out *VMEgress) error {
 	cfg.CPUs, cfg.MemMiB, cfg.Arch = min(runtime.NumCPU(), vmMaxCPUs), vmMemMiB, runtime.GOARCH
-	socks := v.dir
+	// What the VM's process may write is a directory of its own: malachi
+	// keeps more in v.dir (its commands' requests, see Command).
+	own := filepath.Join(v.dir, "vmm")
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		return err
+	}
+	socks := own
 	if len(filepath.Join(socks, "cmd.sock")) > maxSockPath {
 		// Too long for a socket's address: a shorter directory of its own.
 		var err error
-		if socks, err = os.MkdirTemp("", "malachi-vm-"); err != nil {
+		if socks, err = os.MkdirTemp(shortTempDir(), sockDirPrefix); err != nil {
 			return err
 		}
 		v.socks = socks
 	}
 	cfg.CmdSock = filepath.Join(socks, "cmd.sock")
 	cfg.NetSock = filepath.Join(socks, "net.sock")
-	cfg.Console = filepath.Join(v.dir, "console.log")
+	cfg.Console = filepath.Join(own, "console.log")
+	v.console = cfg.Console
 	b, err := json.Marshal(agent)
 	if err != nil {
 		return err
@@ -487,18 +496,46 @@ func dialVM(sock string) (net.Conn, error) {
 }
 
 // Close stops v and removes its files. The agent is asked first to write
-// out what the disks hold, which would otherwise be lost with the VM.
+// out what the disks hold, which would otherwise be lost with the VM: the
+// error says when it did not.
 func (v *VM) Close() error {
+	var err error
 	if v.sess != nil {
-		done := make(chan struct{})
-		go func() {
-			_, _ = execOver(v.cmdSock, vmproto.Request{Shutdown: true}, io.Discard, io.Discard, nil)
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
+		err = v.flush()
+	}
+	v.stop()
+	return err
+}
+
+// flush has the agent write out what the disks hold.
+func (v *VM) flush() error {
+	wait := 10 * time.Second
+	if v.making {
+		wait = 5 * time.Minute // all of an image may be left to write
+	}
+	done := make(chan error, 1)
+	go func() {
+		var msg strings.Builder
+		code, err := execOver(v.cmdSock, vmproto.Request{Shutdown: true}, io.Discard, &limitedWriter{w: &msg, n: 4096}, nil)
+		if err == nil && code != 0 {
+			err = errors.New(strings.TrimSpace(msg.String()))
 		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("the VM did not write out its disks: %w", err)
+		}
+		return nil
+	case <-time.After(wait):
+		return fmt.Errorf("the VM did not write out its disks in %s", wait)
+	}
+}
+
+// stop stops v as it is and removes its files.
+func (v *VM) stop() {
+	if v.sess != nil {
 		_ = v.sess.Close()
 		v.sess = nil
 	}
@@ -511,12 +548,24 @@ func (v *VM) Close() error {
 	if v.socks != "" {
 		_ = os.RemoveAll(v.socks)
 	}
-	return nil
 }
 
 // maxSockPath is the longest a socket's path may be: macOS's sockaddr_un
 // holds 104 bytes with the NUL (Linux's, 108).
 const maxSockPath = 103
+
+const sockDirPrefix = "malachi-vm-"
+
+// shortTempDir is where a directory for sockets goes: the temporary
+// directory, or /tmp when that is itself too long for a socket's path.
+func shortTempDir() string {
+	dir := os.TempDir()
+	// os.MkdirTemp ends the name with up to 10 digits.
+	if len(filepath.Join(dir, sockDirPrefix+"0123456789", "cmd.sock")) > maxSockPath {
+		return "/tmp"
+	}
+	return dir
+}
 
 func (v *VM) unlock() {
 	for _, f := range v.volumes {
@@ -578,7 +627,7 @@ func openVolume(store string, vol VMVolume, uid, gid int, seedBusy *bool) (*os.F
 }
 
 // seedVolume makes the disk at path a copy of the one at seed, sharing its
-// blocks where the file system can (btrfs, XFS), unless one is there.
+// blocks where the file system can (APFS, btrfs, XFS), unless one is there.
 // It is false, and nothing is made, when there is no seed, or a VM has it
 // (busy): a disk being written is no copy to start from.
 func seedVolume(path, seed string) (seeded, busy bool, err error) {

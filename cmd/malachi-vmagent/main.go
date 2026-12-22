@@ -390,8 +390,12 @@ func serveCommand(c net.Conn, cfg vmproto.Config) {
 		return
 	}
 	if req.Shutdown {
-		shutdown(cfg)
-		_ = vmproto.WriteFrame(c, vmproto.Exit, []byte{0, 0, 0, 0})
+		status := byte(0)
+		if err := shutdown(cfg); err != nil {
+			_ = vmproto.WriteFrame(c, vmproto.Stderr, []byte(err.Error()+"\n"))
+			status = 1
+		}
+		_ = vmproto.WriteFrame(c, vmproto.Exit, []byte{0, 0, 0, status})
 		return
 	}
 	if req.Unpack {
@@ -473,7 +477,7 @@ func serveCommand(c net.Conn, cfg vmproto.Config) {
 
 // shutdown writes out what the disks hold, before the VM is stopped: the
 // host kills it, and what the guest had not written would be lost.
-func shutdown(cfg vmproto.Config) {
+func shutdown(cfg vmproto.Config) error {
 	unix.Sync()
 	for _, d := range cfg.Disks {
 		if !d.ReadOnly {
@@ -487,9 +491,12 @@ func shutdown(cfg vmproto.Config) {
 		// The image being made is left clean, for VMs to mount read-only
 		// after, many at once, and as small as what it holds.
 		trim("/")
-		_ = unix.Mount("", "/", "", unix.MS_REMOUNT|unix.MS_RDONLY, "")
+		if err := unix.Mount("", "/", "", unix.MS_REMOUNT|unix.MS_RDONLY, ""); err != nil {
+			return fmt.Errorf("the image cannot be left clean: %w", err)
+		}
 	}
 	unix.Sync()
+	return nil
 }
 
 // fitrim is FITRIM, which x/sys does not name: _IOWR('X', 121, struct

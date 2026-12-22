@@ -53,15 +53,7 @@ func vmmProfile(cfg krunConfig, lib string) string {
 			read = append(read, filepath.Dir(filepath.Dir(real)))
 		}
 	}
-	write := []string{filepath.Dir(cfg.Console), filepath.Dir(cfg.CmdSock), filepath.Dir(cfg.NetSock)}
 	var readFiles, writeFiles []string
-	for _, s := range cfg.Shares {
-		if s.ReadOnly {
-			read = append(read, s.Path)
-		} else {
-			write = append(write, s.Path)
-		}
-	}
 	for _, d := range cfg.Disks {
 		if d.ReadOnly {
 			readFiles = append(readFiles, d.Path)
@@ -69,28 +61,53 @@ func vmmProfile(cfg krunConfig, lib string) string {
 			writeFiles = append(writeFiles, d.Path)
 		}
 	}
-	rule := func(allow, kind string, paths []string) {
+	rule := func(what, kind string, paths ...string) {
 		if len(paths) == 0 {
 			return
 		}
-		b.WriteString("(allow " + allow)
+		b.WriteString("(" + what)
 		for _, p := range paths {
 			b.WriteString(" (" + kind + " " + sbplString(Canonical(p)) + ")")
 		}
 		b.WriteString(")\n")
 	}
-	rule("file-read*", "subpath", read)
-	rule("file-read*", "literal", append(readFiles, "/dev/null", "/dev/random", "/dev/urandom"))
-	rule("file-read* file-write*", "subpath", write)
-	rule("file-read* file-write*", "literal", writeFiles)
+	rule("allow file-read*", "subpath", read...)
+	// The last rule that matches decides, and a share comes after the one
+	// it is in, so each has its own mode: .git, in vm-in-place, is read-only
+	// inside a project that is not.
+	for i, s := range cfg.Shares {
+		if !s.ReadOnly {
+			rule("allow file-read* file-write*", "subpath", s.Path)
+			continue
+		}
+		rule("allow file-read*", "subpath", s.Path)
+		rule("deny file-write*", "subpath", s.Path)
+		// Nor may a directory around it be moved, and it with it, to where
+		// the rule does not match.
+		for _, o := range cfg.Shares[:i] {
+			if o.ReadOnly || !within(s.Path, o.Path) {
+				continue
+			}
+			for d := filepath.Dir(s.Path); d != o.Path && within(d, o.Path); d = filepath.Dir(d) {
+				rule("deny file-write-unlink", "literal", d)
+			}
+		}
+	}
+	rule("allow file-read* file-write*", "subpath", filepath.Dir(cfg.Console), filepath.Dir(cfg.CmdSock), filepath.Dir(cfg.NetSock))
+	rule("allow file-read*", "literal", append(readFiles, "/dev/null", "/dev/random", "/dev/urandom")...)
+	rule("allow file-read* file-write*", "literal", writeFiles...)
 	// vsock's ports are Unix sockets on the host: the agent's, which
 	// malachi listens on, and the commands', which this process does.
 	fmt.Fprintf(&b, "(allow network-outbound (remote unix-socket (path-literal %s)))\n", sbplString(Canonical(cfg.NetSock)))
 	fmt.Fprintf(&b, "(allow network-bind network-inbound (local unix-socket (path-literal %s)))\n", sbplString(Canonical(cfg.CmdSock)))
 	b.WriteString("(allow system-socket)\n")
 	if cfg.Network {
-		// The VM's sockets are the host's (TSI), to make an image.
-		b.WriteString("(allow network*)\n")
+		// The VM's sockets are the host's (TSI), to make an image: IP ones,
+		// not the user's Unix sockets (ssh-agent's, Docker's), and TCP to
+		// connect with, not to open on the host the ports commands listen
+		// on (libkrun would, krun_set_port_map or not). Names are looked
+		// up over UDP, which binds.
+		b.WriteString("(allow network-outbound (remote ip))\n(allow network-bind network-inbound (local udp))\n")
 	}
 	return b.String()
 }

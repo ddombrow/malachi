@@ -73,8 +73,7 @@ type VMOptions struct {
 	// orchestrator's slot does, so work in different places shares warm
 	// volumes, and work in parallel does not share any.
 	VolumeKey string
-	// VolumeSeed names a key whose volumes a new one starts as copies of
-	// (Linux).
+	// VolumeSeed names a key whose volumes a new one starts as copies of.
 	VolumeSeed string
 	// Image replaces the image settings name; Setup adds to their setup.
 	Image string

@@ -345,6 +345,8 @@ func TestVMSetupMakesTheImageOnce(t *testing.T) {
 		return vm, notices
 	}
 	vm, notices := start()
+	// The base image is pulled first in a store that has none.
+	notices = slices.DeleteFunc(notices, func(n string) bool { return strings.HasPrefix(n, "pulling ") })
 	if len(notices) != 1 || !strings.Contains(notices[0], "making the VM's image") {
 		t.Fatalf("first start: notices %q", notices)
 	}
