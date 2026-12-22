@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -141,5 +142,41 @@ func TestVMVolumesTakeOnlyWhatTheyHold(t *testing.T) {
 	_ = vm.Close()
 	if n := taken(); full-n < 100<<20 {
 		t.Fatalf("deleting 128 MiB gave back %d MiB (from %d MiB)", (full-n)>>20, full>>20)
+	}
+}
+
+// Making an image clears what a malachi killed at it left, but not what
+// another is at now, however long ago it began.
+func TestAbandonedImagesAreRemoved(t *testing.T) {
+	images := t.TempDir()
+	old := time.Now().Add(-48 * time.Hour)
+	mk := func(name string, dirTime, diskTime time.Time) string {
+		d := filepath.Join(images, name)
+		disk := filepath.Join(d, imageDisk)
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(disk, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Chtimes(disk, diskTime, diskTime), os.Chtimes(d, dirTime, dirTime)); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	now := time.Now()
+	abandoned, writing, begun, image := mk(".making-1", old, old), mk(".making-2", old, now), mk(".making-3", now, old), mk("0123", old, old)
+	if err := keep(filepath.Join(images, "new"), func(tmp string) error {
+		return os.WriteFile(filepath.Join(tmp, imageDisk), nil, 0o600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(abandoned); err == nil {
+		t.Error("the abandoned one stayed")
+	}
+	for _, d := range []string{writing, begun, image, filepath.Join(images, "new")} {
+		if _, err := os.Stat(d); err != nil {
+			t.Error(err)
+		}
 	}
 }

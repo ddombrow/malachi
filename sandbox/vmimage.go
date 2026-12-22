@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ddombrow/malachi/sandbox/vmproto"
 	"github.com/google/go-containerregistry/pkg/crane"
@@ -244,7 +245,8 @@ func keep(dir string, make func(tmp string) error) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(dir), ".making-")
+	removeAbandoned(filepath.Dir(dir))
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), makingPrefix)
 	if err != nil {
 		return err
 	}
@@ -259,6 +261,26 @@ func keep(dir string, make func(tmp string) error) error {
 		return err
 	}
 	return nil
+}
+
+// makingPrefix starts the name of a directory an image is being made in.
+const makingPrefix = ".making-"
+
+// removeAbandoned removes the directories in images that a malachi killed
+// while making an image left: those not written to for a day.
+func removeAbandoned(images string) {
+	dirs, _ := filepath.Glob(filepath.Join(images, makingPrefix+"*"))
+	for _, d := range dirs {
+		var last time.Time
+		for _, p := range []string{d, filepath.Join(d, imageDisk)} {
+			if info, err := os.Lstat(p); err == nil && info.ModTime().After(last) {
+				last = info.ModTime()
+			}
+		}
+		if !last.IsZero() && time.Since(last) > 24*time.Hour {
+			_ = os.RemoveAll(d)
+		}
+	}
 }
 
 // setupImage is the directory of the image made by running setup, as
