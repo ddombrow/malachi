@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -244,21 +243,17 @@ func TestVMVolumesFollowTheirKey(t *testing.T) {
 		t.Fatalf("another directory under the key: %q, %v", out, err)
 	}
 	out, err := run(b, VMOptions{VolumeKey: keyB, VolumeSeed: keyA}, "cat ~/mark; echo b >> ~/mark")
-	if runtime.GOOS == "linux" {
-		if err != nil || out != "warm\n" {
-			t.Fatalf("seeded from the key: %q, %v", out, err)
+	if err != nil || out != "warm\n" {
+		t.Fatalf("seeded from the key: %q, %v", out, err)
+	}
+	if out, _ := run(a, VMOptions{VolumeKey: keyA}, "cat ~/mark"); out != "warm\n" {
+		t.Fatalf("the seed changed with its copy: %q", out)
+	}
+	imgs, _ := filepath.Glob(filepath.Join(vmStore(home), "volumes", "*.img"))
+	for _, img := range imgs {
+		if info, err := os.Stat(img); err == nil && info.Mode().Perm() != 0o600 {
+			t.Errorf("%s is %v, not the user's alone", img, info.Mode().Perm())
 		}
-		if out, _ := run(a, VMOptions{VolumeKey: keyA}, "cat ~/mark"); out != "warm\n" {
-			t.Fatalf("the seed changed with its copy: %q", out)
-		}
-		imgs, _ := filepath.Glob(filepath.Join(vmStore(home), "volumes", "*.img"))
-		for _, img := range imgs {
-			if info, err := os.Stat(img); err == nil && info.Mode().Perm() != 0o600 {
-				t.Errorf("%s is %v, not the user's alone", img, info.Mode().Perm())
-			}
-		}
-	} else if err == nil || !strings.Contains(err.Error(), "needs Linux") {
-		t.Fatalf("seeding on %s: %q, %v", runtime.GOOS, out, err)
 	}
 	removed, err := ResetVMVolumes(home, "", keyA)
 	if err != nil || len(removed) == 0 {

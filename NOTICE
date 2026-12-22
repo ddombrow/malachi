@@ -66,9 +66,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ----------------------------------------------------------------------------
 
-sandbox/vmnet-linux-arm64 and sandbox/vmagent-linux-{amd64,arm64} are
-built from this repository's cmd/malachi-vmnet and cmd/malachi-vmagent by
-`go tool task vmnet` and `go tool task vmagent`, and include the following.
+sandbox/vmagent-linux-{amd64,arm64} are built from this repository's
+cmd/malachi-vmagent by `go tool task vmagent`, and include the following.
 
 github.com/hashicorp/yamux is distributed under the Mozilla Public License
 2.0 (https://mozilla.org/MPL/2.0/). It is included unmodified; its source is

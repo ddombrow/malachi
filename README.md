@@ -1378,15 +1378,18 @@ What it does not stop:
 
 `-sandbox vm`, or `"vm": true` in the `sandbox` settings, runs shell commands
 and background jobs in a Linux VM of the session's own, and has the session
-work on a copy of the project rather than the project. On macOS (Apple
-silicon) the VM runs through Apple's
-[container](https://github.com/apple/container) tool: run
-`container system start` once. On Linux (x86_64 or arm64) malachi runs it
-itself with [libkrun](https://github.com/containers/libkrun): install
-`libkrun` and `libkrunfw` (packaged by Fedora, Arch and others; malachi
-loads `libkrun.so.1` when VM mode starts, so it needs no other build), and
-`mkfs.ext4`, and have read and write access to `/dev/kvm` (usually the
-`kvm` group).
+work on a copy of the project rather than the project. malachi runs the
+VM itself with [libkrun](https://github.com/containers/libkrun), which it
+loads when VM mode starts, so it needs no other build:
+
+- **On macOS** (Apple silicon): `brew install libkrun e2fsprogs`. macOS
+  lets only a program signed for it use the hypervisor, so a malachi that
+  is not (one built with `go`) signs a copy of itself, ad hoc and with
+  that one entitlement, and runs VMs with it; the copy is kept in
+  `~/.malachi/vm/bin`.
+- **On Linux** (x86_64 or arm64): install `libkrun` and `libkrunfw`
+  (packaged by Fedora, Arch and others) and `mkfs.ext4`, and have read and
+  write access to `/dev/kvm` (usually the `kvm` group).
 
 **The clone.** When the session opens, malachi clones the project (the
 repository holding the working directory, or the directory itself) into
@@ -1448,8 +1451,8 @@ from the clone's `.git` but commits reaches your repository.
 `buildpack-deps:bookworm-scm`: bash, git and curl, no compilers); pick one
 with the toolchains the project needs, or add them with `"vmSetup"`:
 commands run as root, with the network, on the image, once. The result is
-kept (on macOS as `malachi-image:<hash>`, on Linux in `~/.malachi/vm`), so
-it is made again only when the image or the commands change. `"vmProjects"` sets these for one project, by its path:
+kept in `~/.malachi/vm`, so it is made again only when the image or the
+commands change. `"vmProjects"` sets these for one project, by its path:
 
 ```json
 { "sandbox": {
@@ -1470,10 +1473,12 @@ than in the repositories, where the work it checks could change it.
 
 The VM starts with the first command, which pulls the image (for Linux on
 arm64 on macOS, for the computer's own architecture on Linux) or makes it
-the first time, and stops when the session ends. On Linux malachi pulls
-images from the registry itself and keeps each in `~/.malachi/vm/images`
-as a sparse ext4 disk, written by a VM of its own, so the image keeps its
-owners and modes as it has them; a VM starts in a fraction of a second.
+the first time, and stops when the session ends. malachi pulls images from
+the registry itself and keeps each in `~/.malachi/vm/images` as a sparse
+ext4 disk, written by a VM of its own, so the image keeps its owners,
+modes and names as it has them (macOS's file system takes two names that
+differ only in case, as images have, for one); a VM starts in a fraction
+of a second.
 Its mounts are fixed when it starts, so granting a root or plan mode
 starts a new one; the old one stops once its jobs have.
 
@@ -1491,10 +1496,9 @@ session on the same project, or a VM that replaces one still running a
 job, gets empty folders that go with it, and says so. In plan mode the
 build folders are read-only and the home is the VM's own, gone with it, so
 nothing a plan-mode command writes outlives the session. `malachi -vm-reset`
-removes the project's volumes. On macOS `container volume ls` lists them
-all (labelled `malachi=volume`); on Linux they are sparse disk images in
+removes the project's volumes. They are sparse disk images in
 `~/.malachi/vm/volumes`, or under `MALACHI_VM_STORE` when it is set (with
-the images; put it on btrfs or XFS and copies of them share their blocks).
+the images; on APFS, btrfs and XFS copies of them share their blocks).
 
 `-vm-volume-key slot-3` keeps the volumes under that name instead of the
 project's path, for sessions and `-exec` alike: an orchestrator's slot,
@@ -1503,16 +1507,15 @@ shares warm volumes, and work in parallel, under different keys, does not
 share any. The key is letters, digits, dots, dashes and underscores, up to
 64; pick one per repository and slot, since one key's volumes go to
 whatever project uses it. `-vm-reset -vm-volume-key slot-3` removes a
-key's volumes. On Linux, `-vm-volume-seed base` starts a volume that does
+key's volumes. `-vm-volume-seed base` starts a volume that does
 not exist yet as a copy of the same volume of key `base`, if that one
 exists and no VM is using it (otherwise it starts empty, and says so); on
-btrfs and XFS the copy shares its blocks until either is written.
+APFS, btrfs and XFS the copy shares its blocks until either is written.
 
 **Network.** The VM has no network of its own: not the internet, not your
 computer, not your local network. Its one way out is a proxy in malachi,
-which commands find through `HTTP_PROXY` and `HTTPS_PROXY` (a helper in
-the VM carries each connection to malachi over the container tool's own
-channel on macOS, and over vsock on Linux). The proxy follows `/network` at once: turned off, it also ends
+which commands find through `HTTP_PROXY` and `HTTPS_PROXY` (the VM's
+agent carries each connection to malachi over vsock). The proxy follows `/network` at once: turned off, it also ends
 connections under way. With the network on it lets through HTTP and HTTPS
 (ports 80 and 443) to the hosts in `sandbox.fetchHosts` (any public host
 when empty), at public addresses only, checked after DNS; no DNS, ssh or
@@ -1655,8 +1658,8 @@ Tasks live in `Taskfile.yml` and run through the pinned tool, so no global
 install is needed: `go tool task` lists them; `go tool task build`, `lint`,
 and `test` are the usual loop. `go tool task wasm` rebuilds
 `codemode/quickjs.wasm` from the pinned QuickJS-ng source (it needs zig).
-`go tool task vmnet` rebuilds `sandbox/vmnet-linux-arm64`, the VM's way out
-(`cmd/malachi-vmnet`), which malachi embeds.
+`go tool task vmagent` rebuilds `sandbox/vmagent-linux-{amd64,arm64}`, the
+VM's init and command server (`cmd/malachi-vmagent`), which malachi embeds.
 `go tool task live` calls real models: OpenCode Go's embedding, decision and
 Gemini models; structured answers from OpenCode Go's and OpenRouter's chat
 models (`MALACHI_LIVE_ANSWER_MODELS`, comma separated, picks them); and

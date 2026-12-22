@@ -28,13 +28,12 @@ coding/    coding tools, system prompt, config, coding.Session. Imports agent, a
 tui/       Bubble Tea frontend. Consumes coding.Session events and state.
 rpc/       headless JSONL protocol (tau/Pi RPC mode). Consumes coding.Session events and state.
 acp/       Agent Client Protocol v1 for editors (Zed). Consumes coding.Session events and state.
-sandbox/vmproto/  what malachi and its agent in a Linux (libkrun) VM say over
+sandbox/vmproto/  what malachi and its agent in a (libkrun) VM say over
            vsock. Imports nothing else in this module.
-cmd/       entrypoints. cmd/malachi-vmnet runs inside the macOS VM; it is
-           built into sandbox/vmnet-linux-arm64 by `go tool task vmnet`.
-           cmd/malachi-vmagent is the Linux VM's init and command server;
-           it is built into sandbox/vmagent-linux-{amd64,arm64} by
-           `go tool task vmagent`. Rerun the task when either changes.
+cmd/       entrypoints. cmd/malachi-vmagent is the VM's init and command
+           server, on macOS and Linux alike; it is built into
+           sandbox/vmagent-linux-{amd64,arm64} by `go tool task vmagent`.
+           Rerun the task when it changes.
 ```
 
 `agent` must never import `ai`, `coding`, `tui`, `rpc`, or any terminal/rendering library.

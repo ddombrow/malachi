@@ -95,7 +95,7 @@ func run() int {
 	execJSON := flag.Bool("json", false, "with -exec: print one JSON object on stdout when the command ends, holding its exit status, its stdout and stderr (up to 1 MiB each) and what malachi says, instead of passing the output through")
 	vmImage := flag.String("vm-image", "", "in VM mode, the image the VM boots, in place of the one settings name (vmImage, vmProjects)")
 	flag.Var(&vmSetup, "vm-setup", "in VM mode, a command run as root, with the network, on the image to make the one the VM boots, after the setup settings name (vmSetup, vmProjects); repeatable, in order")
-	vmSeed := flag.String("vm-volume-seed", "", "in VM mode, start a volume that does not exist yet as a copy of the same volume of this key, if that one exists and no VM is using it (Linux; a copy-on-write copy on btrfs and XFS)")
+	vmSeed := flag.String("vm-volume-seed", "", "in VM mode, start a volume that does not exist yet as a copy of the same volume of this key, if that one exists and no VM is using it (a copy-on-write copy on APFS, btrfs and XFS)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: malachi [flags] [prompt]\n\n")
 		flag.PrintDefaults()

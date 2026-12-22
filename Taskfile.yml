@@ -69,17 +69,8 @@ tasks:
     cmds:
       - codemode/wasm/build.sh
 
-  vmnet:
-    desc: Rebuild sandbox/vmnet-linux-arm64, the VM's way out (cmd/malachi-vmnet), which malachi ships
-    env:
-      CGO_ENABLED: "0"
-      GOOS: linux
-      GOARCH: arm64
-    cmds:
-      - go build -trimpath -ldflags '-s -w -buildid=' -o sandbox/vmnet-linux-arm64 ./cmd/malachi-vmnet
-
   vmagent:
-    desc: Rebuild sandbox/vmagent-linux-{amd64,arm64}, the agent in a libkrun VM (cmd/malachi-vmagent), which malachi ships for Linux
+    desc: Rebuild sandbox/vmagent-linux-{amd64,arm64}, the agent in a libkrun VM (cmd/malachi-vmagent), which malachi ships
     env:
       CGO_ENABLED: "0"
       GOOS: linux

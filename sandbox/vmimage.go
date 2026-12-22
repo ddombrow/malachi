@@ -1,4 +1,4 @@
-//go:build linux
+//go:build darwin || linux
 
 package sandbox
 
@@ -115,7 +115,7 @@ func bootWritable(ctx context.Context, store, disk string, network bool) (*VM, e
 	if err != nil {
 		return nil, err
 	}
-	v := &VM{name: "malachi-image", dir: vmDir}
+	v := &VM{name: "malachi-image", dir: vmDir, store: store}
 	agent := vmproto.Config{RootDisk: rootSerial, Writable: true}
 	if network {
 		agent.ResolvConf = resolvConf()

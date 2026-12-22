@@ -31,13 +31,12 @@ const VMProxy = "127.0.0.1:3128"
 type VMOptions struct {
 	Egress *VMEgress
 	Notify func(string)
-	// Store is a directory of malachi's own where a backend that keeps
-	// images and volumes itself keeps them (libkrun's; Apple's container
-	// tool keeps its own).
+	// Store is a directory of malachi's own where images and volumes are
+	// kept.
 	Store string
 }
 
-// VMEgress is a VM's way out. The VM has no network; a helper in it
+// VMEgress is a VM's way out. The VM has no network; its agent
 // listens on VMProxy and carries each connection to Serve, on the host,
 // which decides what it reaches. CACert, in PEM, is an authority the VM
 // trusts besides its own, for a proxy that reads HTTPS requests.

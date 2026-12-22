@@ -418,7 +418,7 @@ type SandboxSettings struct {
 	// subdomains); empty allows any public host while the network is on.
 	FetchHosts []string `json:"fetchHosts,omitempty"`
 	// VM runs shell commands and background jobs in a Linux VM of the
-	// session's own (Apple's container tool on macOS, libkrun on Linux), which sees only
+	// session's own (libkrun's, on macOS and Linux), which sees only
 	// the project and the roots granted here or this session. VMImage is
 	// the image it is made from; the default has bash and git and no
 	// compilers. Experimental.

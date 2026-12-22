@@ -21,7 +21,7 @@ import (
 
 // requireVM skips without a VM backend here, unless MALACHI_REQUIRE_VM is
 // set, where its absence fails. Sessions share an image store between
-// tests where the backend keeps images itself, so each does not pull them.
+// tests, so each does not pull them.
 func requireVM(t *testing.T) {
 	t.Helper()
 	if err := sandbox.VMAvailable(); err != nil {

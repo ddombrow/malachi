@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,13 +18,11 @@ import (
 	"time"
 )
 
-// vmTestImage is small and has /bin/sh, which is all the tests need; most
-// machines with the container tool have it already.
+// vmTestImage is small and has /bin/sh, which is all the tests need.
 const vmTestImage = "alpine:3.22"
 
-// requireVM skips without a VM backend here (the container service, or
-// libkrun and KVM), unless MALACHI_REQUIRE_VM is set, where its absence
-// fails.
+// requireVM skips without VMs here (libkrun, and KVM or Apple silicon),
+// unless MALACHI_REQUIRE_VM is set, where their absence fails.
 func requireVM(t *testing.T) {
 	t.Helper()
 	if err := VMAvailable(); err != nil {
@@ -157,16 +154,13 @@ func TestVMCancelKillsWhatTheCommandStarted(t *testing.T) {
 }
 
 // A stopped command is asked first: it gets SIGTERM, and time to act on
-// it, before it is killed. What left its process group is stopped too
-// (Linux, where each command has a cgroup).
+// it, before it is killed. What left its process group is stopped too:
+// each command has a cgroup.
 func TestVMCancelAsksFirstAndReachesWhatLeftTheGroup(t *testing.T) {
 	project := Canonical(t.TempDir())
 	vm := startTestVM(t, VMSpec{Mounts: []VMMount{{Path: project}}})
 	ctx, cancel := context.WithCancel(context.Background())
-	script := `trap 'echo asked > stopped; exit 3' TERM; echo > ready; while :; do sleep 0.1; done`
-	if runtime.GOOS == "linux" {
-		script = `setsid sleep 303 & ` + script
-	}
+	script := `setsid sleep 303 & trap 'echo asked > stopped; exit 3' TERM; echo > ready; while :; do sleep 0.1; done`
 	cmd, err := vm.Command(ctx, project, nil, script)
 	if err != nil {
 		t.Fatal(err)
@@ -191,9 +185,6 @@ func TestVMCancelAsksFirstAndReachesWhatLeftTheGroup(t *testing.T) {
 	}
 	if took := time.Since(start); took > 4*time.Second {
 		t.Errorf("stopping took %v, though the command left at once", took)
-	}
-	if runtime.GOOS != "linux" {
-		return
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -280,7 +271,7 @@ func TestVMWayOut(t *testing.T) {
 		strings.Count(out, ":1") != 2 {
 		t.Fatalf("the CA in the VM: %q", out)
 	}
-	vmRun(t, vm, project, nil, "pkill -9 malachi-vm; kill -9 $(pidof malachi-vmnet malachi-vmagent)")
+	vmRun(t, vm, project, nil, "pkill -9 malachi-vm; kill -9 $(pidof malachi-vmagent)")
 	if out, code := vmRun(t, vm, project, nil, "wget -qO- http://example.com/again"); code != 0 || !strings.Contains(out, "via malachi") {
 		t.Fatalf("a command stopped the way out: %q exit %d", out, code)
 	}

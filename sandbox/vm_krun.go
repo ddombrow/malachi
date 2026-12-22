@@ -1,4 +1,4 @@
-//go:build linux
+//go:build darwin || linux
 
 package sandbox
 
@@ -45,11 +45,9 @@ func VMAvailable() error {
 	if len(vmAgent(runtime.GOARCH)) == 0 {
 		return fmt.Errorf("VMs are not supported on %s", runtime.GOARCH)
 	}
-	f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
-	if err != nil {
-		return fmt.Errorf("cannot use /dev/kvm (%v): KVM must be enabled and yours to use (the kvm group, on most systems)", err)
+	if err := vmHostReady(); err != nil {
+		return err
 	}
-	_ = f.Close()
 	if _, err := loadKrun(); err != nil {
 		return err
 	}
@@ -63,6 +61,8 @@ type VM struct {
 	spec    VMSpec
 	name    string
 	dir     string // host directory for the VM's sockets and files, private to malachi
+	socks   string // a directory of its own for the sockets, when dir's path is too long for them
+	store   string // where images, volumes and the program that runs VMs are kept
 	shell   string
 	cmdSock string
 	egress  bool
@@ -117,7 +117,7 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 	}
 	var id [6]byte
 	_, _ = rand.Read(id[:])
-	v := &VM{spec: spec, name: "malachi-" + hex.EncodeToString(id[:]), dir: dir, env: imageEnv(image)}
+	v := &VM{spec: spec, name: "malachi-" + hex.EncodeToString(id[:]), dir: dir, store: opts.Store, env: imageEnv(image)}
 
 	agent := vmproto.Config{RootDisk: rootSerial, UID: spec.UID, GID: spec.GID, Home: VMHome, Masked: spec.Masked}
 	cfg := krunConfig{Root: boot, Disks: []krunDisk{{ID: rootSerial, Path: filepath.Join(image, imageDisk), ReadOnly: true}}}
@@ -158,6 +158,9 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 	}
 	if err := v.boot(ctx, cfg, agent, opts.Egress); err != nil {
 		v.unlock()
+		if v.socks != "" {
+			_ = os.RemoveAll(v.socks)
+		}
 		return nil, err
 	}
 	v.egress = opts.Egress != nil
@@ -167,8 +170,17 @@ func StartVM(ctx context.Context, spec VMSpec, dir string, opts VMOptions) (*VM,
 // boot starts the VM's process and waits for its agent to say it is ready.
 func (v *VM) boot(ctx context.Context, cfg krunConfig, agent vmproto.Config, out *VMEgress) error {
 	cfg.CPUs, cfg.MemMiB, cfg.Arch = min(runtime.NumCPU(), vmMaxCPUs), vmMemMiB, runtime.GOARCH
-	cfg.CmdSock = filepath.Join(v.dir, "cmd.sock")
-	cfg.NetSock = filepath.Join(v.dir, "net.sock")
+	socks := v.dir
+	if len(filepath.Join(socks, "cmd.sock")) > maxSockPath {
+		// Too long for a socket's address: a shorter directory of its own.
+		var err error
+		if socks, err = os.MkdirTemp("", "malachi-vm-"); err != nil {
+			return err
+		}
+		v.socks = socks
+	}
+	cfg.CmdSock = filepath.Join(socks, "cmd.sock")
+	cfg.NetSock = filepath.Join(socks, "net.sock")
 	cfg.Console = filepath.Join(v.dir, "console.log")
 	b, err := json.Marshal(agent)
 	if err != nil {
@@ -188,7 +200,7 @@ func (v *VM) boot(ctx context.Context, cfg krunConfig, agent vmproto.Config, out
 	if err := os.WriteFile(cfgPath, cb, 0o600); err != nil {
 		return err
 	}
-	self, err := os.Executable()
+	vmm, err := vmmProgram(v.store)
 	if err != nil {
 		return err
 	}
@@ -198,11 +210,8 @@ func (v *VM) boot(ctx context.Context, cfg krunConfig, agent vmproto.Config, out
 	if err != nil {
 		return err
 	}
-	proc := exec.Command(self)
-	proc.Env = []string{vmmEnv + "=" + cfgPath}
-	if lp := os.Getenv("LD_LIBRARY_PATH"); lp != "" {
-		proc.Env = append(proc.Env, "LD_LIBRARY_PATH="+lp)
-	}
+	proc := exec.Command(vmm)
+	proc.Env = append([]string{vmmEnv + "=" + cfgPath}, vmmEnviron(libkrunPath)...)
 	proc.Stdin = pr
 	var stderr strings.Builder
 	proc.Stdout, proc.Stderr = io.Discard, &limitedWriter{w: &stderr, n: 4096}
@@ -489,8 +498,15 @@ func (v *VM) Close() error {
 	}
 	v.unlock()
 	_ = os.RemoveAll(v.dir)
+	if v.socks != "" {
+		_ = os.RemoveAll(v.socks)
+	}
 	return nil
 }
+
+// maxSockPath is the longest a socket's path may be: macOS's sockaddr_un
+// holds 104 bytes with the NUL (Linux's, 108).
+const maxSockPath = 103
 
 func (v *VM) unlock() {
 	for _, f := range v.volumes {
@@ -605,14 +621,15 @@ func makeVolume(path string, uid, gid int) error {
 func makeDisk(path string, size int64, uid, gid int) error {
 	mkfs, err := exec.LookPath("mkfs.ext4")
 	if err != nil {
-		for _, p := range []string{"/usr/sbin/mkfs.ext4", "/sbin/mkfs.ext4"} {
+		for _, p := range mkfsPaths {
 			if _, serr := os.Stat(p); serr == nil {
 				mkfs, err = p, nil
+				break
 			}
 		}
 	}
 	if err != nil {
-		return errors.New("VMs need mkfs.ext4 (e2fsprogs)")
+		return errors.New(mkfsHint)
 	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -634,9 +651,9 @@ func makeDisk(path string, size int64, uid, gid int) error {
 }
 
 // copyDisk copies the disk at from to a new file at to, the user's alone,
-// sharing its blocks where the file system can (btrfs, XFS).
+// sharing its blocks where the file system can (APFS, btrfs, XFS).
 func copyDisk(from, to string) error {
-	if out, err := exec.Command("cp", "--reflink=auto", "--sparse=always", "--", from, to).CombinedOutput(); err != nil {
+	if out, err := exec.Command("cp", copyDiskArgs(from, to)...).CombinedOutput(); err != nil {
 		return errors.New(lastLines(out, err, 5))
 	}
 	// cp made it by the umask.
