@@ -43,6 +43,7 @@ const helpText = `Commands:
   /ctx               measured context: tokens, tool output share, trim passes
   /codemode [mode]    pick or set the code mode: off, on, explore (ctrl+x cycles)
   /plan [on|off]      toggle, or set, plan mode: read-only workspace, no write or edit tools
+  /goal [objective]   set and run an autonomous goal (pause, resume, clear; --max-cycles N)
   /new, /clear        start a fresh session with an empty context
   /resume [name]      pick a recent session, or resume one
   /copy               copy the latest assistant response
@@ -203,6 +204,8 @@ func (m *model) command(line string) tea.Cmd {
 		return m.codeModeCommand(arg)
 	case "plan":
 		return m.planCommand(arg)
+	case "goal":
+		return m.goalCommand(arg)
 	case "ctx":
 		return m.printDim(coding.ContextLine(m.s.Model(), m.s.ContextStats()))
 	case "new", "clear":
@@ -681,6 +684,8 @@ func (m *model) reopen(resume string) tea.Cmd {
 	m.syncSandbox(next.Sandbox())
 	m.syncMCP(next.MCPState())
 	m.syncJobs(next.Jobs())
+	m.syncGoal(next.Goal())
+	m.goalReviewing = false
 
 	m.showSession(next)
 	m.vp.GotoBottom()
@@ -759,4 +764,98 @@ func describeSkills(st coding.SkillsState) string {
 		b.WriteString("\n! " + w)
 	}
 	return b.String()
+}
+
+// goalCommand sets, inspects, pauses, resumes, or clears the session's
+// persistent autonomous goal.
+func (m *model) goalCommand(arg string) tea.Cmd {
+	action, objective, opts, err := coding.ParseGoalCommand(arg)
+	if err != nil {
+		return m.printErr(err)
+	}
+	switch action {
+	case "status":
+		return m.printDim(coding.DescribeGoal(m.s.Goal()))
+	case "pause":
+		g, err := m.s.PauseGoal("paused by user")
+		if err != nil {
+			return m.printErr(err)
+		}
+		m.syncGoal(g)
+		return m.printDim("goal paused (/goal resume to continue, /goal clear to remove)")
+	case "resume":
+		if err := m.s.ResumeGoal(context.Background()); err != nil {
+			return m.printErr(err)
+		}
+		m.syncGoal(m.s.Goal())
+		return tea.Batch(m.printDim("resuming goal…"), m.spin.Tick)
+	case "clear":
+		had := m.s.Goal().Exists()
+		g, err := m.s.ClearGoal()
+		if err != nil {
+			return m.printErr(err)
+		}
+		m.syncGoal(g)
+		if !had {
+			return m.printDim("no goal was set")
+		}
+		return m.printDim("goal cleared")
+	case "set":
+		if err := m.s.StartGoal(context.Background(), objective, opts); err != nil {
+			return m.printErr(err)
+		}
+		m.syncGoal(m.s.Goal())
+		return m.spin.Tick
+	}
+	return nil
+}
+
+func (m *model) goalReviewEnded(ev coding.GoalReviewEndEvent) tea.Cmd {
+	switch ev.Verdict {
+	case "complete":
+		msg := "goal complete"
+		if ev.Reason != "" {
+			msg += ": " + ev.Reason
+		}
+		return m.print(func(r *renderer) string {
+			return item(r.gutter(iconGoal, r.st.toolOK, r.st.toolOK.Render(msg)))
+		})
+	case "blocked":
+		msg := "goal blocked"
+		if ev.Reason != "" {
+			msg += ": " + ev.Reason
+		}
+		return m.print(func(r *renderer) string {
+			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(msg)))
+		})
+	case "paused":
+		msg := "goal paused"
+		if ev.Reason != "" {
+			msg += ": " + ev.Reason
+		}
+		return m.printDim(msg)
+	case "aborted":
+		return m.printDim("goal review aborted (goal paused)")
+	case "error":
+		msg := "goal review error"
+		if ev.ErrorMessage != "" {
+			msg += ": " + ev.ErrorMessage
+		}
+		return m.print(func(r *renderer) string {
+			return item(r.gutter(iconError, r.st.errorText, r.st.errorText.Render(msg)))
+		})
+	case "continue":
+		head := fmt.Sprintf("goal review (%d", ev.Cycle)
+		if ev.MaxCycles > 0 {
+			head += fmt.Sprintf("/%d", ev.MaxCycles)
+		}
+		head += "): continuing"
+		if ev.Reason != "" {
+			head += " — " + ev.Reason
+		}
+		return m.print(func(r *renderer) string {
+			return item(r.gutter(iconGoal, r.st.accent, r.st.dim.Render(head)))
+		})
+	}
+	return nil
 }

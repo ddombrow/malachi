@@ -186,6 +186,14 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	reads := mergeFiles(withoutFiles(previousRead, files), withoutFiles(toolFiles(prefix, s.cwd, "read"), files))
 
 	stats := s.ctxSampler.get()
+	if g := s.Goal(); g.Exists() {
+		goalNote := "Active session goal (" + string(g.Status) + "): " + g.Objective
+		if instructions != "" {
+			instructions = goalNote + "\n\n" + instructions
+		} else {
+			instructions = goalNote
+		}
+	}
 	body := fmt.Sprintf(summarizationBody, previousSection(previous), transcriptJSON(prefix))
 
 	// A summary of a long conversation takes minutes, and the phases either

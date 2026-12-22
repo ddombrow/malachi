@@ -323,19 +323,57 @@ func (b *runBudget) stopped(ctx context.Context) bool {
 	return b.reached != ""
 }
 
-// report returns the event for the limit reached, once; ok is false when no
-// limit was reached or it was already reported.
-func (b *runBudget) report(ctx context.Context) (RunLimitReachedEvent, bool) {
+// limitReason describes which limit stopped the run, or "" if none did.
+func (b *runBudget) limitReason(ctx context.Context) string {
 	if !b.stopped(ctx) {
-		return RunLimitReachedEvent{}, false
+		return ""
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.reported {
+	return (RunLimitReachedEvent{Limit: b.reached, Limits: b.limits}).Reason()
+}
+
+// report returns the event for the limit reached, once; ok is false when no
+// limit was reached or it was already reported.
+func (b *runBudget) report(ctx context.Context) (RunLimitReachedEvent, bool) {
+	ev, limited, emit := b.tryReport(errors.Is(context.Cause(ctx), errRunTimedOut), false)
+	if !limited || !emit {
 		return RunLimitReachedEvent{}, false
+	}
+	return ev, true
+}
+
+// tryReport atomically checks whether a limit has been reached (using the
+// caller's frozen timedOut snapshot) and, unless deferOnLimit is true, marks
+// it reported. Returning limited == true with deferOnLimit == true lets
+// endRunIfIdle defer settlement so an active goal is paused before
+// RunLimitReachedEvent and AgentSettledEvent are emitted, with zero race
+// window between checking and reporting a deadline expiry.
+func (b *runBudget) tryReport(timedOut, deferOnLimit bool) (ev RunLimitReachedEvent, limited, emit bool) {
+	if b == nil {
+		return RunLimitReachedEvent{}, false, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.reached == "" {
+		switch {
+		case b.limits.MaxCostUSD > 0 && b.spent.CostUSD >= b.limits.MaxCostUSD:
+			b.reached = LimitCost
+		case timedOut:
+			b.reached = LimitTime
+		}
+	}
+	if b.reached == "" {
+		return RunLimitReachedEvent{}, false, false
+	}
+	if deferOnLimit {
+		return RunLimitReachedEvent{}, true, false
+	}
+	if b.reported {
+		return RunLimitReachedEvent{}, true, false
 	}
 	b.reported = true
 	spent := b.spent
 	spent.Elapsed = time.Since(b.start)
-	return RunLimitReachedEvent{Limit: b.reached, Limits: b.limits, Spent: spent}, true
+	return RunLimitReachedEvent{Limit: b.reached, Limits: b.limits, Spent: spent}, true, true
 }

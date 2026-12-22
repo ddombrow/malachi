@@ -18,6 +18,7 @@ var commands = []command{
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "codemode", Description: "Show or set the code mode: off, on, explore (read, grep and glob only through scripts), or strict (only the script tool is offered)", Input: &commandInput{Hint: "off, on, explore or strict"}},
 	{Name: "plan", Description: "Show, or set, plan mode: a read-only workspace, and no write or edit tools", Input: &commandInput{Hint: "on or off"}},
+	{Name: "goal", Description: "Set and run an autonomous goal, or manage it: pause, resume, clear", Input: &commandInput{Hint: "objective, or pause | resume | clear"}},
 	{Name: "changes", Description: "VM mode: show the changes from the VM held for you, with their diffs (optionally for paths)", Input: &commandInput{Hint: "paths, or all"}},
 	{Name: "apply", Description: "VM mode: bring held changes from the VM into the project", Input: &commandInput{Hint: "paths, or all"}},
 	{Name: "discard", Description: "VM mode: put the project's version of held changes back in the VM", Input: &commandInput{Hint: "paths, or all"}},

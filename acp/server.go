@@ -160,6 +160,13 @@ func (sv *Server) request(ctx context.Context, method string, params json.RawMes
 			return nil, err
 		}
 		if name, arg, ok := slashCommand(p.Prompt); ok {
+			if name == "goal" {
+				reason, err := as.goalCommand(ctx, arg)
+				if err != nil {
+					return nil, err
+				}
+				return promptResult{StopReason: reason}, nil
+			}
 			as.command(name, arg)
 			return promptResult{StopReason: stopEndTurn}, nil
 		}

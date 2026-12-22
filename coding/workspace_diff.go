@@ -2,6 +2,7 @@ package coding
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -192,4 +193,87 @@ func (w *workspace) filePatch(rel string) (string, error) {
 	_, hunks, _ = strings.Cut(hunks, "\n")
 	fmt.Fprintf(&h, "--- %s\n+++ %s\n%s", from, to, hunks)
 	return h.String(), nil
+}
+
+// cloneDiffResult is the read-only diff of the VM clone relative to the
+// project, including whether output was truncated and any paths that could not
+// be walked or read.
+type cloneDiffResult struct {
+	Patch      string
+	Truncated  bool
+	Unreadable []string
+}
+
+// cloneDiff returns a bounded unified patch of files changed in the VM clone
+// relative to the project (both unsynced edits from the active run and held
+// changes), computed purely in Go without syncing or running git on the clone.
+// Walk or read errors are reported in Unreadable instead of silently dropped.
+// It stops early and returns an empty result if ctx is cancelled or expires.
+func (w *workspace) cloneDiff(ctx context.Context, maxBytes int) cloneDiffResult {
+	if maxBytes <= 0 || ctx.Err() != nil {
+		return cloneDiffResult{}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if ctx.Err() != nil {
+		return cloneDiffResult{}
+	}
+	nowClone, unreadable := w.walkCtx(ctx, w.clone)
+	if ctx.Err() != nil {
+		return cloneDiffResult{}
+	}
+	var changed []string
+	for rel := range union(w.lastClone, nowClone) {
+		if !sameEntry(w.lastClone, nowClone, rel) {
+			changed = append(changed, rel)
+		}
+	}
+	for rel := range w.held {
+		if !slices.Contains(changed, rel) {
+			changed = append(changed, rel)
+		}
+	}
+	if ctx.Err() != nil {
+		return cloneDiffResult{}
+	}
+	if len(changed) == 0 {
+		return cloneDiffResult{Unreadable: unreadable}
+	}
+	ignored := w.ignoredCtx(ctx, changed)
+	if ctx.Err() != nil {
+		return cloneDiffResult{}
+	}
+	slices.Sort(changed)
+	var b strings.Builder
+	truncated := false
+	for _, rel := range changed {
+		if ctx.Err() != nil {
+			return cloneDiffResult{}
+		}
+		if ignored[rel] {
+			continue
+		}
+		p, err := w.filePatch(rel)
+		if err != nil {
+			unreadable = append(unreadable, rel+": "+err.Error())
+			continue
+		}
+		if p == "" {
+			continue
+		}
+		if b.Len()+len(p) > maxBytes {
+			truncated = true
+			rem := maxBytes - b.Len()
+			if rem > 0 {
+				b.WriteString(reviewToolExcerpt(p, rem))
+			}
+			break
+		}
+		b.WriteString(p)
+	}
+	return cloneDiffResult{
+		Patch:      strings.TrimSpace(b.String()),
+		Truncated:  truncated,
+		Unreadable: unreadable,
+	}
 }

@@ -106,6 +106,9 @@ type PromptOptions struct {
 	Skills string
 	// PlanMode adds the notice that the session is in plan mode.
 	PlanMode bool
+	// Goal, when non-empty, is the active session goal injected into the
+	// system prompt so it stays visible across turns and compactions.
+	Goal string
 	// VM adds the notice that commands run in a Linux VM; VMInPlace, that
 	// git there can only read.
 	VM, VMInPlace bool
@@ -188,6 +191,11 @@ func BuildSystemPrompt(o PromptOptions) string {
 			b.WriteString(" ")
 			b.WriteString(vmInPlaceNotice)
 		}
+	}
+	if o.Goal != "" {
+		b.WriteString("\n\n<session_goal>\nActive session goal:\n")
+		b.WriteString(o.Goal)
+		b.WriteString("\n\nYou are working autonomously toward this goal. Work thoroughly, verify your changes with concrete evidence (tests, linters, builds, or command outputs), and do not stop early with partial work. When you stop, an automated reviewer will inspect your progress and tool outputs; if anything remains unfinished or unverified, it will send a follow-up step to continue. If you are genuinely blocked by missing credentials, permissions, or a decision only the user can make, state the blocker clearly.\n</session_goal>")
 	}
 	if o.Append != "" {
 		b.WriteString("\n\n")

@@ -31,6 +31,7 @@ const (
 	// iconWarning marks a heuristic doubt, such as a summary that may have
 	// dropped names: worth a look, not a failure.
 	iconWarning = "warning"
+	iconGoal    = "goal"
 )
 
 // Icon sets, chosen with "icons" in settings.json. Emoji icons are single
@@ -60,6 +61,7 @@ var iconSets = map[string]map[string]string{
 		iconTrimmed:     "🧹",
 		iconInterrupted: "🛑",
 		iconWarning:     "🚧",
+		iconGoal:        "🎯",
 	},
 	// "dots" mimics Claude Code: one glyph, colored by status.
 	"dots": {
@@ -82,6 +84,7 @@ var iconSets = map[string]map[string]string{
 		iconTrimmed:     "⏺",
 		iconInterrupted: "⏺",
 		iconWarning:     "⏺",
+		iconGoal:        "⏺",
 	},
 }
 

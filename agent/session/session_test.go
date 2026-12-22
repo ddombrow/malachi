@@ -251,3 +251,52 @@ func TestAppendAfterAnUnterminatedLastEntry(t *testing.T) {
 		t.Fatalf("after Append: %v", err)
 	}
 }
+
+func TestGoalChangeReplayAndCompaction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "goal.jsonl")
+	f := NewFile(path)
+	if err := f.Append(NewSessionInfo("/tmp", "")); err != nil {
+		t.Fatal(err)
+	}
+	want := GoalRecord{
+		Objective:   "make tests pass",
+		Status:      "active",
+		Cycles:      2,
+		MaxCycles:   15,
+		Reason:      "unit tests still failing",
+		LastVerdict: "continue",
+	}
+	if err := f.Append(NewGoalChange(want)); err != nil {
+		t.Fatal(err)
+	}
+	m1 := NewMessageEntry(agent.NewUserText("start"))
+	m2 := NewMessageEntry(agent.NewUserText("kept"))
+	if err := f.Append(m1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Append(m2); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Append(NewCompactionEntry("summary", m2.ID, 1000, agent.Usage{}, "p", "m")); err != nil {
+		t.Fatal(err)
+	}
+	g, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := Replay(BranchPath(g.Entries(), g.TipID()))
+	if st.Goal == nil || *st.Goal != want {
+		t.Fatalf("goal after compaction = %+v, want %+v", st.Goal, want)
+	}
+	if err := g.Append(NewGoalChange(GoalRecord{})); err != nil {
+		t.Fatal(err)
+	}
+	g2, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2 := Replay(BranchPath(g2.Entries(), g2.TipID()))
+	if st2.Goal != nil {
+		t.Fatalf("cleared goal = %+v, want nil", st2.Goal)
+	}
+}

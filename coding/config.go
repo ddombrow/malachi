@@ -124,8 +124,22 @@ type Settings struct {
 	Sandbox                  SandboxSettings `json:"sandbox,omitzero"`
 	// Limits bound each run in print and RPC modes; flags override them.
 	Limits    LimitSettings             `json:"limits,omitzero"`
+	Goal      GoalSettings              `json:"goal,omitzero"`
 	ACP       ACPSettings               `json:"acp,omitzero"`
 	Providers map[string]ProviderConfig `json:"providers,omitempty"`
+}
+
+// GoalSettings configure autonomous goal mode (/goal).
+type GoalSettings struct {
+	// MaxCycles caps continuation cycles before a goal pauses automatically.
+	// 0 means DefaultGoalMaxCycles (25).
+	MaxCycles int `json:"maxCycles,omitempty"`
+	// MaxStalledCycles pauses a goal after this many consecutive cycles with
+	// no observable progress. 0 means DefaultGoalMaxStalledCycles (3).
+	MaxStalledCycles int `json:"maxStalledCycles,omitempty"`
+	// ReviewerModel optionally names a "provider/model" or "model" to judge
+	// goal progress in place of the session's active model.
+	ReviewerModel string `json:"reviewerModel,omitempty"`
 }
 
 // ACPSettings configure the ACP agent mode (-mode acp).

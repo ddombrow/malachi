@@ -248,6 +248,7 @@ to cancel, and use `/help` for the full command list.
 | `/ctx` | Context budget: prompt tokens, tool output share, compaction count |
 | `/codemode [mode]` | Pick or set the code mode: `off`, `on`, `explore`, `strict` (`ctrl+x` cycles) |
 | `/plan [on\|off]` | Toggle or set [plan mode](#plan-mode): a read-only workspace, no `write` or `edit` (`shift+tab` toggles) |
+| `/goal [objective]` | Set and run an autonomous [goal](#goal-mode) (subcommands: `status`, `pause`, `resume`, `clear`; optional `--max-cycles N`) |
 | `/trust [yes\|no\|parent]` | Decide whether this directory's `AGENTS.md` is obeyed |
 | `/sandbox` | Show what commands and file tools may touch |
 | `/allow-read <dir>` | Let the model read an existing directory in your home for this session only |
@@ -313,6 +314,7 @@ which follows Pi's, so clients written for those should work here.
 | `set_network` (`enabled`) | updated sandbox state |
 | `get_available_code_modes`, `set_code_mode` (`mode`: `off`/`on`/`explore`/`strict`) | `modes`; the new `codeMode`, as `get_state` reports it |
 | `set_plan_mode` (`enabled`) | the new `planMode` |
+| `get_goal`, `set_goal` (`objective`, `maxCycles?`, `start?`), `pause_goal` (`reason?`), `resume_goal`, `clear_goal` | the session's [goal](#goal-mode) (`goal`, or `null`); `set_goal` with `"start": true` and `resume_goal` start a run and answer before its events |
 | `mcp_restart` (`name`) | the servers' state, once it has started or failed |
 | `compact` (`customInstructions?`), `set_auto_compaction` (`enabled`) | the summary, `firstKeptEntryId`, token estimates before and after |
 | `set_auto_compact_reserve` (`tokens`, or `restoreDefault: true`) | `autoCompactReserve` and `autoCompactThreshold` in force, for this session |
@@ -334,7 +336,9 @@ session reports `compaction_start`/`_progress`/`_end`, `queue_update`,
 changed its tools or went stale; carries `mcp` as `get_state` does),
 `jobs_changed` (a background job started or ended; carries `jobs` as
 `get_state` does), `code_mode_changed` (carries `codeMode` as `get_state`
-does), `plan_mode_changed` (carries `planMode`), `git_hooks_changed` (a
+does), `plan_mode_changed` (carries `planMode`), `goal_changed` (carries `goal`
+as `get_state` does), `goal_review_start` / `goal_review_end` (the goal
+reviewer's pass and verdict), `git_hooks_changed` (a
 command changed what git runs outside the sandbox; carries `repo` and
 `changes`), `project_files_changed` (a command changed files in the project
 that run outside the sandbox, such as `.envrc` or the `Makefile`; carries
@@ -501,7 +505,8 @@ saved and resumed like any other.
   your whole home, nothing hidden). `/codemode [off|on|explore|strict]` shows or
   sets the code mode, which the Code mode option also picks. `/plan [on|off]`
   shows or sets [plan mode](#plan-mode), which the Plan mode option also
-  picks. `/autocompact
+  picks. `/goal [objective]` sets and runs an autonomous [goal](#goal-mode)
+  (or manages it with `status`, `pause`, `resume`, `clear`). `/autocompact
   [tokens|default]` shows or sets the room automatic compaction keeps for the
   reply, for that session. malachi handles them itself; they never reach the
   model.
@@ -953,6 +958,40 @@ read-only, not that the task is a plan: the role says what the task is. MCP tool
 server marks them `readOnlyHint`; that is the server's own claim, confined
 by the sandbox around the server process but not checked by malachi.
 Turning plan mode off gives back the normal sandbox and tools.
+
+### Goal mode
+
+Goal mode turns a session into an autonomous, evidence-gated loop toward a
+persistent objective. Start one with `/goal <objective>` (optionally
+`/goal --max-cycles N <objective>`) in the TUI or an ACP editor, `set_goal`
+over RPC, or `-goal "<objective>"` (with optional `-goal-max-cycles N`) for
+`-p` or interactive TUI startup.
+
+When the agent would otherwise stop, a reviewer pass inspects the objective,
+changed/read files, bounded diff (the clone's diff in VM mode, or the
+repository diff otherwise), and recent transcript including `edit` patches,
+`write` contents, and tool outputs, returning `complete`, `continue` (with a
+concrete next step), or `blocked`. While active, the goal is injected into the
+system prompt, survives automatic compaction, and is persisted in the session
+file (`goal_change`) across `/resume` and `-c`.
+
+Manage an active goal with `/goal` (or `/goal status`), `/goal pause`,
+`/goal resume`, and `/goal clear`. Pressing `esc` / aborting a run, hitting a
+[run limit](#run-limits), encountering a provider error, reaching the cycle cap
+(default 25; extended automatically on `/goal resume`), or making no observable
+progress across consecutive cycles (default 3) pauses the goal instead of
+clearing it. Configure defaults in `settings.json` under `"goal"`:
+
+```json
+"goal": {
+  "maxCycles": 25,
+  "maxStalledCycles": 3,
+  "reviewerModel": ""
+}
+```
+
+In headless `-p -goal` runs, exit status is `0` when the goal completes, `3` at
+a run limit, and `5` when the goal settles as `blocked` or `paused`.
 
 ### Project trust
 

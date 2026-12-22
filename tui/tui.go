@@ -156,8 +156,12 @@ type model struct {
 	phase       string
 	phaseReason coding.CompactionReason
 	phaseStart  time.Time
-	quitting    bool
-	initial     string
+	// goalReviewing is set while the session's goal reviewer pass is running.
+	goalReviewing   bool
+	goalReviewCycle int
+	goalReviewMax   int
+	quitting        bool
+	initial         string
 	// side is the sandbox the sidebar draws; sidebarHidden is the user
 	// hiding it (it also hides itself on a small terminal).
 	side          sidebarState
@@ -222,6 +226,7 @@ func newModel(s *coding.Session, initialPrompt string) *model {
 	m.syncSandbox(s.Sandbox())
 	m.syncMCP(s.MCPState())
 	m.syncJobs(s.Jobs())
+	m.syncGoal(s.Goal())
 	m.r = newRenderer(m.contentWidth(), m.isDark, m.s.Settings().Icons, m.s.Cwd())
 	m.applyInputStyles()
 	m.showSession(s)
@@ -250,6 +255,10 @@ func (m *model) showSession(s *coding.Session) {
 	}
 	if notice := s.RecoveryNotice(); notice != "" {
 		m.tr.add(func(r *renderer) string { return item(r.st.toolErr.Render(notice)) })
+	}
+	if g := s.Goal(); g.Exists() && len(history) > 0 {
+		summary := coding.DescribeGoal(g)
+		m.tr.add(func(r *renderer) string { return item(perLine(r.st.dim, summary)) })
 	}
 }
 
@@ -652,6 +661,16 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		m.syncMCP(ev.State)
 	case coding.JobsChangedEvent:
 		m.syncJobs(ev.State)
+	case coding.GoalChangedEvent:
+		m.syncGoal(ev.State)
+	case coding.GoalReviewStartEvent:
+		m.goalReviewing = true
+		m.goalReviewCycle = ev.Cycle
+		m.goalReviewMax = ev.MaxCycles
+		return m.spin.Tick
+	case coding.GoalReviewEndEvent:
+		m.goalReviewing = false
+		return m.goalReviewEnded(ev)
 	case coding.WorkspaceSyncedEvent:
 		notice := ev.Notice()
 		if len(ev.Held) == 0 && ev.HeldCommits == nil {
@@ -694,7 +713,7 @@ func (m *model) handleEvent(e any) tea.Cmd {
 	case coding.CompactionEndEvent:
 		return m.compactionEnded(ev)
 	case coding.AgentSettledEvent:
-		m.partial, m.tools = nil, nil
+		m.partial, m.tools, m.goalReviewing = nil, nil, false
 		var cmds []tea.Cmd
 		if err := m.s.PersistError(); err != nil {
 			cmds = append(cmds, m.printErr(err))
@@ -922,7 +941,13 @@ func (m *model) live() string {
 		}
 		b.WriteString(item(m.r.gutter(toolIcon(t.name), m.r.st.toolRun, head)))
 	}
-	if m.s.State().Running && m.phase == "" && m.partial == nil && len(m.tools) == 0 {
+	if m.goalReviewing && m.phase == "" {
+		label := fmt.Sprintf("  reviewing goal (cycle %d)…", m.goalReviewCycle)
+		if m.goalReviewMax > 0 {
+			label = fmt.Sprintf("  reviewing goal (cycle %d/%d)…", m.goalReviewCycle, m.goalReviewMax)
+		}
+		b.WriteString(item(m.r.st.toolRun.Render(m.spin.View()) + m.r.st.dim.Render(label)))
+	} else if m.s.State().Running && m.phase == "" && m.partial == nil && len(m.tools) == 0 {
 		b.WriteString(item(m.r.st.toolRun.Render(m.spin.View()) + m.r.st.dim.Render("  working…")))
 	}
 	// Summarising is its own phase, with the step named. No progress bar: a
@@ -953,6 +978,20 @@ func (m *model) statusLine() string {
 	parts := []string{m.s.Provider().Name + "/" + m.s.Model()}
 	if m.s.PlanMode() {
 		parts = append(parts, "plan mode")
+	}
+	if g := m.s.Goal(); g.Exists() {
+		switch g.Status {
+		case coding.GoalActive:
+			if g.MaxCycles > 0 {
+				parts = append(parts, fmt.Sprintf("goal %d/%d", g.Cycles, g.MaxCycles))
+			} else {
+				parts = append(parts, "goal")
+			}
+		case coding.GoalPaused:
+			parts = append(parts, "goal paused")
+		case coding.GoalBlocked:
+			parts = append(parts, "goal blocked")
+		}
 	}
 	// Second, so a narrow bar drops usage figures before it drops this.
 	if mark := m.s.Sandbox().Marker(); mark != "" {

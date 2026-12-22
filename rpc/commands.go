@@ -155,6 +155,41 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			return
 		}
 		sv.ok(id, typ, map[string]any{"planMode": s.PlanMode()})
+	case "get_goal":
+		// A malachi extension: the session's persistent autonomous goal, or null.
+		sv.ok(id, typ, map[string]any{"goal": goalOf(s.Goal())})
+	case "set_goal":
+		sv.setGoal(s, id, typ, cmd)
+	case "pause_goal":
+		reason, err := optionalString(cmd, "reason")
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		g, err := s.PauseGoal(reason)
+		s.Flush() // goal_changed before the response
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		sv.ok(id, typ, map[string]any{"goal": goalOf(g)})
+	case "resume_goal":
+		sv.wmu.Lock()
+		if err := s.ResumeGoal(sv.ctx); err != nil {
+			sv.failLocked(id, typ, err.Error())
+			sv.wmu.Unlock()
+			return
+		}
+		sv.okLocked(id, typ, map[string]any{"goal": goalOf(s.Goal())})
+		sv.wmu.Unlock()
+	case "clear_goal":
+		g, err := s.ClearGoal()
+		s.Flush() // goal_changed before the response
+		if err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		sv.ok(id, typ, map[string]any{"goal": goalOf(g)})
 	case "compact":
 		instructions, err := optionalString(cmd, "customInstructions")
 		if err != nil {
@@ -428,6 +463,57 @@ func answerSpecOf(v any) (*coding.AnswerSpec, error) {
 		return nil, fmt.Errorf("answer.%w", err)
 	}
 	return &coding.AnswerSpec{Schema: schema, Tool: tool, Description: desc}, nil
+}
+
+// setGoal sets the session's persistent goal, optionally starting a run for it.
+// When start is true, the write lock is held across StartGoal and the response
+// so the response precedes the run's events, just as submit does.
+func (sv *Server) setGoal(s *coding.Session, id any, typ string, cmd map[string]any) {
+	objective, err := requiredString(cmd, "objective")
+	if err != nil {
+		sv.fail(id, typ, err.Error())
+		return
+	}
+	var opts coding.GoalOptions
+	if v, ok := cmd["maxCycles"]; ok && v != nil {
+		n, ok := v.(json.Number)
+		if !ok {
+			sv.fail(id, typ, "maxCycles must be a non-negative integer")
+			return
+		}
+		mc, err := n.Int64()
+		if err != nil || mc < 0 {
+			sv.fail(id, typ, "maxCycles must be a non-negative integer")
+			return
+		}
+		opts.MaxCycles = int(mc)
+	}
+	start := false
+	if v, ok := cmd["start"]; ok && v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			sv.fail(id, typ, "start must be a boolean")
+			return
+		}
+		start = b
+	}
+	if start {
+		sv.wmu.Lock()
+		defer sv.wmu.Unlock()
+		if err := s.StartGoal(sv.ctx, objective, opts); err != nil {
+			sv.failLocked(id, typ, err.Error())
+			return
+		}
+		sv.okLocked(id, typ, map[string]any{"goal": goalOf(s.Goal())})
+		return
+	}
+	g, err := s.SetGoal(objective, opts)
+	s.Flush() // goal_changed before the response
+	if err != nil {
+		sv.fail(id, typ, err.Error())
+		return
+	}
+	sv.ok(id, typ, map[string]any{"goal": goalOf(g)})
 }
 
 // setModel switches model. An explicit provider must exist: malachi's model

@@ -25,6 +25,7 @@ const (
 	TypeModelChange         = "model_change"
 	TypeThinkingLevelChange = "thinking_level_change"
 	TypeTrustChange         = "trust_change" // malachi extension: session-scoped project trust
+	TypeGoalChange          = "goal_change"  // malachi extension: persistent session goal
 	TypeCompaction          = "compaction"
 	TypeBranchSummary       = "branch_summary"
 	TypeLabel               = "label"
@@ -174,6 +175,42 @@ func NewTrustChange(decision string, files map[string]string) *Entry {
 	e.Set("decision", decision)
 	if files != nil {
 		e.Set("files", files)
+	}
+	return e
+}
+
+// GoalRecord is the goal state stored in a goal_change entry and recovered by
+// replay. A cleared goal has empty Objective and Status.
+type GoalRecord struct {
+	Objective   string
+	Status      string
+	Cycles      int
+	MaxCycles   int
+	Reason      string
+	LastVerdict string
+}
+
+// NewGoalChange records a session goal update (or clearing it when status and
+// objective are both empty).
+func NewGoalChange(g GoalRecord) *Entry {
+	e := newEntry(TypeGoalChange)
+	if g.Objective != "" {
+		e.Set("objective", g.Objective)
+	}
+	if g.Status != "" {
+		e.Set("status", g.Status)
+	}
+	if g.Cycles > 0 {
+		e.Set("cycles", int64(g.Cycles))
+	}
+	if g.MaxCycles > 0 {
+		e.Set("max_cycles", int64(g.MaxCycles))
+	}
+	if g.Reason != "" {
+		e.Set("reason", g.Reason)
+	}
+	if g.LastVerdict != "" {
+		e.Set("last_verdict", g.LastVerdict)
 	}
 	return e
 }

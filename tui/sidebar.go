@@ -43,6 +43,7 @@ type sidebarState struct {
 	grants  coding.SandboxGrants
 	mcp     coding.MCPState
 	jobs    []coding.JobState
+	goal    coding.GoalState
 }
 
 // sideRow is one row of the sidebar. A row with click set does something
@@ -54,6 +55,10 @@ type sideRow struct {
 
 func (m *model) syncSandbox(st coding.SandboxState) {
 	m.side.sandbox, m.side.grants = st, st.Grants()
+}
+
+func (m *model) syncGoal(st coding.GoalState) {
+	m.side.goal = st
 }
 
 // sidebarShown reports whether the sidebar is on screen: wanted, and the
@@ -182,7 +187,46 @@ var codeModeMeaning = map[string]string{
 
 // sidebarSections are the sidebar's sections, top to bottom.
 func (m *model) sidebarSections() [][]sideRow {
-	return [][]sideRow{m.sandboxSection(), m.trustSection(), m.codeModeSection(), m.planModeSection(), m.changesSection(), m.mcpSection(), m.jobsSection()}
+	return [][]sideRow{m.sandboxSection(), m.trustSection(), m.codeModeSection(), m.planModeSection(), m.goalSection(), m.changesSection(), m.mcpSection(), m.jobsSection()}
+}
+
+// goalSection shows the session's persistent goal when one is set. Clicking
+// the header pauses an active goal or resumes a paused/blocked one.
+func (m *model) goalSection() []sideRow {
+	g := m.side.goal
+	if !g.Exists() {
+		return nil
+	}
+	s := m.r.st
+	var badge string
+	var click func() tea.Cmd
+	switch g.Status {
+	case coding.GoalActive:
+		badge = s.toolRun.Render("active")
+		click = func() tea.Cmd { return m.goalCommand("pause") }
+	case coding.GoalPaused:
+		badge = s.dim.Render("paused")
+		click = func() tea.Cmd { return m.goalCommand("resume") }
+	case coding.GoalCompleted:
+		badge = s.toolOK.Render("done")
+	case coding.GoalBlocked:
+		badge = s.toolErr.Render("blocked")
+		click = func() tea.Cmd { return m.goalCommand("resume") }
+	default:
+		badge = s.dim.Render(string(g.Status))
+	}
+	rows := []sideRow{{
+		text:  sidePair(s.accent.Render("goal"), badge),
+		click: click,
+	}}
+	obj := strings.Join(strings.Fields(g.Objective), " ")
+	rows = append(rows, sideRow{text: s.dim.Render("  " + truncateEnd(obj, sidebarInner-2))})
+	if g.MaxCycles > 0 {
+		rows = append(rows, sideRow{text: s.dim.Render(fmt.Sprintf("  cycle %d/%d", g.Cycles, g.MaxCycles))})
+	} else if g.Cycles > 0 {
+		rows = append(rows, sideRow{text: s.dim.Render("  " + plural(g.Cycles, "cycle"))})
+	}
+	return rows
 }
 
 // changesSection points at the diff pane, which takes the sidebar's place
@@ -362,6 +406,9 @@ func (m *model) sidebarRows(height int) []sideRow {
 	divider := sideRow{text: m.r.st.dim.Render(strings.Repeat("─", sidebarInner))}
 	rows := []sideRow{closeRow, divider}
 	for _, sec := range m.sidebarSections() {
+		if len(sec) == 0 {
+			continue
+		}
 		rows = append(rows, sec...)
 		rows = append(rows, sideRow{})
 	}

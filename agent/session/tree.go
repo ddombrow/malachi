@@ -55,8 +55,11 @@ type State struct {
 	// TrustFiles are the digests TrustDecision was made for, or nil when
 	// the entry predates them.
 	TrustFiles map[string]string
-	Title      string
-	Cwd        string
+	// Goal is the latest session goal recorded on this branch, or nil when
+	// none is set or it was cleared.
+	Goal  *GoalRecord
+	Title string
+	Cwd   string
 }
 
 // Replay rebuilds conversation state from a root-to-tip path. The latest
@@ -115,6 +118,20 @@ func replay(path []*Entry, honorCompaction bool) State {
 				if json.Unmarshal(raw, &files) == nil && files != nil {
 					st.TrustFiles = files
 				}
+			}
+		case TypeGoalChange:
+			rec := GoalRecord{
+				Objective:   e.String("objective"),
+				Status:      e.String("status"),
+				Cycles:      int(e.Int("cycles")),
+				MaxCycles:   int(e.Int("max_cycles")),
+				Reason:      e.String("reason"),
+				LastVerdict: e.String("last_verdict"),
+			}
+			if rec.Objective == "" && rec.Status == "" {
+				st.Goal = nil
+			} else {
+				st.Goal = &rec
 			}
 		}
 		if i < start {

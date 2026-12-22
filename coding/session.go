@@ -64,6 +64,11 @@ type Options struct {
 	// Limits bound each run of the session; see RunLimits. Frontends decide
 	// whether settings' limits apply: print and RPC modes use them.
 	Limits RunLimits
+	// Goal, when non-empty, opens the session with this persistent goal active
+	// (replacing any goal replayed from a resumed session). GoalMaxCycles caps
+	// its continuation cycles when positive.
+	Goal          string
+	GoalMaxCycles int
 
 	// Tools names the built-in tools to offer: read, grep, glob, bash,
 	// fetch, edit, write, jobs and git. Nil offers them all. The script tool
@@ -200,6 +205,14 @@ type Session struct {
 	answerMu  sync.Mutex
 	answer    *answerState
 	answerVal json.RawMessage
+	// goalOpMu serializes goal state transitions end-to-end (FSM step, prompt
+	// refresh, session-file persistence, and event emission) so concurrent
+	// PauseGoal/ClearGoal and review verdicts can never persist or emit out
+	// of order. goalMu is a leaf lock inside goalOpMu for fast state reads
+	// (including from buildPrompt under s.mu).
+	goalOpMu sync.Mutex
+	goalMu   sync.Mutex
+	goalFSM  goalMachine
 	// skills are the session's skills, skillFilter Options.Skills, and
 	// skillRoots the readable roots added for them (and only for them).
 	skills      SkillsState
@@ -235,11 +248,14 @@ type Session struct {
 	// compaction or setter starts meanwhile.
 	execCancel context.CancelFunc
 	// vmOptions are Options.VMVolumes, kept for Reopen.
-	vmOptions VMOptions
-	held      string
-	runCancel context.CancelFunc
-	runCtx    context.Context // the run in progress, as startRunLocked made it
-	limits    RunLimits
+	vmOptions    VMOptions
+	held         string
+	runCancel    context.CancelFunc
+	runCtx       context.Context // the run in progress, as startRunLocked made it
+	runAborted   bool            // set by Abort under runMu before runCancel executes
+	runStopTimer func() bool     // disarms Timeout's AfterFunc before settlement
+	runTimerDone chan struct{}   // closed after Timeout's callback cancels runCtx
+	limits       RunLimits
 	// typed is what embed and decide calls have cost, against limits'
 	// MaxCostUSD.
 	typed typedSpend
@@ -346,6 +362,9 @@ func Open(opts Options) (_ *Session, err error) {
 	}
 	if err := opts.Limits.validate(); err != nil {
 		return nil, err
+	}
+	if opts.GoalMaxCycles < 0 {
+		return nil, fmt.Errorf("goal max cycles cannot be negative: %d", opts.GoalMaxCycles)
 	}
 	if err := opts.VM.check(); err != nil {
 		return nil, err
@@ -579,6 +598,18 @@ func Open(opts Options) (_ *Session, err error) {
 	s.runtime = provider
 	s.baseTools = tools
 	s.tools = append(slices.Clip(tools), s.mcp.AgentTools(false)...)
+	initialGoal := goalFromRecord(state.Goal)
+	goalSetOnOpen := false
+	if goalText := strings.TrimSpace(opts.Goal); goalText != "" {
+		initialGoal = GoalState{
+			Objective: goalText,
+			Status:    GoalActive,
+			Cycles:    0,
+			MaxCycles: s.resolveGoalMaxCycles(opts.GoalMaxCycles),
+		}
+		goalSetOnOpen = true
+	}
+	s.goalFSM = newGoalMachine(initialGoal)
 	s.system = s.buildPrompt(tools)
 	s.Harness = agent.NewHarness(agent.HarnessConfig{
 		Provider:        provider,
@@ -617,6 +648,9 @@ func Open(opts Options) (_ *Session, err error) {
 		}
 		if s.TrustOverride != "" && state.TrustDecision != string(s.trust.Decision) {
 			s.header = append(s.header, session.NewTrustChange(string(s.trust.Decision), s.trust.bound()))
+		}
+		if goalSetOnOpen {
+			s.header = append(s.header, session.NewGoalChange(s.Goal().toRecord()))
 		}
 		s.unsub = s.Harness.Subscribe(s.persist)
 	}
@@ -720,6 +754,10 @@ func (s *Session) ToolNames() []string {
 }
 
 func (s *Session) buildPrompt(tools []*agent.Tool) string {
+	goalText := ""
+	if g := s.Goal(); g.Active() {
+		goalText = g.Objective
+	}
 	return BuildSystemPrompt(PromptOptions{
 		Cwd:          s.cwd,
 		Tools:        tools,
@@ -729,6 +767,7 @@ func (s *Session) buildPrompt(tools []*agent.Tool) string {
 		Append:       s.settings.AppendSystemPrompt,
 		MCPServers:   s.mcp.promptServers(),
 		PlanMode:     s.PlanMode(),
+		Goal:         goalText,
 		VM:           s.sandboxPolicy().VM,
 		VMInPlace:    s.sandboxPolicy().VMInPlace,
 	})

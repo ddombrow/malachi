@@ -129,10 +129,37 @@ type stateWire struct {
 	PlanMode            bool         `json:"planMode"`
 	MCP                 mcpWire      `json:"mcp"`
 	Jobs                []jobWire    `json:"jobs"`
+	Goal                *goalWire    `json:"goal"`
 	// Tools are the tools offered to the model now (-tools picks the
 	// built-ins); Role the text opening the system prompt (-role), or "".
 	Tools []string `json:"tools"`
 	Role  string   `json:"role"`
+}
+
+// goalWire is a malachi extension to get_state, goal commands and the
+// goal_changed event: the session's persistent autonomous goal, or null when
+// none is set.
+type goalWire struct {
+	Objective   string `json:"objective"`
+	Status      string `json:"status"`
+	Cycles      int    `json:"cycles"`
+	MaxCycles   int    `json:"maxCycles"`
+	Reason      string `json:"reason,omitempty"`
+	LastVerdict string `json:"lastVerdict,omitempty"`
+}
+
+func goalOf(g coding.GoalState) *goalWire {
+	if !g.Exists() {
+		return nil
+	}
+	return &goalWire{
+		Objective:   g.Objective,
+		Status:      string(g.Status),
+		Cycles:      g.Cycles,
+		MaxCycles:   g.MaxCycles,
+		Reason:      g.Reason,
+		LastVerdict: g.LastVerdict,
+	}
 }
 
 // jobWire is a malachi extension to get_state and the jobs_changed event:
@@ -309,6 +336,7 @@ func stateOf(s *coding.Session) stateWire {
 		CodeMode:              codeModeOf(s.CodeMode()),
 		MCP:                   mcpOf(s.MCPState()),
 		Jobs:                  jobsOf(s.Jobs()),
+		Goal:                  goalOf(s.Goal()),
 		Tools:                 s.ToolNames(),
 		Role:                  s.Role(),
 	}
@@ -413,6 +441,9 @@ func eventJSON(e any) ([]byte, error) {
 	}
 	if jc, ok := e.(coding.JobsChangedEvent); ok {
 		return json.Marshal(map[string]any{"type": "jobs_changed", "jobs": jobsOf(jc.State)})
+	}
+	if gc, ok := e.(coding.GoalChangedEvent); ok {
+		return json.Marshal(map[string]any{"type": "goal_changed", "goal": goalOf(gc.State)})
 	}
 	if ws, ok := e.(coding.WorkspaceSyncedEvent); ok {
 		return json.Marshal(map[string]any{"type": "workspace_synced", "applied": nonNil(ws.Applied), "commits": ws.Commits,

@@ -73,6 +73,33 @@ func (as *acpSession) event(e any) {
 		as.notice("warning", "A command changed files that run outside the sandbox", e.Notice())
 	case coding.ThinkingLevelChangedEvent, coding.SandboxChangedEvent, coding.CodeModeChangedEvent, coding.PlanModeChangedEvent:
 		as.update(configOptionUpdate{SessionUpdate: "config_option_update", ConfigOptions: as.configOptions()})
+	case coding.GoalReviewEndEvent:
+		switch e.Verdict {
+		case "complete":
+			msg := "Goal complete."
+			if e.Reason != "" {
+				msg = "Goal complete: " + e.Reason
+			}
+			as.notice("info", "Goal complete", msg)
+		case "blocked":
+			msg := "Goal blocked."
+			if e.Reason != "" {
+				msg = "Goal blocked: " + e.Reason
+			}
+			as.notice("warning", "Goal blocked", msg)
+		case "paused":
+			msg := "Goal paused."
+			if e.Reason != "" {
+				msg = "Goal paused: " + e.Reason
+			}
+			as.notice("info", "Goal paused", msg)
+		case "error":
+			msg := "Goal review failed."
+			if e.ErrorMessage != "" {
+				msg = "Goal review failed: " + e.ErrorMessage
+			}
+			as.notice("warning", "Goal review error", msg)
+		}
 	case coding.CompactionStartEvent:
 		if as.sv.clientCaps().Session.Compaction != nil {
 			as.mu.Lock()

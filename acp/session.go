@@ -105,6 +105,59 @@ var errBusy = &Error{Code: codeInvalidRequest, Message: "a prompt is already run
 // prompt runs text and waits for all the work it starts to settle,
 // returning the stop reason.
 func (as *acpSession) prompt(ctx context.Context, text string) (string, error) {
+	return as.runTurn(ctx, func(runCtx context.Context) error {
+		return as.s.Submit(runCtx, text, "")
+	})
+}
+
+// goalCommand handles `/goal` in ACP: status, pause and clear reply at once,
+// while setting or resuming a goal runs an autonomous turn until it settles.
+func (as *acpSession) goalCommand(ctx context.Context, arg string) (string, error) {
+	action, objective, opts, err := coding.ParseGoalCommand(arg)
+	if err != nil {
+		as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock(err.Error())})
+		return stopEndTurn, nil
+	}
+	switch action {
+	case "status":
+		as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock(coding.DescribeGoal(as.s.Goal()))})
+		return stopEndTurn, nil
+	case "pause":
+		if _, err := as.s.PauseGoal("paused by user"); err != nil {
+			as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock("Not paused: " + err.Error())})
+			return stopEndTurn, nil
+		}
+		as.s.Flush()
+		as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock("Goal paused. Use /goal resume to continue or /goal clear to remove it.")})
+		return stopEndTurn, nil
+	case "clear":
+		had := as.s.Goal().Exists()
+		if _, err := as.s.ClearGoal(); err != nil {
+			as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock("Not cleared: " + err.Error())})
+			return stopEndTurn, nil
+		}
+		as.s.Flush()
+		msg := "Goal cleared."
+		if !had {
+			msg = "No goal was set."
+		}
+		as.update(chunkUpdate{SessionUpdate: "agent_message_chunk", Content: textBlock(msg)})
+		return stopEndTurn, nil
+	case "resume":
+		return as.runTurn(ctx, func(runCtx context.Context) error {
+			return as.s.ResumeGoal(runCtx)
+		})
+	case "set":
+		return as.runTurn(ctx, func(runCtx context.Context) error {
+			return as.s.StartGoal(runCtx, objective, opts)
+		})
+	}
+	return stopEndTurn, nil
+}
+
+// runTurn settles project trust, starts a run via start, and waits for its
+// AgentSettledEvent.
+func (as *acpSession) runTurn(ctx context.Context, start func(context.Context) error) (string, error) {
 	as.mu.Lock()
 	if as.turn != nil || as.asking != nil || as.starting {
 		as.mu.Unlock()
@@ -141,7 +194,7 @@ func (as *acpSession) prompt(ctx context.Context, text string) (string, error) {
 	as.mu.Lock()
 	as.turn, as.starting = t, false
 	as.mu.Unlock()
-	if err := as.s.Submit(ctx, text, ""); err != nil {
+	if err := start(ctx); err != nil {
 		as.mu.Lock()
 		as.turn = nil
 		as.mu.Unlock()

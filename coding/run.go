@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/ddombrow/malachi/agent"
 )
@@ -193,7 +195,7 @@ func (s *Session) SubmitRun(ctx context.Context, text, behavior string, opts Run
 	}
 	runCtx := s.startRunLocked(ctx)
 	s.runMu.Unlock()
-	go s.run(runCtx, text, ans)
+	go s.run(runCtx, text, ans, 0)
 	return nil
 }
 
@@ -229,21 +231,38 @@ func (s *Session) PromptRun(ctx context.Context, text string, opts RunOptions) e
 	}
 	runCtx := s.startRunLocked(ctx)
 	s.runMu.Unlock()
-	s.run(runCtx, text, ans)
+	s.run(runCtx, text, ans, 0)
 	return nil
 }
 
 // startRunLocked marks the session running and returns the run's context.
 // Callers hold runMu.
 func (s *Session) startRunLocked(ctx context.Context) context.Context {
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancelCause := context.WithCancelCause(ctx)
+	var stopTimer func() bool
+	var timerDone chan struct{}
 	if d := s.limits.Timeout; d > 0 {
-		var stopTimer context.CancelFunc
-		runCtx, stopTimer = context.WithTimeoutCause(runCtx, d, errRunTimedOut)
-		cancelRun := cancel
-		cancel = func() { stopTimer(); cancelRun() }
+		done := make(chan struct{})
+		var stopOnce sync.Once
+		var stopped bool
+		t := time.AfterFunc(d, func() {
+			cancelCause(errRunTimedOut)
+			close(done)
+		})
+		stopTimer = func() bool {
+			stopOnce.Do(func() { stopped = t.Stop() })
+			return stopped
+		}
+		timerDone = done
+	}
+	cancel := func() {
+		if stopTimer != nil {
+			stopTimer()
+		}
+		cancelCause(context.Canceled)
 	}
 	s.running, s.runCancel, s.runCtx = true, cancel, runCtx
+	s.runAborted, s.runStopTimer, s.runTimerDone = false, stopTimer, timerDone
 	if !s.limits.IsZero() {
 		s.budget.Store(newRunBudget(s.limits))
 	}
@@ -265,23 +284,53 @@ func (s *Session) limitsUsable() error {
 }
 
 // run does the work for one submitted prompt; ans is the answer it asks
-// for, or nil.
-func (s *Session) run(ctx context.Context, text string, ans *answerState) {
+// for, or nil. goalRunGen, when non-zero, is the goal generation that started
+// this run (StartGoal / ResumeGoal); if paused or cleared before the prompt
+// goes out, the run settles without sending it.
+func (s *Session) run(ctx context.Context, text string, ans *answerState, goalRunGen uint64) {
 	budget := s.budget.Load()
+	activeGoalGen := goalRunGen
+	if activeGoalGen == 0 {
+		if res, _ := s.stepGoal(goalEvAttachRun{}); res.applied {
+			activeGoalGen = res.gen
+		}
+	}
 	// The answer spec goes in force (and the last run's answer is
 	// forgotten) whatever happens, so a run that ends early still reports
 	// that it gave none.
 	s.useAnswer(ans)
+	settled := false
 	defer func() {
 		// An early return (aborted, cancelled before it began, or stopped
 		// at a limit) ends the run whatever is queued; Abort keeps the
-		// queue for the next prompt. After a run that settled on its own
-		// this does nothing.
-		s.afterWork() // reported before the run is said to be over
-		s.endRunIfIdle(ctx, true)
+		// queue for the next prompt. Pause an active goal before settling so
+		// frontends observe the paused state alongside AgentSettledEvent.
+		if !settled {
+			s.afterWork() // reported before the run is said to be over
+			for {
+				if budget.stopped(ctx) {
+					s.pauseGoalIfGen(activeGoalGen, "paused: reached "+budget.limitReason(ctx))
+					activeGoalGen = 0
+				} else if s.isRunAborted(ctx) {
+					s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
+					activeGoalGen = 0
+				}
+				if s.endRunIfIdle(ctx, true, activeGoalGen != 0) {
+					break
+				}
+			}
+			_, _ = s.stepGoal(goalEvRunSettled{gen: activeGoalGen})
+			return
+		}
+		_, _ = s.stepGoal(goalEvRunSettled{gen: activeGoalGen})
+		s.afterWork()
+		s.endRunIfIdle(ctx, true, false)
 	}()
 
-	if ctx.Err() != nil {
+	if s.isRunAborted(ctx) {
+		return
+	}
+	if goalRunGen != 0 && !s.goalMatchesActive(goalRunGen) {
 		return
 	}
 	// What changed in the watched files while no command ran is yours, not
@@ -295,7 +344,7 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 	if s.mcp.await(ctx, false) > 0 {
 		s.syncMCPTools()
 	}
-	if ctx.Err() != nil {
+	if s.isRunAborted(ctx) {
 		return
 	}
 	// The VM sees what you changed since the last run.
@@ -307,13 +356,23 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 	// /skill:<name> brings the skill's text in; a skill whose file cannot
 	// be read leaves the prompt as typed, which says so to the model.
 	text, _ = expandSkill(s.Skills().Skills, text)
-	_ = s.Harness.Prompt(ctx, agent.NewUserText(text))
-	compactedAtSettle := false
-	for reminders := 0; ; reminders++ {
+	goalProgress, goalLastMsg := s.goalProgressSnapshot(0)
+	goalStalled := 0
+	if goalRunGen != 0 {
+		newGen, ok := s.promptForGoal(ctx, goalEvBeginInitialPrompt{gen: goalRunGen}, text)
+		if !ok {
+			return
+		}
+		activeGoalGen = newGen
+	} else {
+		_ = s.Harness.Prompt(ctx, agent.NewUserText(text))
+	}
+	compactedThisCycle := false
+	for reminders := 0; ; {
 		// A steer or follow-up queued as the run was finishing would
 		// otherwise wait for the next prompt. Keep going while anything is
 		// queued.
-		for ctx.Err() == nil && !budget.stopped(ctx) {
+		for !s.isRunAborted(ctx) && !budget.stopped(ctx) {
 			if st := s.State(); st.Steering+st.FollowUp == 0 {
 				break
 			}
@@ -321,20 +380,72 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 		}
 		// A run stopped at a limit does nothing more: no reminder, no
 		// compaction, nothing queued. What is queued waits for the next
-		// prompt.
+		// prompt. An active goal is paused so it can be resumed later.
 		if budget.stopped(ctx) {
+			s.pauseGoalIfGen(activeGoalGen, "paused: reached "+budget.limitReason(ctx))
+			return
+		}
+		if s.isRunAborted(ctx) {
+			s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
+			return
+		}
+		// When a persistent session goal is active, run the reviewer pass
+		// before settling (and before answer reminders), injecting a
+		// continuation prompt when more work or verification is needed.
+		if cont, nextPrompt, contGen := s.maybeContinueGoal(ctx, budget, &activeGoalGen, &goalProgress, &goalLastMsg, &goalStalled); cont {
+			if budget.stopped(ctx) {
+				s.pauseGoalIfGen(activeGoalGen, "paused: reached "+budget.limitReason(ctx))
+				return
+			}
+			if s.isRunAborted(ctx) {
+				s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
+				return
+			}
+			if !compactedThisCycle && s.AutoCompactionEnabled() {
+				s.estimateContext()
+				if estimated, threshold, needed := s.NeedsCompaction(); needed {
+					compactedThisCycle = true
+					note := fmt.Sprintf(autoCompactNote, estimated, threshold)
+					_, aborted, _ := s.compactDuring(ctx, CompactionThreshold, note, "")
+					if aborted {
+						s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
+						return
+					}
+					// Snapshot message count after compaction replaced the transcript.
+					goalProgress, goalLastMsg = s.goalProgressSnapshot(0)
+				}
+			}
+			// Recheck and hand off atomically under goalOpMu: PauseGoal or
+			// ClearGoal may have arrived during compaction or right before
+			// prompt injection.
+			if s.isRunAborted(ctx) || budget.stopped(ctx) {
+				continue
+			}
+			compactedThisCycle = false
+			if newGen, ok := s.promptForGoal(ctx, goalEvBeginContinuation{gen: contGen}, nextPrompt); ok {
+				activeGoalGen = newGen
+			}
+			continue
+		}
+		if budget.stopped(ctx) {
+			s.pauseGoalIfGen(activeGoalGen, "paused: reached "+budget.limitReason(ctx))
+			return
+		}
+		if s.isRunAborted(ctx) {
+			s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
 			return
 		}
 		if reminders < AnswerReminders && s.remindToAnswer(ctx) {
+			reminders++
 			continue
 		}
 		// Once the run has no queued work, compact an overgrown transcript
 		// before announcing it settled. Refresh the estimate first: the last
 		// provider measurement predates the assistant's final response.
-		if !compactedAtSettle && ctx.Err() == nil && s.AutoCompactionEnabled() {
+		if !compactedThisCycle && ctx.Err() == nil && s.AutoCompactionEnabled() {
 			s.estimateContext()
 			if estimated, threshold, needed := s.NeedsCompaction(); needed {
-				compactedAtSettle = true
+				compactedThisCycle = true
 				note := fmt.Sprintf(autoCompactNote, estimated, threshold)
 				_, aborted, _ := s.compactDuring(ctx, CompactionThreshold, note, "")
 				if aborted {
@@ -348,17 +459,32 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 		if h := s.hooks; h != nil && h.beforeSettle != nil {
 			h.beforeSettle()
 		}
-		// Settle only if nothing was queued since the look above; checked
-		// and settled under runMu, which Submit queues under.
-		if s.endRunIfIdle(ctx, false) {
+		// A late abort or run limit may have landed during afterWork or
+		// beforeSettle: pause the active goal before settling so the goal
+		// never remains active across a cancelled or limited run.
+		if budget.stopped(ctx) {
+			s.pauseGoalIfGen(activeGoalGen, "paused: reached "+budget.limitReason(ctx))
+			return
+		}
+		if s.isRunAborted(ctx) {
+			s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
+			return
+		}
+		// Settle only if nothing was queued since the look above (and no
+		// late abort/limit arrived while a goal is active); checked and
+		// settled under runMu, which Submit queues under.
+		if s.endRunIfIdle(ctx, false, activeGoalGen != 0) {
+			settled = true
 			return
 		}
 	}
 }
 
 // endRunIfIdle marks the run over and reports true, unless force is false,
-// the run is still live and messages are queued for it. It holds runMu across
-// the check and the change, so Submit cannot queue in between.
+// the run is still live and messages are queued for it, or deferAbortForGoal
+// is true and a late abort or run limit arrived (so the caller pauses the
+// active goal before settling). It holds runMu across the check and the
+// change, so Submit cannot queue in between.
 //
 // It ends only the run whose context ctx is: once that run has ended, a call
 // for it does nothing, even if another run has started since. The run's
@@ -366,30 +492,56 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState) {
 // session idle (State) and then flushes its events receives the settle; so
 // is its AnswerEvent, if it asked for an answer, which says why there is
 // none with noAnswer unless a limit says it.
-func (s *Session) endRunIfIdle(ctx context.Context, force bool) bool {
+func (s *Session) endRunIfIdle(ctx context.Context, force, deferAbortForGoal bool) bool {
 	s.runMu.Lock()
 	if s.runCtx != ctx {
 		s.runMu.Unlock()
 		return true // already ended
 	}
-	if !force && ctx.Err() == nil {
+	if !force && !s.runAborted && ctx.Err() == nil {
 		if steer, follow := s.Harness.Queued(); len(steer)+len(follow) > 0 {
 			s.runMu.Unlock()
 			return false
 		}
 	}
+	// Disarm the timeout timer before checking cancellation/limits so a
+	// deadline cannot expire between the check and settlement: if Stop returns
+	// true the timeout can never fire; if Stop returns false it already fired
+	// and waiting on runTimerDone guarantees errRunTimedOut is set on ctx.
+	if s.runStopTimer != nil {
+		stop, done := s.runStopTimer, s.runTimerDone
+		s.runStopTimer, s.runTimerDone = nil, nil
+		if !stop() && done != nil {
+			<-done
+		}
+	}
+	// Check the live context state (with timer disarmed and Abort synchronized
+	// via s.runAborted under runMu) and atomically report any run limit.
+	abortedOrCancelled := s.runAborted || ctx.Err() != nil
+	timedOut := errors.Is(context.Cause(ctx), errRunTimedOut)
+	b := s.budget.Load()
+	ev, limited, emitLimit := b.tryReport(timedOut, deferAbortForGoal)
+	if deferAbortForGoal && (abortedOrCancelled || limited) {
+		var cancelToFinish context.CancelFunc
+		if s.runAborted && ctx.Err() == nil {
+			cancelToFinish = s.runCancel
+		}
+		s.runMu.Unlock()
+		if cancelToFinish != nil {
+			cancelToFinish()
+		}
+		return false
+	}
 	cancel := s.runCancel
-	s.running, s.runCancel, s.runCtx = false, nil, nil
-	// A limit is reported in the step that ends the run, before its
-	// settle, however late it was reached: a time limit can run out after
-	// the run's last look.
+	s.running, s.runCancel, s.runCtx, s.runAborted = false, nil, nil, false
+	s.budget.Store(nil)
 	var limit *RunLimitReachedEvent
-	if ev, ok := s.budget.Swap(nil).report(ctx); ok {
+	if emitLimit {
 		limit = &ev
 		s.emit(ev)
 	}
-	if ev, ok := s.answerEvent(ctx, limit); ok {
-		s.emit(ev)
+	if aev, ok := s.answerEvent(ctx, limit); ok {
+		s.emit(aev)
 	}
 	s.emit(AgentSettledEvent{})
 	s.runMu.Unlock()
@@ -497,9 +649,21 @@ func (s *Session) finishCompaction(ctx context.Context, reason CompactionReason,
 	}
 	s.emit(end)
 	if heldCtx != nil {
-		go s.run(heldCtx, held, s.baseAnswer)
+		go s.run(heldCtx, held, s.baseAnswer, 0)
 	}
 	return res, aborted, err
+}
+
+// isRunAborted reports whether ctx is cancelled or Abort() has already marked
+// this run aborted under runMu (even before runCancel() has executed).
+func (s *Session) isRunAborted(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	s.runMu.Lock()
+	aborted := s.runCtx == ctx && s.runAborted
+	s.runMu.Unlock()
+	return aborted
 }
 
 // Abort stops whatever the session is doing: a compaction, a run, or both.
@@ -507,6 +671,9 @@ func (s *Session) finishCompaction(ctx context.Context, reason CompactionReason,
 // them.
 func (s *Session) Abort() {
 	s.runMu.Lock()
+	if s.running {
+		s.runAborted = true
+	}
 	runCancel, compactCancel, execCancel := s.runCancel, s.compactCancel, s.execCancel
 	s.runMu.Unlock()
 	if execCancel != nil {

@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,6 +54,72 @@ func TestPrintRunExitsAtALimit(t *testing.T) {
 	defer s.Close()
 	if code := printRun(s, "go", "text", nil); code != exitLimit {
 		t.Fatalf("exit %d, want %d", code, exitLimit)
+	}
+}
+
+func TestPrintRunGoalExits(t *testing.T) {
+	// Completed goal exits 0 and emits goal events in JSON mode.
+	pDone := fake.New(
+		fake.Text("done"),
+		fake.Text(`{"verdict":"complete","reason":"verified"}`),
+	)
+	sDone, err := coding.Open(coding.Options{
+		Cwd: t.TempDir(), Home: t.TempDir(), Settings: &coding.Settings{},
+		Provider: pDone, NoSession: true, Goal: "finish task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sDone.Close()
+	var code int
+	out := stdoutOf(t, func() { code = printRun(sDone, "finish task", "json", nil) })
+	if code != 0 {
+		t.Fatalf("completed goal exit %d, want 0", code)
+	}
+	for _, want := range []string{`"type":"goal_review_start"`, `"type":"goal_review_end"`, `"type":"goal_changed"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("JSON output missing %s:\n%s", want, out)
+		}
+	}
+
+	// Blocked goal exits exitGoalIncomplete (5).
+	pBlocked := fake.New(
+		fake.Text("cannot access prod"),
+		fake.Text(`{"verdict":"blocked","reason":"missing credentials"}`),
+	)
+	sBlocked, err := coding.Open(coding.Options{
+		Cwd: t.TempDir(), Home: t.TempDir(), Settings: &coding.Settings{},
+		Provider: pBlocked, NoSession: true, Goal: "deploy prod",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sBlocked.Close()
+	if code := printRun(sBlocked, "deploy prod", "text", nil); code != exitGoalIncomplete {
+		t.Fatalf("blocked goal exit %d, want %d", code, exitGoalIncomplete)
+	}
+}
+
+func TestGoalFlagRejectedInRPCMode(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "malachi-test")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin, "-mode", "rpc", "-goal", "fix tests")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected error exit for -mode rpc -goal, got 0\n%s", out)
+	}
+	var exitErr *exec.ExitError
+	if !strings.Contains(string(out), "set_goal") {
+		t.Fatalf("stderr did not explain set_goal alternative: %q", string(out))
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		exitErr = ee
+	}
+	if exitErr == nil || exitErr.ExitCode() != 2 {
+		t.Fatalf("exit code = %v, want 2 (output: %q)", err, string(out))
 	}
 }
 

@@ -273,8 +273,12 @@ func (w *workspace) learnIgnored() {
 // whether or not they exist there. A directory found ignored is skipped
 // from then on.
 func (w *workspace) ignored(rels []string) map[string]bool {
+	return w.ignoredCtx(context.Background(), rels)
+}
+
+func (w *workspace) ignoredCtx(ctx context.Context, rels []string) map[string]bool {
 	out := map[string]bool{}
-	if !w.git || len(rels) == 0 {
+	if !w.git || len(rels) == 0 || ctx.Err() != nil {
 		return out
 	}
 	// Ask about each path and the directories holding it, so a directory
@@ -290,11 +294,14 @@ func (w *workspace) ignored(rels []string) map[string]bool {
 	for _, a := range slices.Sorted(maps.Keys(ask)) {
 		in.WriteString(a + "\x00")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", w.real, "check-ignore", "--no-index", "-z", "--stdin")
+	cmd := exec.CommandContext(cmdCtx, "git", "-C", w.real, "check-ignore", "--no-index", "-z", "--stdin")
 	cmd.Stdin = &in
 	res, _ := cmd.Output() // exit 1: none ignored
+	if ctx.Err() != nil {
+		return out
+	}
 	for _, p := range strings.Split(string(res), "\x00") {
 		if p == "" {
 			continue
@@ -326,13 +333,30 @@ func (w *workspace) skipped(rel string) bool {
 // walk records the files and links under root, but for .git directories,
 // skipped paths and hidden ones.
 func (w *workspace) walk(root string) map[string]entry {
+	out, _ := w.walkCtx(context.Background(), root)
+	return out
+}
+
+func (w *workspace) walkCtx(ctx context.Context, root string) (map[string]entry, []string) {
 	out := map[string]entry{}
+	var unreadable []string
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || p == root {
-			return nil
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		rel, _ := filepath.Rel(root, p)
 		rel = filepath.ToSlash(rel)
+		if err != nil {
+			if p == root {
+				unreadable = append(unreadable, ".: "+err.Error())
+			} else if !w.skipped(rel) && !w.hiddenRel(rel) {
+				unreadable = append(unreadable, rel+": "+err.Error())
+			}
+			return nil
+		}
+		if p == root {
+			return nil
+		}
 		if d.IsDir() {
 			if d.Name() == ".git" || w.skip[rel] || w.hiddenRel(rel) {
 				return filepath.SkipDir
@@ -347,7 +371,7 @@ func (w *workspace) walk(root string) map[string]entry {
 		}
 		return nil
 	})
-	return out
+	return out, unreadable
 }
 
 func (w *workspace) hiddenRel(rel string) bool {

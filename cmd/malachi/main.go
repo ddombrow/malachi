@@ -80,6 +80,8 @@ func run() int {
 		toolList    = flag.String("tools", "", `comma-separated built-in tools to offer: read, grep, glob, bash, fetch, edit, write, jobs, git (default: all; "" for none). Code mode's script tool and MCP servers' tools are decided as usual (see -no-mcp), and a script can call only the tools offered`)
 		noMCP       = flag.Bool("no-mcp", false, "start no MCP servers (mcp.json is not read), so the tools offered are only the built-in ones")
 		answerFile  = flag.String("answer-schema", "", `with -p: a JSON Schema file (an object schema) for the run's result; the agent answers through a tool, and the answer, which fits the schema, is printed on stdout as JSON. The file may instead hold {"schema": ..., "tool": ..., "description": ...}`)
+		goalText    = flag.String("goal", "", "autonomous goal objective: keep working until a reviewer confirms completion (or blocked/paused/limit). With -p, uses the prompt if given else the goal itself (exit 5 if blocked or paused); in TUI, sets and starts the goal")
+		goalCycles  = flag.Int("goal-max-cycles", 0, "with -goal: max autonomous continuation cycles before pausing (default from settings, else 25)")
 	)
 	var readable, envNames, vmSetup stringList
 	execMode := flag.Bool("exec", false, "run the command after -- under malachi's sandbox, without a model, and exit with its status (122: it succeeded in a VM, but changes were held; 124: timed out, 125: could not run it, 126: could not start it, 128+n: killed by signal n, 130: interrupted). It gets a private TMPDIR; the shared temp directories are read-only to it. With -sandbox vm it runs in a VM on a clone of the project, whose changes come back as a session's do. Takes -cwd, -sandbox (on or vm), -network, -loopback, -readable, -env and -timeout (default 10m)")
@@ -203,8 +205,8 @@ func run() int {
 	if *mode == "acp" {
 		// The editor opens sessions, each in its own directory; nothing is
 		// opened here, and stdout carries only the protocol.
-		if *printMode || *cont || *resume != "" || *noSession || len(positional) > 0 {
-			fmt.Fprintln(os.Stderr, "malachi: -mode acp takes no prompt, -p, -c, -resume or -no-session: the editor opens and resumes sessions")
+		if *printMode || *cont || *resume != "" || *noSession || *goalText != "" || *goalCycles != 0 || len(positional) > 0 {
+			fmt.Fprintln(os.Stderr, "malachi: -mode acp takes no prompt, -p, -c, -resume, -no-session or -goal: the editor opens and resumes sessions")
 			return 2
 		}
 		role, tools, err := roleAndTools(*roleFile, *toolList)
@@ -276,9 +278,24 @@ func run() int {
 		}
 	}
 
+	if *mode == "rpc" && (*goalText != "" || *goalCycles != 0) {
+		fmt.Fprintln(os.Stderr, "malachi: -goal and -goal-max-cycles do not apply with -mode rpc; use the set_goal RPC command (with start: true) instead")
+		return 2
+	}
+	if *goalCycles < 0 {
+		fmt.Fprintln(os.Stderr, "malachi: -goal-max-cycles cannot be negative")
+		return 2
+	}
+	if *goalCycles > 0 && strings.TrimSpace(*goalText) == "" {
+		fmt.Fprintln(os.Stderr, "malachi: -goal-max-cycles applies with -goal")
+		return 2
+	}
+
 	s, err := coding.Open(coding.Options{
 		Settings:      settings,
 		Limits:        limits,
+		Goal:          *goalText,
+		GoalMaxCycles: *goalCycles,
 		Cwd:           *cwd,
 		Model:         *model,
 		ThinkingLevel: *thinking,
@@ -350,6 +367,9 @@ func run() int {
 
 	prompt := strings.Join(positional, " ")
 	if *printMode {
+		if prompt == "" && strings.TrimSpace(*goalText) != "" {
+			prompt = strings.TrimSpace(*goalText)
+		}
 		if prompt == "" {
 			data, err := io.ReadAll(os.Stdin)
 			if err != nil {
@@ -359,10 +379,13 @@ func run() int {
 			prompt = strings.TrimSpace(string(data))
 		}
 		if prompt == "" {
-			fmt.Fprintln(os.Stderr, "malachi: -p needs a prompt argument or stdin")
+			fmt.Fprintln(os.Stderr, "malachi: -p needs a prompt argument, -goal, or stdin")
 			return 2
 		}
 		return printRun(s, prompt, *mode, answer)
+	}
+	if prompt == "" && strings.TrimSpace(*goalText) != "" {
+		prompt = strings.TrimSpace(*goalText)
 	}
 
 	if err := tui.Run(s, prompt); err != nil {
@@ -474,6 +497,27 @@ func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec)
 				encode(ae)
 			}
 		}
+		if gc, ok := e.(coding.GoalChangedEvent); ok {
+			if mode == "json" {
+				encode(gc)
+			}
+		}
+		if grs, ok := e.(coding.GoalReviewStartEvent); ok {
+			if mode == "json" {
+				encode(grs)
+			} else if grs.MaxCycles > 0 {
+				fmt.Fprintf(os.Stderr, "malachi: reviewing goal (cycle %d/%d)…\n", grs.Cycle, grs.MaxCycles)
+			} else {
+				fmt.Fprintf(os.Stderr, "malachi: reviewing goal (cycle %d)…\n", grs.Cycle)
+			}
+		}
+		if gre, ok := e.(coding.GoalReviewEndEvent); ok {
+			if mode == "json" {
+				encode(gre)
+			} else if line := goalReviewNotice(gre); line != "" {
+				fmt.Fprintln(os.Stderr, line)
+			}
+		}
 		if line := compactionNotice(e); line != "" {
 			fmt.Fprintln(os.Stderr, line)
 		}
@@ -538,6 +582,9 @@ func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec)
 		fmt.Fprintf(os.Stderr, "malachi: %s: %s\n", last.StopReason, last.ErrorMessage)
 		return 1
 	}
+	if g := s.Goal(); g.Exists() && (g.Status == coding.GoalBlocked || g.Status == coding.GoalPaused) {
+		return exitGoalIncomplete
+	}
 	return 0
 }
 
@@ -550,6 +597,48 @@ const exitLimit = 3
 // limit, an error, an agent that would not give one. With an answer the
 // status is 0, even when a limit was reached.
 const exitNoAnswer = 4
+
+// exitGoalIncomplete is print mode's exit status when a -goal run settled
+// without completing (blocked, stalled, reviewer error, or max cycles reached).
+const exitGoalIncomplete = 5
+
+func goalReviewNotice(ev coding.GoalReviewEndEvent) string {
+	switch ev.Verdict {
+	case "complete":
+		if ev.Reason != "" {
+			return "malachi: goal complete: " + ev.Reason
+		}
+		return "malachi: goal complete"
+	case "blocked":
+		if ev.Reason != "" {
+			return "malachi: goal blocked: " + ev.Reason
+		}
+		return "malachi: goal blocked"
+	case "paused":
+		if ev.Reason != "" {
+			return "malachi: goal paused: " + ev.Reason
+		}
+		return "malachi: goal paused"
+	case "aborted":
+		return "malachi: goal review aborted"
+	case "error":
+		if ev.ErrorMessage != "" {
+			return "malachi: goal review error: " + ev.ErrorMessage
+		}
+		return "malachi: goal review error"
+	case "continue":
+		msg := fmt.Sprintf("malachi: goal review (%d", ev.Cycle)
+		if ev.MaxCycles > 0 {
+			msg += fmt.Sprintf("/%d", ev.MaxCycles)
+		}
+		msg += "): continuing"
+		if ev.Reason != "" {
+			msg += " — " + ev.Reason
+		}
+		return msg
+	}
+	return ""
+}
 
 // compactionNotice is what print mode says on stderr about an automatic
 // compaction, which Prompt runs after a turn that leaves the conversation
