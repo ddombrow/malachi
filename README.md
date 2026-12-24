@@ -76,6 +76,7 @@ bin/malachi -list-models         # models the provider serves right now
 bin/malachi -list-models -model-type embedding   # every keyed provider's embedding models (or chat, decision)
 bin/malachi -mode rpc            # headless: JSON commands in, events out (see RPC mode)
 bin/malachi -mode acp            # serve an editor over ACP (see Editors)
+bin/malachi -list-sessions       # this directory's sessions, newest first (-cwd: another's)
 bin/malachi -resume 2026-11      # resume a session by file path or name prefix
 bin/malachi -p "..." -no-session # don't save this run's session to disk
 bin/malachi -cwd ~/src/other     # work in another directory

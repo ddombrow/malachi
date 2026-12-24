@@ -263,7 +263,22 @@ func TestListSessionsCountsAndTitles(t *testing.T) {
 	}
 }
 
-// relativeTime follows the spec's rules for "now" at 2026-12-23 15:00 local.
+// A session with no messages has nothing to resume, and what a prompt holds
+// besides text does not reach the terminal.
+func TestListSessionsEmptyAndControlCharacters(t *testing.T) {
+	home, p := t.TempDir(), listSessProject(t)
+	dir := coding.SessionsDir(home, p)
+	coloured := "2026-12-23T10-00-00_aaaaaaaa"
+	listSessWrite(t, dir, coloured, time.Hour, listSessUser("a \x1b[31mred\x1b[0m word\u009b2J\x07"))
+	listSessWrite(t, dir, "2026-12-23T11-00-00_bbbbbbbb", time.Minute, listSessEntry("session_info", map[string]any{"cwd": "/x"}))
+
+	r := listSessRun(t, home, "", "-list-sessions", "-cwd", p)
+	if want := coloured + "   1 hour ago   1 message   a [31mred [0m word 2J\n"; r.code != 0 || r.stdout != want {
+		t.Fatalf("exit %d, stdout %q, want %q", r.code, r.stdout, want)
+	}
+}
+
+// Under 24 hours it is hours, also across midnight; "yesterday" starts there.
 func TestRelativeTime(t *testing.T) {
 	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.Local)
 	at := func(day, hour, min, sec int) time.Time {
@@ -277,7 +292,11 @@ func TestRelativeTime(t *testing.T) {
 		{at(23, 14, 20, 0), "40 minutes ago"},
 		{at(23, 14, 0, 0), "1 hour ago"},
 		{at(23, 12, 0, 0), "3 hours ago"},
-		{at(22, 23, 0, 0), "yesterday"},
+		{at(22, 23, 0, 0), "16 hours ago"},
+		{at(22, 15, 0, 1), "23 hours ago"},
+		{at(22, 15, 0, 0), "yesterday"},
+		{at(22, 0, 0, 0), "yesterday"},
+		{at(21, 23, 0, 0), "1 day ago"},
 		{at(21, 10, 0, 0), "2 days ago"},
 		{at(10, 10, 0, 0), "2026-12-10"},
 		{now.Add(5 * time.Minute), "just now"},
