@@ -4,6 +4,7 @@ package fake
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"iter"
 	"sync"
 
@@ -103,5 +104,13 @@ func Thinking(thinking, text string) Script {
 func Fail(message string) Script {
 	return func(_ context.Context, _ agent.Request, b *ai.Builder) {
 		b.Error(agent.StopError, message)
+	}
+}
+
+// Break writes text, then loses the connection.
+func Break(text string) Script {
+	return func(_ context.Context, _ agent.Request, b *ai.Builder) {
+		b.Text(text)
+		b.Broken(io.ErrUnexpectedEOF)
 	}
 }

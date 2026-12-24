@@ -55,6 +55,16 @@ type LoopConfig struct {
 	// It is called only for an errored attempt and only while the run is not
 	// already cancelled, so a cancelled run is never revived here.
 	RecoverOverflow func(ctx context.Context, req Request, failed *AssistantMessage) (retry Request, history []Message, ok bool)
+
+	// RetryStream decides whether to send a failed call's request again,
+	// waiting first as long as it sees fit. attempt counts the retries of
+	// this call, from 1. The failed reply stays in the transcript, where
+	// WithoutRetried leaves it out of later requests; its tool calls never
+	// run. A retry is not a turn: neither MaxTurns nor Budget sees it.
+	//
+	// Like RecoverOverflow, which is asked first, it is called only for an
+	// errored attempt and only while the run is not cancelled.
+	RetryStream func(ctx context.Context, failed *AssistantMessage, attempt int) bool
 }
 
 // BudgetDecision is what LoopConfig.Budget says about the next provider call.
@@ -174,18 +184,29 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 				req = cfg.PrepareRequest(req)
 			}
 			assistant := streamAssistant(ctx, cfg, req, emit)
-			// One retry, and only when recovery asks for it: it has already
-			// decided whether the failure was the context running out, so a
-			// provider error that compaction cannot fix is not retried here.
-			if cfg.RecoverOverflow != nil && assistant.StopReason == StopError && ctx.Err() == nil {
-				if retry, history, ok := cfg.RecoverOverflow(ctx, req, assistant); ok {
-					// The failed turn was emitted and persisted like any other
-					// turn, so it stays in the transcript; the history recovery
-					// returns already accounts for it.
-					messages = history
-					newMessages = append(newMessages, assistant)
-					assistant = streamAssistant(ctx, cfg, retry, emit)
+			// A failed attempt was emitted and persisted like any other
+			// message, so it stays in the transcript when the call is retried.
+			recovered := false
+			for attempt := 1; assistant.StopReason == StopError && ctx.Err() == nil; {
+				// Overflow recovery retries once, and only when it asks to: it
+				// decides whether the failure was the context running out.
+				if cfg.RecoverOverflow != nil && !recovered {
+					if retry, history, ok := cfg.RecoverOverflow(ctx, req, assistant); ok {
+						recovered = true
+						// The history it returns already has the failed attempt.
+						req, messages = retry, history
+						newMessages = append(newMessages, assistant)
+						assistant = streamAssistant(ctx, cfg, req, emit)
+						continue
+					}
 				}
+				if cfg.RetryStream == nil || !cfg.RetryStream(ctx, assistant, attempt) {
+					break
+				}
+				attempt++
+				messages = append(messages, assistant)
+				newMessages = append(newMessages, assistant)
+				assistant = streamAssistant(ctx, cfg, req, emit)
 			}
 			messages = append(messages, assistant)
 			newMessages = append(newMessages, assistant)
@@ -224,12 +245,29 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 	return finish()
 }
 
-// ProviderContext returns the replayable transcript: empty failed/aborted
-// assistant turns are dropped (providers reject empty assistant messages)
-// and tool call/result pairing is repaired.
+// WithoutRetried returns messages without the failed replies whose call was
+// retried: those directly followed by another reply. What such a reply had
+// written when it died, the next one replaces.
+func WithoutRetried(messages []Message) []Message {
+	out := make([]Message, 0, len(messages))
+	for i, m := range messages {
+		if a, ok := m.(*AssistantMessage); ok && a.StopReason == StopError && i+1 < len(messages) {
+			if _, retried := messages[i+1].(*AssistantMessage); retried {
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// ProviderContext returns the replayable transcript: failed replies that
+// were retried and empty failed/aborted assistant turns are dropped
+// (providers reject empty assistant messages) and tool call/result pairing
+// is repaired.
 func ProviderContext(messages []Message) []Message {
 	out := make([]Message, 0, len(messages))
-	for _, m := range messages {
+	for _, m := range WithoutRetried(messages) {
 		if a, ok := m.(*AssistantMessage); ok && len(a.Content) == 0 &&
 			(a.StopReason == StopError || a.StopReason == StopAborted) {
 			continue

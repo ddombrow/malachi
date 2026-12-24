@@ -559,6 +559,8 @@ type runHooks struct {
 	// afterCompactionState runs once a compaction has given back the
 	// session, before its end is reported.
 	afterCompactionState func()
+	// retryDelay replaces the wait before a dead stream is retried.
+	retryDelay func(attempt int) time.Duration
 }
 
 // Compact replaces the conversation's prefix with a summary the model writes,

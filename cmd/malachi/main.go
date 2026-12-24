@@ -491,6 +491,13 @@ func printRun(s *coding.Session, prompt, mode string, answer *coding.AnswerSpec)
 				encode(rl)
 			}
 		}
+		if sr, ok := e.(coding.StreamRetryEvent); ok {
+			if mode == "json" {
+				encode(sr)
+			} else {
+				fmt.Fprintf(os.Stderr, "malachi: %s: %s\n", sr.Error, sr.Notice())
+			}
+		}
 		if ae, ok := e.(coding.AnswerEvent); ok {
 			answered = &ae
 			if mode == "json" {

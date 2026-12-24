@@ -324,8 +324,7 @@ func parseResponsesStream(ctx context.Context, body io.Reader, b *ai.Builder) {
 			if ctx.Err() != nil {
 				b.Error(agent.StopAborted, "Operation aborted")
 			} else {
-				diagnoseNetwork(b, err)
-				b.Error(agent.StopError, "stream read: "+err.Error())
+				b.Broken(err)
 			}
 			return
 		}
@@ -435,5 +434,5 @@ func parseResponsesStream(ctx context.Context, body io.Reader, b *ai.Builder) {
 		b.Error(agent.StopAborted, "Operation aborted")
 		return
 	}
-	b.Error(agent.StopError, "Provider stream ended before completion")
+	b.Broken(io.EOF)
 }

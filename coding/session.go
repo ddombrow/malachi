@@ -620,6 +620,7 @@ func Open(opts Options) (_ *Session, err error) {
 		SessionID:       sessionID,
 		PrepareRequest:  s.preparer.prepare,
 		RecoverOverflow: s.recoverOverflow,
+		RetryStream:     s.retryStream,
 		Budget:          func() agent.BudgetDecision { return s.budget.Load().decide() },
 		BeforeToolCall: func(ctx context.Context, c *agent.ToolCall) (bool, string) {
 			return s.budget.Load().allowTool(ctx, c)

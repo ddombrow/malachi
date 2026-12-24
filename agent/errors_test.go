@@ -44,6 +44,10 @@ func TestClassify(t *testing.T) {
 		{"stream rate limit code", failed("Provider stream error", stream("rate_limit_exceeded", "slow down")), ErrorRateLimit},
 		{"stream context code", failed("Provider stream error", stream("context_length_exceeded", "")), ErrorContextLimit},
 		{"stream overloaded type", failed("Provider stream error", stream("overloaded_error", "Overloaded")), ErrorServer},
+		{"stream broken", failed("stream read", Diagnostic{Type: DiagnosticStreamBroken,
+			Error: &DiagnosticError{Name: "NetworkError", Message: "unexpected EOF"}}), ErrorNetwork},
+		{"stream status code", failed("Provider stream error", Diagnostic{Type: DiagnosticStreamError,
+			Error: &DiagnosticError{Message: "upstream went away", Code: float64(502)}}), ErrorServer},
 		{"no diagnostics, size in text", failed("maximum context length is 128000 tokens"), ErrorContextLimit},
 		{"nothing to go on", failed("something broke"), ErrorUnknown},
 	}

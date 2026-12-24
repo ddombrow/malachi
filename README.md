@@ -177,6 +177,22 @@ what malachi would have said on stderr, and `error` why it could not run.
 malachi -exec -json -sandbox vm -vm-volume-key slot-3 -- go test ./... | jq .status
 ```
 
+### Dropped replies
+
+When a model's reply dies partway (the connection drops, or the provider
+reports an overload or a server error in the middle of it), malachi makes the
+call again, up to 5 times, waiting 2, 4, 8, 16 and then 30 seconds. The same
+goes for the summaries of a compaction and for goal reviews. The partial reply
+stays in the session file but is not sent to the model again, and none of the
+tools it was calling run. With `-p`, what it had written is already on stdout,
+so the reply appears again after it, with a note on stderr between them;
+`-mode json` and RPC mode send a `stream_retry` event. A retry is not a turn,
+but its cost counts, a run at its cost limit is not retried, and the time limit
+and `esc` end the wait.
+
+A request refused before any reply (a bad key, an exhausted plan) is not
+retried this way: providers retry the refusals worth retrying on their own.
+
 ### Run limits
 
 Headless runs (`-p` and `-mode rpc`) can be given a budget, so an unattended
@@ -345,6 +361,8 @@ that run outside the sandbox, such as `.envrc` or the `Makefile`; carries
 `dir` and `changes`, each `added`, `changed` or `removed` and a path),
 `run_limit_reached` (a run stopped at one of its
 [limits](#run-limits); carries `limit`, `message`, `limits` and `spent`),
+`stream_retry` (a model call [died partway](#dropped-replies) and will be made
+again; carries `attempt`, `maxAttempts`, `delayMs` and `errorMessage`),
 `answer` (the [answer](#structured-answers) of a run that asked for one, or
 why there is none) and `agent_settled` (all work for a prompt is done).
 

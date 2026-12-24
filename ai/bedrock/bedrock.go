@@ -346,8 +346,7 @@ func parseStream(ctx context.Context, body io.Reader, b *ai.Builder) {
 			if ctx.Err() != nil {
 				b.Error(agent.StopAborted, "Operation aborted")
 			} else {
-				diagnoseNetwork(b, err)
-				b.Error(agent.StopError, "stream read: "+err.Error())
+				b.Broken(err)
 			}
 			return
 		}
@@ -367,7 +366,7 @@ func parseStream(ctx context.Context, body io.Reader, b *ai.Builder) {
 			}
 			// Recorded as the HTTP status the exception stands for, so the
 			// classification matches a refusal before the stream.
-			diagnose(b, agent.DiagnosticHTTPError, kind, kind+": "+text, exceptionStatus(kind))
+			diagnose(b, agent.DiagnosticStreamError, kind, kind+": "+text, exceptionStatus(kind))
 			b.Error(agent.StopError, "Provider stream error: "+kind+": "+text)
 			return
 		}
@@ -423,7 +422,7 @@ func parseStream(ctx context.Context, body io.Reader, b *ai.Builder) {
 	}
 	switch stop {
 	case "":
-		b.Error(agent.StopError, "Provider stream ended before completion")
+		b.Broken(io.EOF)
 	case "end_turn", "stop_sequence":
 		b.Done(agent.StopStop)
 	case "tool_use":

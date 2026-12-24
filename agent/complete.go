@@ -17,7 +17,7 @@ type Completion struct {
 	// order. Pass them as history to continue the conversation.
 	Messages []Message
 	// Usage is summed over every model call in the run, including a call
-	// that failed and was retried after overflow recovery.
+	// that failed and was retried.
 	Usage Usage
 	// Calls is how many times the provider was called.
 	Calls int

@@ -750,22 +750,9 @@ func (s *Session) callGoalReviewer(ctx context.Context, provider agent.Provider,
 		MaxTokens:     goalReviewOutputTokens,
 	}
 	var out strings.Builder
-	for ev := range provider.Stream(ctx, req) {
-		switch e := ev.(type) {
-		case *agent.TextDelta:
-			out.WriteString(e.Delta)
-		case *agent.AssistantDone:
-			s.budget.Load().addUsage(e.Message.Usage)
-		case *agent.AssistantError:
-			if e.Error != nil {
-				s.budget.Load().addUsage(e.Error.Usage)
-			}
-			msg := "the provider failed"
-			if e.Error != nil && e.Error.ErrorMessage != "" {
-				msg = e.Error.ErrorMessage
-			}
-			return "", errors.New(msg)
-		}
+	_, err := s.streamRetrying(ctx, provider, req, func(delta string) { out.WriteString(delta) }, out.Reset)
+	if err != nil {
+		return "", err
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err

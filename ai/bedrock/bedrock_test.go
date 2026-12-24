@@ -271,7 +271,7 @@ func TestFailuresAndStops(t *testing.T) {
 		{200, join(ev("contentBlockDelta", `{"delta":{"text":"x"}}`), ev("messageStop", `{"stopReason":"model_context_window_exceeded"}`)), agent.ErrorContextLimit, agent.StopError},
 		{200, join(ev("contentBlockDelta", `{"delta":{"text":"x"}}`), ev("messageStop", `{"stopReason":"max_tokens"}`)), agent.ErrorNone, agent.StopLength},
 		{200, join(ev("contentBlockDelta", `{"delta":{"text":"x"}}`), ev("messageStop", `{"stopReason":"end_turn"}`)), agent.ErrorNone, agent.StopStop},
-		{200, ev("contentBlockDelta", `{"delta":{"text":"x"}}`), agent.ErrorUnknown, agent.StopError},
+		{200, ev("contentBlockDelta", `{"delta":{"text":"x"}}`), agent.ErrorNetwork, agent.StopError},
 	} {
 		srv := server(t, tc.status, tc.body, nil)
 		msg := run(New(Config{BaseURL: srv.URL, MaxRetries: -1}), agent.Request{Model: claude, Messages: []agent.Message{agent.NewUserText("hi")}})

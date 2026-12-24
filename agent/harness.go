@@ -39,6 +39,8 @@ type HarnessConfig struct {
 	PrepareRequest RequestPreparer
 	// RecoverOverflow rebuilds and retries a request that failed on context.
 	RecoverOverflow func(ctx context.Context, req Request, failed *AssistantMessage) (Request, []Message, bool)
+	// RetryStream: see LoopConfig.RetryStream.
+	RetryStream func(ctx context.Context, failed *AssistantMessage, attempt int) bool
 }
 
 // Listener receives every event of every run, synchronously and in order,
@@ -215,6 +217,7 @@ func (h *Harness) run(parent context.Context, prompts []Message) error {
 		AfterToolCall:       cfg.AfterToolCall,
 		PrepareRequest:      cfg.PrepareRequest,
 		RecoverOverflow:     cfg.RecoverOverflow,
+		RetryStream:         cfg.RetryStream,
 	}
 	Run(ctx, loopCfg, h.Messages(), prompts, h.dispatch)
 
@@ -246,7 +249,8 @@ func (h *Harness) emitRepairs() {
 }
 
 // interruptedToolResults returns synthetic error results for every tool call
-// in the transcript that has no result.
+// in the transcript that has no result. Those of a reply that was retried
+// need none: the reply is not sent again.
 func (h *Harness) interruptedToolResults() []Message {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -257,7 +261,7 @@ func (h *Harness) interruptedToolResults() []Message {
 		}
 	}
 	var out []Message
-	for _, m := range h.messages {
+	for _, m := range WithoutRetried(h.messages) {
 		a, ok := m.(*AssistantMessage)
 		if !ok {
 			continue

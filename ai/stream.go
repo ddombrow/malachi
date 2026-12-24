@@ -5,6 +5,9 @@ package ai
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"strings"
 
 	"github.com/ddombrow/malachi/agent"
@@ -218,6 +221,28 @@ func (b *Builder) Error(reason agent.StopReason, message string) {
 	b.msg.ErrorMessage = message
 	b.done = true
 	b.emit(&agent.AssistantError{Reason: reason, Error: b.msg.Clone()})
+}
+
+// Broken ends a stream that died before the reply was complete: err is what
+// reading it failed with, or io.EOF if it just ended.
+func (b *Builder) Broken(err error) {
+	if b.done {
+		return
+	}
+	name, text := "NetworkError", "stream read: "+err.Error()
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		name = agent.DiagnosticNameTimeout
+	}
+	if err == io.EOF {
+		text = "Provider stream ended before completion"
+	}
+	b.msg.Diagnostics = append(b.msg.Diagnostics, agent.Diagnostic{
+		Type:      agent.DiagnosticStreamBroken,
+		Timestamp: agent.NowMillis(),
+		Error:     &agent.DiagnosticError{Name: name, Message: err.Error()},
+	})
+	b.Error(agent.StopError, text)
 }
 
 func isText(c agent.Content) bool     { _, ok := c.(*agent.TextContent); return ok }

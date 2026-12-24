@@ -18,7 +18,8 @@ import (
 type RunLimits struct {
 	// MaxTurns caps the model calls that answer the run. The last one is
 	// sent without tools, so the model answers with what it has gathered.
-	// Compaction summaries are not turns; their cost still counts.
+	// Compaction summaries are not turns, nor is sending a call again after
+	// its stream died; their cost still counts.
 	MaxTurns int
 	// MaxToolCalls caps the tool calls that run. Calls past it are refused
 	// with a result telling the model so, and it gets one more turn,
@@ -301,6 +302,16 @@ func (b *runBudget) addUsage(u agent.Usage) {
 	if u.Cost.Total == 0 && u.TotalTokens > 0 {
 		b.spent.Unpriced++
 	}
+}
+
+// overCost reports that the run has reached its cost limit.
+func (b *runBudget) overCost() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.limits.MaxCostUSD > 0 && b.spent.CostUSD >= b.limits.MaxCostUSD
 }
 
 // stopped reports that the run must do no more work: a limit was reached,

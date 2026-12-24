@@ -100,6 +100,8 @@ func (as *acpSession) event(e any) {
 			}
 			as.notice("warning", "Goal review error", msg)
 		}
+	case coding.StreamRetryEvent:
+		as.notice("warning", "The model call failed partway", e.Error+": "+e.Notice())
 	case coding.CompactionStartEvent:
 		if as.sv.clientCaps().Session.Compaction != nil {
 			as.mu.Lock()

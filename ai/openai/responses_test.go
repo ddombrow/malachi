@@ -258,7 +258,7 @@ func TestResponsesFailuresBecomeErrorMessages(t *testing.T) {
 		responsesSSE(map[string]any{"type": "response.failed", "response": map[string]any{"error": map[string]any{"message": "overloaded"}}}): {"overloaded", agent.ErrorServer},
 		responsesSSE(map[string]any{"type": "error", "message": "rate limited"}):                                                              {"rate limited", agent.ErrorRateLimit},
 		responsesSSE(map[string]any{"type": "error", "code": "context_length_exceeded", "message": "input exceeds the limit"}):                {"exceeds the limit", agent.ErrorContextLimit},
-		responsesSSE(map[string]any{"type": "response.output_text.delta", "delta": "par"}):                                                    {"ended before completion", agent.ErrorUnknown},
+		responsesSSE(map[string]any{"type": "response.output_text.delta", "delta": "par"}):                                                    {"ended before completion", agent.ErrorNetwork},
 	}
 	for stream, want := range cases {
 		g := &gateway{responses: stream}

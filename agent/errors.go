@@ -12,13 +12,16 @@ const (
 	// DiagnosticHTTPError is a non-2xx response before any stream began.
 	// Error.Code holds the HTTP status and Error.Message the response body.
 	DiagnosticHTTPError = "http_error"
-	// DiagnosticNetworkError is a transport failure: no response, or a stream
-	// that broke mid-read. Error.Name is DiagnosticNameTimeout when the
-	// failure was a timeout.
+	// DiagnosticNetworkError is a transport failure that left no response.
+	// Error.Name is DiagnosticNameTimeout when the failure was a timeout.
 	DiagnosticNetworkError = "network_error"
+	// DiagnosticStreamBroken is a stream that broke mid-read, or ended before
+	// the provider said the reply was complete. Error.Name is as for
+	// DiagnosticNetworkError.
+	DiagnosticStreamBroken = "stream_broken"
 	// DiagnosticStreamError is an error the provider reported inside an
 	// otherwise successful stream. Error.Code holds the provider's own error
-	// code or type, when it gave one.
+	// code or type, or the HTTP status it stands for, when it gave one.
 	DiagnosticStreamError = "stream_error"
 	// DiagnosticMaxTurns marks the message the loop adds when a run reaches
 	// LoopConfig.MaxTurns. No provider was called for it.
@@ -80,6 +83,21 @@ func (k ErrorKind) Retryable() bool {
 	return false
 }
 
+// StreamDied reports that a reply failed after the provider had accepted the
+// request, for a reason that sending it again may get past. Failures before
+// that are not included: providers retry those themselves.
+func StreamDied(m *AssistantMessage) bool {
+	if !Classify(m).Retryable() {
+		return false
+	}
+	for _, d := range m.Diagnostics {
+		if d.Type == DiagnosticStreamBroken || d.Type == DiagnosticStreamError {
+			return true
+		}
+	}
+	return false
+}
+
 // Classify reports why an assistant message failed, or ErrorNone if it did
 // not. It reads the diagnostics providers record, and falls back to the error
 // text only when a provider recorded none.
@@ -108,12 +126,16 @@ func Classify(m *AssistantMessage) ErrorKind {
 		switch d.Type {
 		case DiagnosticHTTPError:
 			kind = classifyHTTP(statusCode(d.Error.Code), d.Error.Message)
-		case DiagnosticNetworkError:
+		case DiagnosticNetworkError, DiagnosticStreamBroken:
 			kind = ErrorNetwork
 			if d.Error.Name == DiagnosticNameTimeout {
 				kind = ErrorTimeout
 			}
 		case DiagnosticStreamError:
+			if status := statusCode(d.Error.Code); status >= 400 {
+				kind = classifyHTTP(status, d.Error.Message)
+				break
+			}
 			code, _ := d.Error.Code.(string)
 			kind = classifyText(code + " " + d.Error.Message)
 		}

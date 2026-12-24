@@ -702,6 +702,11 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		return m.print(func(r *renderer) string {
 			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
 		})
+	case coding.StreamRetryEvent:
+		if m.phase != "" || m.goalReviewing {
+			return m.printDim(ev.Error + " — " + ev.Notice())
+		}
+		return m.printDim(ev.Notice()) // the failed reply above shows the error
 	case coding.CompactionStartEvent:
 		m.phaseReason, m.phaseStart = ev.Reason, time.Now()
 		m.phase = compactionHead(ev.Reason)

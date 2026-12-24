@@ -322,30 +322,16 @@ func (s *Session) summarizeOnce(ctx context.Context, provider agent.Provider, mo
 		MaxTokens:     maxTokens,
 	}
 	var out strings.Builder
-	var usage agent.Usage
-	var stop agent.StopReason
-	for ev := range provider.Stream(ctx, req) {
-		switch e := ev.(type) {
-		case *agent.TextDelta:
-			out.WriteString(e.Delta)
-			if progress != nil {
-				progress(out.Len())
-			}
-		case *agent.AssistantDone:
-			usage, stop = e.Message.Usage, e.Message.StopReason
-			s.budget.Load().addUsage(usage) // a summary written in a run costs the run
-		case *agent.AssistantError:
-			if e.Error != nil {
-				s.budget.Load().addUsage(e.Error.Usage)
-			}
-			msg := "the provider failed"
-			if e.Error != nil && e.Error.ErrorMessage != "" {
-				msg = e.Error.ErrorMessage
-			}
-			return "", usage, stop, fmt.Errorf("compact: %s", msg)
+	done, err := s.streamRetrying(ctx, provider, req, func(delta string) {
+		out.WriteString(delta)
+		if progress != nil {
+			progress(out.Len())
 		}
+	}, out.Reset)
+	if err != nil {
+		return "", agent.Usage{}, "", fmt.Errorf("compact: %w", err)
 	}
-	return strings.TrimSpace(out.String()), usage, stop, nil
+	return strings.TrimSpace(out.String()), done.Usage, done.StopReason, nil
 }
 
 // compactBoundary picks where the retained tail begins: far enough back that
@@ -415,7 +401,7 @@ type summarizerEntry struct{ role, text string }
 func summarizerView(messages []agent.Message) []summarizerEntry {
 	var out []summarizerEntry
 	calls := map[string]*agent.ToolCall{}
-	for _, m := range messages {
+	for _, m := range agent.WithoutRetried(messages) {
 		var e summarizerEntry
 		switch m := m.(type) {
 		case *agent.UserMessage:
