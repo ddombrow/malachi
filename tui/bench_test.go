@@ -58,3 +58,35 @@ func BenchmarkKeypress(b *testing.B) {
 		_ = m.View()
 	}
 }
+
+// A resize wraps every block again: the one redraw that does grow with the
+// transcript.
+func BenchmarkResize(b *testing.B) {
+	m := benchModel(b, 300)
+	width := 120
+	for b.Loop() {
+		width = 220 - width // 100, 120, 100, ...
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+		_ = m.View()
+	}
+}
+
+// Drawing a patch: parsing it, highlighting it, and marking the words that
+// changed within a line.
+func BenchmarkDiffView(b *testing.B) {
+	var patch strings.Builder
+	for f := range 5 {
+		fmt.Fprintf(&patch, "diff --git a/f%d.go b/f%d.go\n--- a/f%d.go\n+++ b/f%d.go\n", f, f, f, f)
+		for h := range 10 {
+			at := h*20 + 1
+			fmt.Fprintf(&patch, "@@ -%d,4 +%d,4 @@ func f%d()\n \tx := %d\n-\treturn fmt.Sprint(x, \"old\", %d)\n+\treturn fmt.Sprint(x, \"new\", %d)\n }\n \n", at, at, h, h, h, h+1)
+		}
+	}
+	src := patch.String()
+	r := newRenderer(120, true, "", "")
+	b.SetBytes(int64(len(src)))
+	b.ReportAllocs()
+	for b.Loop() {
+		r.diffView(src, diffOpts{width: 120, files: true})
+	}
+}
