@@ -368,6 +368,11 @@ func compactBoundary(messages []agent.Message) (int, error) {
 		}
 		keepFrom--
 	}
+	// And over the failed replies this one replaced: without it after them,
+	// the summariser would be shown them as if they stood.
+	for keepFrom > 0 && len(agent.WithoutRetried(messages[keepFrom-1:keepFrom+1])) == 1 {
+		keepFrom--
+	}
 	if keepFrom <= 1 {
 		return 0, ErrNothingToSummarize
 	}

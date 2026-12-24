@@ -133,6 +133,7 @@ type model struct {
 	// it does), for the spinner's clock and the marker it leaves behind.
 	thinkStart, thinkEnd time.Time
 	lastReply            string
+	replyBefore          string // lastReply before the latest message, restored if that is retried
 	sel                  selection
 	// flash is a short confirmation (e.g. "copied selection") shown in the
 	// status bar until flashUntil.
@@ -241,9 +242,10 @@ func newModel(s *coding.Session, initialPrompt string) *model {
 func (m *model) showSession(s *coding.Session) {
 	history := s.Harness.Messages()
 	m.tr.reset()
-	m.lastReply = ""
-	for i := len(history) - 1; i >= 0; i-- {
-		if a, ok := history[i].(*agent.AssistantMessage); ok && strings.TrimSpace(a.Text()) != "" {
+	m.lastReply, m.replyBefore = "", ""
+	replies := agent.WithoutRetried(history)
+	for i := len(replies) - 1; i >= 0; i-- {
+		if a, ok := replies[i].(*agent.AssistantMessage); ok && strings.TrimSpace(a.Text()) != "" {
 			m.lastReply = a.Text()
 			break
 		}
@@ -706,6 +708,7 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		if m.phase != "" || m.goalReviewing {
 			return m.printDim(ev.Error + " — " + ev.Notice())
 		}
+		m.lastReply = m.replyBefore    // the failed one is being replaced
 		return m.printDim(ev.Notice()) // the failed reply above shows the error
 	case coding.CompactionStartEvent:
 		m.phaseReason, m.phaseStart = ev.Reason, time.Now()
@@ -744,6 +747,7 @@ func (m *model) handleEvent(e any) tea.Cmd {
 			return m.print(func(r *renderer) string { return r.userMessage(text) })
 		case *agent.AssistantMessage:
 			m.partial = nil
+			m.replyBefore = m.lastReply
 			if strings.TrimSpace(msg.Text()) != "" {
 				m.lastReply = msg.Text()
 			}

@@ -12,6 +12,9 @@ type Event struct {
 	Event string // "event:" field; empty means "message"
 	Data  string // "data:" lines joined with "\n"
 	ID    string
+	// Unterminated is set on a last event the stream ended in the middle
+	// of, without the blank line that closes one: Data may be cut short.
+	Unterminated bool
 }
 
 // Reader yields events from an SSE stream.
@@ -41,6 +44,7 @@ func (r *Reader) Next() (Event, error) {
 		line, err := r.r.ReadString('\n')
 		if err != nil && (err != io.EOF || line == "") {
 			if err == io.EOF && hasAny {
+				ev.Unterminated = true
 				return dispatch(), nil
 			}
 			return Event{}, err
@@ -74,6 +78,7 @@ func (r *Reader) Next() (Event, error) {
 		}
 		if err == io.EOF {
 			if hasAny {
+				ev.Unterminated = true
 				return dispatch(), nil
 			}
 			return Event{}, io.EOF

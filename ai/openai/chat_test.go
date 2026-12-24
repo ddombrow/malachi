@@ -408,3 +408,21 @@ func TestRequestMaxTokensOverridesConfiguredLimit(t *testing.T) {
 		}
 	}
 }
+
+// A connection closed cleanly in the middle of an event is a dead stream,
+// not a provider that writes bad JSON.
+func TestStreamCutMidEventDied(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		died bool
+	}{
+		"cut":      {"data: {\"choices\":[{\"del", true},
+		"bad JSON": {"data: {\"choices\":[{\"del\n\n", false},
+	} {
+		srv := server(t, 200, tc.body, nil)
+		msg := final(t, collect(New(Config{BaseURL: srv.URL + "/v1"}), agent.Request{Model: "m", Messages: []agent.Message{agent.NewUserText("hi")}}))
+		if msg.StopReason != agent.StopError || agent.StreamDied(msg) != tc.died {
+			t.Errorf("%s: stop %s, died %v (%s)", name, msg.StopReason, agent.StreamDied(msg), msg.ErrorMessage)
+		}
+	}
+}

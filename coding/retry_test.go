@@ -2,10 +2,13 @@ package coding
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -216,5 +219,87 @@ func TestDroppedConnectionIsRetried(t *testing.T) {
 	}
 	if got := lastAssistant(s); got.Text() != "whole" || calls.Load() != 2 {
 		t.Errorf("reply %q (%s) after %d calls", got.Text(), got.ErrorMessage, calls.Load())
+	}
+}
+
+func TestStreamRetryEventWireShape(t *testing.T) {
+	got, err := json.Marshal(StreamRetryEvent{Attempt: 2, MaxAttempts: 5, Delay: 4 * time.Second, Error: "reset"})
+	want := `{"type":"stream_retry","attempt":2,"maxAttempts":5,"delayMs":4000,"errorMessage":"reset"}`
+	if err != nil || string(got) != want {
+		t.Errorf("got %s, %v; want %s", got, err, want)
+	}
+}
+
+func TestRetriedSummaryStartsOverAndCountsEveryAttempt(t *testing.T) {
+	using := func(tokens int64, script fake.Script) fake.Script {
+		return func(ctx context.Context, req agent.Request, b *ai.Builder) {
+			b.Message().Usage = agent.Usage{Input: tokens, TotalTokens: tokens}
+			script(ctx, req, b)
+		}
+	}
+	s := summarizeFixture(t, using(10, fake.Break("## Goal\nhalf")), using(20, fake.Break("more")), using(30, fake.Text(goodSummary)))
+	noRetryDelay(s)
+	res, err := s.Summarize(context.Background(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Summary != goodSummary {
+		t.Errorf("summary = %q", res.Summary)
+	}
+	if want := (agent.Usage{Input: 60, TotalTokens: 60}); res.Usage != want {
+		t.Errorf("usage = %+v, want %+v", res.Usage, want)
+	}
+}
+
+// eventsProvider streams the events it is given, however malformed.
+type eventsProvider []agent.AssistantEvent
+
+func (p eventsProvider) Stream(context.Context, agent.Request) iter.Seq[agent.AssistantEvent] {
+	return slices.Values(p)
+}
+
+func TestProviderWithoutAFinalMessageIsAnError(t *testing.T) {
+	s := openLimitedSession(t, fake.New(), RunLimits{}, false)
+	noRetryDelay(s)
+	for name, p := range map[string]eventsProvider{
+		"nil error": {&agent.AssistantError{}}, "nil message": {&agent.AssistantDone{}}, "nothing": nil,
+	} {
+		if got, err := s.callGoalReviewer(context.Background(), p, "m", "review"); err == nil {
+			t.Errorf("%s: reviewer said %q without an error", name, got)
+		}
+	}
+}
+
+func deadReply(text string) agent.Message {
+	m := assistantText(text).(*agent.AssistantMessage)
+	m.StopReason = agent.StopError
+	return m
+}
+
+func TestGoalReviewerIsNotShownRetriedReplies(t *testing.T) {
+	got := goalTranscriptJSON([]agent.Message{agent.NewUserText("go"), deadReply("half an ans"), assistantText("the answer")}, goalReviewMaxTranscriptBytes)
+	if strings.Contains(got, "half an ans") || !strings.Contains(got, "the answer") {
+		t.Errorf("transcript: %s", got)
+	}
+}
+
+// The tail takes the failed replies with the one that replaced them, or the
+// summariser, shown only the prefix, would take them for real ones.
+func TestCompactBoundaryKeepsRetriesTogether(t *testing.T) {
+	messages := []agent.Message{agent.NewUserText("start")}
+	for range 10 {
+		messages = append(messages, assistantText("working"))
+	}
+	at := len(messages)
+	messages = append(messages, deadReply("dead 1"), deadReply("dead 2"))
+	for range compactKeepMessages {
+		messages = append(messages, assistantText("working"))
+	}
+	keepFrom, err := compactBoundary(messages)
+	if err != nil || keepFrom != at {
+		t.Fatalf("boundary = %d, %v; want %d", keepFrom, err, at)
+	}
+	if view := transcriptJSON(messages[:keepFrom]); strings.Contains(view, "dead") {
+		t.Errorf("the summariser is shown %s", view)
 	}
 }

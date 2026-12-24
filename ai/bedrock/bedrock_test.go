@@ -278,5 +278,9 @@ func TestFailuresAndStops(t *testing.T) {
 		if got := agent.Classify(msg); got != tc.kind || msg.StopReason != tc.stop {
 			t.Errorf("%d %s: %s/%s, want %s/%s (%s)", tc.status, strings.TrimSpace(string(tc.body[min(len(tc.body), 40):min(len(tc.body), 80)])), got, msg.StopReason, tc.kind, tc.stop, msg.ErrorMessage)
 		}
+		// Only a stream that was accepted can die.
+		if died := agent.StreamDied(msg); died != (tc.status == 200 && tc.kind.Retryable()) {
+			t.Errorf("%d %s: died %v", tc.status, tc.kind, died)
+		}
 	}
 }

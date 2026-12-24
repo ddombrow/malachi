@@ -866,6 +866,7 @@ func goalTranscriptJSON(messages []agent.Message, maxBytes int) string {
 	}
 	calls := map[string]*agent.ToolCall{}
 	var items []entry
+	messages = agent.WithoutRetried(messages)
 	for idx, m := range messages {
 		recent := idx >= len(messages)-12
 		switch v := m.(type) {

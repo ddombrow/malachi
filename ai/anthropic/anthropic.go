@@ -462,6 +462,9 @@ func parseStream(ctx context.Context, body io.Reader, b *ai.Builder) {
 		}
 		var e streamEvent
 		if err := json.Unmarshal([]byte(data), &e); err != nil {
+			if ev.Unterminated {
+				break // the stream ended partway through it
+			}
 			b.Error(agent.StopError, "Provider returned invalid JSON chunk: "+clip(data, 200))
 			return
 		}

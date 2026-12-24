@@ -14,14 +14,15 @@ const (
 	// stream died. Each attempt may be billed for what it had written.
 	maxStreamRetries = 5
 	// The waits double from the first to the longest: 2, 4, 8, 16 and 30
-	// seconds, about a minute in all.
+	// seconds, about a minute in all. The attempts take time of their own:
+	// one that can't connect goes through the provider's retries first.
 	streamRetryFirstWait = 2 * time.Second
 	streamRetryMaxWait   = 30 * time.Second
 )
 
-// StreamRetryEvent reports that a model call died partway and will be made
-// again after Delay. It is a malachi addition; Pi clients
-// that switch on type ignore it.
+// StreamRetryEvent reports that a model call died partway, or failed again
+// while recovering from that, and will be made again after Delay. It is a
+// malachi addition; Pi clients that switch on type ignore it.
 type StreamRetryEvent struct {
 	Attempt     int // from 1
 	MaxAttempts int
@@ -40,7 +41,7 @@ func (e StreamRetryEvent) MarshalJSON() ([]byte, error) {
 
 // Notice is the event as one line, without the error.
 func (e StreamRetryEvent) Notice() string {
-	return fmt.Sprintf("the model call failed partway; retrying in %s (%d of %d)", e.Delay.Round(time.Second), e.Attempt, e.MaxAttempts)
+	return fmt.Sprintf("the model call failed; retrying in %s (%d of %d)", e.Delay.Round(time.Second), e.Attempt, e.MaxAttempts)
 }
 
 // retryStream is the harness's RetryStream, and decides the same for the
@@ -82,11 +83,11 @@ func (s *Session) retryStream(ctx context.Context, failed *agent.AssistantMessag
 // streamRetrying makes a model call outside the transcript, whose text goes
 // to onText. A call whose stream dies is retried as a run's are, after reset
 // drops what the dead one had written. Every attempt's cost counts toward
-// the run, if there is one.
+// the run, if there is one, and the reply's usage is that of all of them.
 func (s *Session) streamRetrying(ctx context.Context, provider agent.Provider, req agent.Request, onText func(delta string), reset func()) (*agent.AssistantMessage, error) {
+	var usage agent.Usage
 	for attempt := 1; ; attempt++ {
-		reply := &agent.AssistantMessage{}
-		var failed *agent.AssistantMessage
+		var reply, failed *agent.AssistantMessage
 		for ev := range provider.Stream(ctx, req) {
 			switch e := ev.(type) {
 			case *agent.TextDelta:
@@ -97,11 +98,17 @@ func (s *Session) streamRetrying(ctx context.Context, provider agent.Provider, r
 				failed = e.Error
 			}
 		}
-		if failed == nil {
+		if failed == nil && reply != nil {
 			s.budget.Load().addUsage(reply.Usage)
-			return reply, nil
+			whole := *reply
+			whole.Usage = usage.Add(reply.Usage)
+			return &whole, nil
+		}
+		if failed == nil { // a provider that ended without a message
+			failed = &agent.AssistantMessage{StopReason: agent.StopError}
 		}
 		s.budget.Load().addUsage(failed.Usage)
+		usage = usage.Add(failed.Usage)
 		if !s.retryStream(ctx, failed, attempt) {
 			if failed.ErrorMessage == "" {
 				return nil, errors.New("the provider failed")

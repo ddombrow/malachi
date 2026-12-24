@@ -968,3 +968,29 @@ func TestProjectFilesWarningIsShown(t *testing.T) {
 		t.Fatalf("warning: %s", out)
 	}
 }
+
+// /copy never offers a reply that died and is being made again.
+func TestCopySkipsRetriedReplies(t *testing.T) {
+	m := newTestModel(t)
+	end := func(text string, stop agent.StopReason) {
+		a := agent.NewAssistantMessage("m")
+		a.StopReason = stop
+		if text != "" {
+			a.Content = []agent.Content{&agent.TextContent{Text: text}}
+		}
+		m.Update(sessionEventsMsg{&agent.MessageEndEvent{Message: a}})
+	}
+	end("older", agent.StopStop)
+	end("whole", agent.StopStop)
+	for _, dead := range []string{"par", "", "part"} {
+		end(dead, agent.StopError)
+		m.Update(sessionEventsMsg{coding.StreamRetryEvent{Attempt: 1}})
+		if m.lastReply != "whole" {
+			t.Fatalf("after %q died, the last reply is %q", dead, m.lastReply)
+		}
+	}
+	end("", agent.StopToolUse)
+	if m.lastReply != "whole" {
+		t.Errorf("the last reply is %q", m.lastReply)
+	}
+}

@@ -273,7 +273,7 @@ func TestErrorsAndContextLimit(t *testing.T) {
 		body := sseEvents([2]string{"error", `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`})
 		srv := server(t, 200, body, nil)
 		msg, _ := run(New(Config{BaseURL: srv.URL}), agent.Request{Model: "claude-haiku-5-5", Messages: []agent.Message{agent.NewUserText("hi")}})
-		if msg.StopReason != agent.StopError || agent.Classify(msg) != agent.ErrorServer {
+		if msg.StopReason != agent.StopError || agent.Classify(msg) != agent.ErrorServer || !agent.StreamDied(msg) {
 			t.Errorf("stop=%s kind=%s err=%s", msg.StopReason, agent.Classify(msg), msg.ErrorMessage)
 		}
 	})
@@ -321,5 +321,23 @@ func TestOmittedThinkingKeepsSignature(t *testing.T) {
 	}
 	if msg.Text() != "ok" {
 		t.Errorf("text = %q", msg.Text())
+	}
+}
+
+// A connection closed cleanly in the middle of an event is a dead stream,
+// not a provider that writes bad JSON.
+func TestStreamCutMidEventDied(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		died bool
+	}{
+		"cut":      {"data: {\"type\":\"message_st", true},
+		"bad JSON": {"data: {\"type\":\"message_st\n\n", false},
+	} {
+		srv := server(t, 200, tc.body, nil)
+		msg, _ := run(New(Config{BaseURL: srv.URL}), agent.Request{Model: "m", Messages: []agent.Message{agent.NewUserText("hi")}})
+		if msg.StopReason != agent.StopError || agent.StreamDied(msg) != tc.died {
+			t.Errorf("%s: stop %s, died %v (%s)", name, msg.StopReason, agent.StreamDied(msg), msg.ErrorMessage)
+		}
 	}
 }

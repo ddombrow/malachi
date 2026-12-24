@@ -635,3 +635,59 @@ func TestLoopBudgetAnswersThenStops(t *testing.T) {
 		t.Fatalf("last message %+v", a)
 	}
 }
+
+func TestWithoutRetried(t *testing.T) {
+	reply := func(text string, stop agent.StopReason) agent.Message {
+		m := agent.NewAssistantMessage("m")
+		m.Content, m.StopReason = []agent.Content{&agent.TextContent{Text: text}}, stop
+		return m
+	}
+	in := []agent.Message{
+		agent.NewUserText("a"), reply("dead 1", agent.StopError), reply("dead 2", agent.StopError), reply("whole", agent.StopStop),
+		agent.NewUserText("b"), reply("gave up", agent.StopError),
+		agent.NewUserText("c"), reply("aborted", agent.StopAborted), reply("last", agent.StopError),
+	}
+	var got []string
+	for _, m := range agent.WithoutRetried(in) {
+		got = append(got, agent.MessageText(m))
+	}
+	if want := []string{"a", "whole", "b", "gave up", "c", "aborted", "last"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A call may need both: overflow recovery once, stream retries around it.
+func TestLoopRetriesAroundOverflowRecovery(t *testing.T) {
+	p := fake.New(fake.Break("dead 1"), fake.Fail("overflow"), fake.Break("dead 2"), fake.Fail("overflow"), fake.Text("whole"))
+	var attempts []int
+	recoveries := 0
+	cfg := agent.LoopConfig{
+		MaxTurns: 1,
+		RecoverOverflow: func(_ context.Context, req agent.Request, failed *agent.AssistantMessage) (agent.Request, []agent.Message, bool) {
+			if failed.ErrorMessage != "overflow" {
+				return req, nil, false
+			}
+			recoveries++
+			history := []agent.Message{agent.NewUserText("compacted"), failed}
+			req.Messages = agent.ProviderContext(history)
+			return req, history, true
+		},
+		RetryStream: func(_ context.Context, _ *agent.AssistantMessage, attempt int) bool {
+			attempts = append(attempts, attempt)
+			return true
+		},
+	}
+	r, out := run(t, p, cfg, "go")
+	if recoveries != 1 || !slices.Equal(attempts, []int{1, 2, 3}) {
+		t.Errorf("%d recoveries, retries %v", recoveries, attempts)
+	}
+	// Retries after the recovery send the compacted request.
+	for i, want := range []string{"go", "go", "compacted", "compacted", "compacted"} {
+		if m := p.Requests[i].Messages; len(m) != 1 || agent.MessageText(m[0]) != want {
+			t.Errorf("request %d: %d messages, first %q; want only %q", i, len(m), agent.MessageText(m[0]), want)
+		}
+	}
+	if len(out) != 6 || !slices.Equal(out, r.ended()) || agent.MessageText(out[5]) != "whole" {
+		t.Errorf("%d new messages, %d announced", len(out), len(r.ended()))
+	}
+}

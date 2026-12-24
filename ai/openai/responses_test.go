@@ -270,6 +270,9 @@ func TestResponsesFailuresBecomeErrorMessages(t *testing.T) {
 		if k := agent.Classify(m); k != want.kind {
 			t.Errorf("%q classified %q, want %q", want.text, k, want.kind)
 		}
+		if died := agent.StreamDied(m); died != want.kind.Retryable() {
+			t.Errorf("%q: died %v", want.text, died)
+		}
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 func TestReader(t *testing.T) {
 	in := ": keep-alive\n\ndata: {\"a\":1}\n\nevent: ping\ndata: line1\ndata: line2\r\n\r\ndata: [DONE]"
 	r := NewReader(strings.NewReader(in))
-	want := []Event{{Data: `{"a":1}`}, {Event: "ping", Data: "line1\nline2"}, {Data: "[DONE]"}}
+	want := []Event{{Data: `{"a":1}`}, {Event: "ping", Data: "line1\nline2"}, {Data: "[DONE]", Unterminated: true}}
 	for i, w := range want {
 		got, err := r.Next()
 		if err != nil {
