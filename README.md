@@ -1704,7 +1704,9 @@ messages.
 
 Tasks live in `Taskfile.yml` and run through the pinned tool, so no global
 install is needed: `go tool task` lists them; `go tool task build`, `lint`,
-and `test` are the usual loop. `go tool task wasm` rebuilds
+and `test` are the usual loop. `go tool task bench` runs the benchmarks
+(`BENCH=Markdown PKG=./tui/ COUNT=10` narrows and repeats them, for
+benchstat). `go tool task wasm` rebuilds
 `codemode/quickjs.wasm` from the pinned QuickJS-ng source (it needs zig).
 `go tool task vmagent` rebuilds `sandbox/vmagent-linux-{amd64,arm64}`, the
 VM's init and command server (`cmd/malachi-vmagent`), which malachi embeds.

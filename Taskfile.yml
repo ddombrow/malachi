@@ -51,6 +51,15 @@ tasks:
     cmds:
       - go test -race -p 1 ./...
 
+  bench:
+    desc: Run the benchmarks, without the race detector (BENCH=regexp, PKG=./tui/, COUNT=10 for benchstat)
+    vars:
+      BENCH: '{{.BENCH | default "."}}'
+      PKG: '{{.PKG | default "./..."}}'
+      COUNT: '{{.COUNT | default "1"}}'
+    cmds:
+      - go test -run '^$' -bench '{{.BENCH}}' -benchmem -count {{.COUNT}} {{.PKG}}
+
   live:
     desc: Call real models (OpenCode Go's embedding, decision and Gemini models, structured answers on OpenCode Go and OpenRouter; Bedrock when set up), with keys from the environment or malachi's .env
     cmds:
