@@ -279,7 +279,8 @@ func (r *runner) starter(ts *toolset, parentID string, rec *recorder) Start {
 			t := ts.byName[c.Name]
 			q.add(queuedCall{
 				alone: t != nil && !t.Parallel,
-				run:   func() { done(c.ID, r.runCall(ctx, ts, parentID, c, rec)) },
+				run:   func() Result { return r.runCall(ctx, ts, parentID, c, rec) },
+				done:  func(res Result) { done(c.ID, res) },
 			})
 		}
 	}
@@ -299,7 +300,8 @@ type callQueue struct {
 
 type queuedCall struct {
 	alone bool
-	run   func()
+	run   func() Result
+	done  func(Result) // called once the call no longer counts as running
 }
 
 func (q *callQueue) add(c queuedCall) {
@@ -320,12 +322,13 @@ func (q *callQueue) startLocked() {
 		q.running++
 		q.alone = c.alone
 		go func() {
-			c.run()
+			res := c.run()
 			q.mu.Lock()
-			defer q.mu.Unlock()
 			q.running--
 			q.alone = false
 			q.startLocked()
+			q.mu.Unlock()
+			c.done(res)
 		}()
 	}
 }

@@ -3,6 +3,7 @@ package codemode
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -134,38 +135,65 @@ func TestScriptToolParallelism(t *testing.T) {
 // others ran: one that runs alone waits for those before it, and holds up
 // those after it. The cap is on all of a script's calls.
 func TestScriptToolOrder(t *testing.T) {
+	engine(t)
 	for i, tc := range []struct {
-		code string
+		code string // a call ends once what its until names has happened
 		opts Options
 		want string
 	}{
-		{`await Promise.all([tools.read({n: "a", ms: 60}), tools.read({n: "b"}).then(() => Promise.all([tools.edit({n: "c", ms: 20}), tools.read({n: "d"})]))])`, Options{},
-			"+a +b -b -a +c -c +d -d"},
-		{`await Promise.all([tools.read({n: "a", ms: 60}), tools.read({n: "b"}).then(() => Promise.all([tools.read({n: "c", ms: 200}), tools.read({n: "d"})]))])`, Options{MaxParallel: 2},
-			"+a +b -b +c -a +d -d -c"},
+		{`await Promise.all([tools.read({n: "a", until: "4 made"}), tools.read({n: "b", until: "+a"}).then(() =>
+			Promise.all([tools.edit({n: "c"}), tools.read({n: "d"})]))])`, Options{}, "+a +b -b -a +c -c +d -d"},
+		{`await Promise.all([tools.read({n: "a", until: "+c"}), tools.read({n: "b", until: "+a"}).then(() =>
+			Promise.all([tools.read({n: "c", until: "-d"}), tools.read({n: "d"})]))])`, Options{MaxParallel: 2}, "+a +b -b +c -a +d -d -c"},
 	} {
 		var mu sync.Mutex
 		var log []string
-		note := func(s string) {
+		happened := map[string]chan struct{}{}
+		event := func(name string) chan struct{} { // with mu held
+			if happened[name] == nil {
+				happened[name] = make(chan struct{})
+			}
+			return happened[name]
+		}
+		note := func(name string) {
 			mu.Lock()
 			defer mu.Unlock()
-			log = append(log, s)
+			log = append(log, name)
+			close(event(name))
 		}
 		track := func(args map[string]any) (agent.ToolResult, error) {
 			n := args["n"].(string)
 			note("+" + n)
-			ms, _ := args["ms"].(float64)
-			time.Sleep(time.Duration(ms) * time.Millisecond)
+			if until, ok := args["until"].(string); ok {
+				mu.Lock()
+				ch := event(until)
+				mu.Unlock()
+				select {
+				case <-ch:
+				case <-time.After(20 * time.Second):
+					t.Errorf("%d: %s: %s never happened", i, n, until)
+				}
+			}
+			time.Sleep(10 * time.Millisecond) // for a call that wrongly starts now to show
 			note("-" + n)
 			return agent.TextResult("ok"), nil
 		}
 		tools := []*agent.Tool{fakeTool("read", true, track), fakeTool("edit", false, track)}
-		if res, isError := runScript(t, scriptTool(tools, tc.opts), tc.code); isError {
+		made := 0
+		call := &agent.ToolCall{ID: "s", Name: ToolName, Arguments: map[string]any{"code": tc.code}}
+		res, isError := agent.ExecuteTool(context.Background(), scriptTool(tools, tc.opts), call, func(r agent.ToolResult) {
+			if n := len(r.Details.(Details).Calls); n > made {
+				made = n
+				mu.Lock()
+				close(event(fmt.Sprintf("%d made", n)))
+				mu.Unlock()
+			}
+		})
+		if isError {
 			t.Fatal(res.Text())
 		}
-		// The first two start together, in either order.
-		got := strings.Replace(strings.Join(log, " "), "+b -b +a", "+a +b -b", 1)
-		if got = strings.Replace(got, "+b +a", "+a +b", 1); got != tc.want {
+		slices.Sort(log[:2]) // the first two start together, in either order
+		if got := strings.Join(log, " "); got != tc.want {
 			t.Errorf("%d: %s, want %s", i, got, tc.want)
 		}
 	}
