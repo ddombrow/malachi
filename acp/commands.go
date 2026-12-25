@@ -16,6 +16,7 @@ var commands = []command{
 	{Name: "sandbox", Description: "Show what malachi's sandbox lets commands and file tools touch in this session"},
 	{Name: "allow-read", Description: "Allow reading a directory in your home for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
+	{Name: "scriptmodel", Description: "Show or set the model that scripts' llm calls use, for this session", Input: &commandInput{Hint: "a model, part of its name, or session for the session's own"}},
 	{Name: "codemode", Description: "Show or set the code mode: off, on, explore (read, grep and glob only through scripts), or strict (only the script tool is offered)", Input: &commandInput{Hint: "off, on, explore or strict"}},
 	{Name: "plan", Description: "Show, or set, plan mode: a read-only workspace, and no write or edit tools", Input: &commandInput{Hint: "on or off"}},
 	{Name: "goal", Description: "Set and run an autonomous goal, or manage it: pause, resume, clear", Input: &commandInput{Hint: "objective, or pause | resume | clear"}},
@@ -85,6 +86,19 @@ func (as *acpSession) command(name, arg string) {
 			break
 		}
 		msg = fmt.Sprintf("Added writable root %s for this session. Model-run tools can modify or delete its contents.", root)
+	case "scriptmodel":
+		if arg == "" {
+			msg = "Now " + as.s.DescribeScriptModel() + ". Set it with /scriptmodel <model>, or /scriptmodel session for the session's own."
+			break
+		}
+		if strings.EqualFold(arg, "session") {
+			arg = ""
+		}
+		if err := as.s.SetScriptModel(arg); err != nil {
+			msg = "Not changed: " + err.Error()
+			break
+		}
+		msg = "From the next call, " + as.s.DescribeScriptModel() + "."
 	case "codemode":
 		if arg == "" {
 			msg = "Code mode is " + as.s.CodeMode().Mode + ". Set it with /codemode off, /codemode on, /codemode explore or /codemode strict, or with the Code mode option."

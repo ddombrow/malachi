@@ -256,6 +256,7 @@ to cancel, and use `/help` for the full command list.
 | Command | Effect |
 | --- | --- |
 | `/model` | Switch model; bare `/model` opens a picker of what the current provider serves. `/model <id>` without a provider stays on the current provider when it lists the model (`/model openrouter/<id>` names another) |
+| `/scriptmodel [model]` | Show, or set for this session, the model scripts' [`llm` calls](#code-mode) use: a name, or part of one if it fits a single model (`/scriptmodel haiku`); `session` goes back to the session's own |
 | `/provider` | Switch provider: pick one (those missing an API key say which; local ones such as Ollama show their address, unchecked), then one of its models; `/provider openrouter` skips the first step |
 | `/thinking` | Set the thinking level; bare `/thinking` opens a picker |
 | `/new` (or `/clear`), `/resume`, `/session`, `/last` | Start, resume (bare `/resume` opens a picker), or inspect sessions |
@@ -554,7 +555,8 @@ saved and resumed like any other.
 - **Slash commands.** `/sandbox` shows what malachi's sandbox allows in that
   session (the same report as in the TUI). `/allow-read <dir>` and
   `/allow-write <dir>` widen the sandbox for that session, with the same limits as in the TUI (not
-  your whole home, nothing hidden). `/codemode [off|on|explore|strict]` shows or
+  your whole home, nothing hidden). `/scriptmodel [model]` shows or sets the
+  model scripts' `llm` calls use. `/codemode [off|on|explore|strict]` shows or
   sets the code mode, which the Code mode option also picks. `/plan [on|off]`
   shows or sets [plan mode](#plan-mode), which the Plan mode option also
   picks. `/goal [objective]` sets and runs an autonomous [goal](#goal-mode)
@@ -813,12 +815,17 @@ An answer that does not fit goes back to the model with what is wrong, for
 three tries in all; the check covers the same keywords as a
 [structured answer](#structured-answers)'s, so `$ref` and `pattern`, say, guide the
 model but are not checked. Calls use the session's model with little
-thinking. To let scripts use others, such as a cheaper one, list them in
-`settings.json`; the model picks from that list and no further:
+thinking, unless you set another, such as a cheaper one, in `settings.json`
+or with `/scriptmodel` in the TUI and editors:
 
 ```json
-"scriptModels": ["opencode-go/glm-5.2"]
+"scriptModel": "opencode-go/claude-haiku-5-5",
+"scriptModels": ["opencode-go/gpt-6-luna", "opencode-go/glm-5.2"]
 ```
+
+`scriptModels` lists others a script may name for a call, so you can ask for
+one in a prompt ("check each file, using luna"). The model picks from that
+list and no further, and cannot change your setting.
 
 What the calls cost counts toward a [run's cost limit](#run-limits), though
 they are not turns or tool calls, and each reports its own as

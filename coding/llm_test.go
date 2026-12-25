@@ -68,7 +68,7 @@ func TestLLMInAScript(t *testing.T) {
 		}}, `cut off at the model's output limit`, 1},
 		"no prompt":     {`{prompt: " "}`, nil, `\"prompt\" is required`, 0},
 		"bad schema":    {`{prompt: "hi", schema: "object"}`, nil, `must be a JSON Schema object`, 0},
-		"another model": {`{prompt: "hi", model: "x/y"}`, nil, `only the session's model`, 0},
+		"another model": {`{prompt: "hi", model: "x/y"}`, nil, `cannot choose the model`, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, p := llmScript(t, Options{}, tc.args, tc.replies...)
@@ -306,6 +306,59 @@ func TestScriptModelThinkingAndProvider(t *testing.T) {
 			t.Errorf("%s: a new provider for each call", tc.ref)
 		}
 	}
+}
+
+// The user's choice of model for scripts, by setting or during a session, is
+// what a call that names none uses.
+func TestSetScriptModel(t *testing.T) {
+	settings := &Settings{DefaultProvider: "p", DefaultModel: "big", ScriptModel: "q/tiny-1", ScriptModels: []string{"q/tiny-2"}, Providers: map[string]ProviderConfig{
+		"p": {BaseURL: "http://127.0.0.1:1", Models: []string{"big", "small-a", "small-b"}},
+		"q": {BaseURL: "http://127.0.0.1:1", Models: []string{"tiny-1", "tiny-2"}},
+		"k": {BaseURL: "http://127.0.0.1:1", Models: []string{"m"}, APIKeyEnv: "MALACHI_TEST_UNSET_KEY"},
+	}}
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Provider: fake.New(), NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	uses := func(want string) {
+		t.Helper()
+		if _, model, _, err := s.scriptModel(""); err != nil || model != want {
+			t.Errorf("calls use %q (%v), want %q", model, err, want)
+		}
+	}
+	uses("tiny-1")
+	for _, tc := range []struct{ ref, want, model, err string }{
+		{"small-a", "p/small-a", "small-a", ""},
+		{"SMALL", "p/small-a", "small-a", "matches several models: p/small-a, p/small-b"},
+		{"tiny", "q/tiny-2", "tiny-2", ""}, // the listed one; q is not the current provider
+		{"q/tiny-1", "q/tiny-1", "tiny-1", ""},
+		{"nope", "q/tiny-1", "tiny-1", "no model matches"},
+		{"k/m", "q/tiny-1", "tiny-1", "MALACHI_TEST_UNSET_KEY"},
+		{"", "", "big", ""},
+		{"small-b", "p/small-b", "small-b", ""},
+	} {
+		err := s.SetScriptModel(tc.ref)
+		if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%q: error %v, want %q", tc.ref, err, tc.err)
+		}
+		if got := s.ScriptModel(); got != tc.want {
+			t.Errorf("%q: set to %q, want %q", tc.ref, got, tc.want)
+		}
+		uses(tc.model)
+	}
+	if _, model, _, err := s.scriptModel("q/tiny-2"); err != nil || model != "tiny-2" {
+		t.Errorf("a call that names a model uses %q (%v)", model, err)
+	}
+	if s.Model() != "big" {
+		t.Errorf("the session's model became %q", s.Model())
+	}
+	next, err := s.Reopen("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = next
+	uses("small-b")
 }
 
 func TestLLMSummary(t *testing.T) {

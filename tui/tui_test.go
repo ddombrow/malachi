@@ -886,6 +886,22 @@ func TestNetworkCommand(t *testing.T) {
 	}
 }
 
+func TestScriptModelCommand(t *testing.T) {
+	t.Setenv("OPENCODE_API_KEY", "")
+	m := newTestModel(t)
+	for _, tc := range []struct{ line, shown, set string }{
+		{"/scriptmodel", "use the session's model, ", ""},
+		{"/scriptmodel opencode-go/no-such-provider-key", "OPENCODE_API_KEY is not set", ""},
+		{"/scriptmodel ollama/tiny", "use ollama/tiny, from the next call", "ollama/tiny"},
+		{"/scriptmodel session", "use the session's model, ", ""},
+	} {
+		out := shown(m, func() tea.Cmd { return m.command(tc.line) })
+		if !strings.Contains(out, tc.shown) || m.s.ScriptModel() != tc.set {
+			t.Errorf("%s: set to %q, shown %q", tc.line, m.s.ScriptModel(), out)
+		}
+	}
+}
+
 // /clear starts the next task from an empty context without quitting: the
 // conversation so far is neither sent with the next request nor shown.
 func TestClearStartsWithAnEmptyContext(t *testing.T) {

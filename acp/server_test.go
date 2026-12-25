@@ -784,6 +784,17 @@ func TestCodeModeIsAConfigOptionAndACommand(t *testing.T) {
 	if _, us = c.prompt(id, "/codemode"); !strings.Contains(text(us, "agent_message_chunk"), "Code mode is off") {
 		t.Fatalf("/codemode: %q", text(us, "agent_message_chunk"))
 	}
+
+	for _, tc := range []struct{ line, says, set string }{
+		{"/scriptmodel", "use the session's model, test/model-a", ""},
+		{"/scriptmodel model", "Not changed: \"model\" matches several models", ""},
+		{"/scriptmodel ollama/tiny", "use ollama/tiny", "ollama/tiny"},
+		{"/scriptmodel session", "use the session's model", ""},
+	} {
+		if _, us = c.prompt(id, tc.line); !strings.Contains(text(us, "agent_message_chunk"), tc.says) || as.s.ScriptModel() != tc.set {
+			t.Errorf("%s: set to %q, said %q", tc.line, as.s.ScriptModel(), text(us, "agent_message_chunk"))
+		}
+	}
 }
 
 // /autocompact shows the reserve in force, sets it for the session, and

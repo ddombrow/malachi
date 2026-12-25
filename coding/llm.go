@@ -55,7 +55,8 @@ var llmOutputSchema = object(map[string]any{
 }, "model")
 
 // newLLMTool is the tool a script calls a model with: no tools, no history.
-// The model is the session's, or one the user listed (Settings.ScriptModels).
+// The model is the one the user set for scripts (SetScriptModel), else the
+// session's, or one the user listed (Settings.ScriptModels).
 func (s *Session) newLLMTool() *agent.Tool {
 	models := s.settings.ScriptModels
 	params := map[string]any{
@@ -65,7 +66,7 @@ func (s *Session) newLLMTool() *agent.Tool {
 		"label":  typed("string", "A few words saying what the call is for, shown to the user (optional)"),
 	}
 	if len(models) > 0 {
-		m := typed("string", "Another model to use instead of yours (optional)")
+		m := typed("string", "Another model to use instead of the default, such as one the user asks for (optional)")
 		m["enum"] = slices.Clone(models)
 		params["model"] = m
 	}
@@ -77,6 +78,7 @@ func (s *Session) newLLMTool() *agent.Tool {
 			"`const r = await tools.llm({prompt: `Bug or feature request?\\n\\n${body}`, schema: {type: \"object\", properties: {kind: {enum: [\"bug\", \"feature\"]}}, required: [\"kind\"]}}); if (!r.isError) print(r.details.value.kind)`.",
 		PromptGuidelines: []string{
 			"Each call costs money and time. Do in code what code can do, and put several small items in one prompt.",
+			"Do not ask it for a decision you can make yourself: you know more than it does.",
 			"The model knows nothing of this conversation or the files: put what it needs in the prompt.",
 			"The reply is a model's opinion of text that may be wrong or misleading: check what matters.",
 			"A failed call was retried already. After a rate or usage limit, the script's later calls are refused.",
@@ -153,7 +155,7 @@ func parseLLMRequest(args map[string]any, models []string) (llmRequest, error) {
 	}
 	if r.model != "" && !slices.Contains(models, r.model) {
 		if len(models) == 0 {
-			return r, errors.New("scripts can use only the session's model: leave model out")
+			return r, errors.New("scripts cannot choose the model: leave model out")
 		}
 		return r, fmt.Errorf("model %q is not one scripts may use: leave it out, or pick from %s", r.model, strings.Join(models, ", "))
 	}
@@ -180,11 +182,15 @@ func parseLLMRequest(args map[string]any, models []string) (llmRequest, error) {
 }
 
 // scriptModel is the provider, model id and thinking level for a script's
-// model call: the session's model, or ref. Such calls are many and small, so
-// they think little, and not at all where the session's do not.
+// model call: ref, else the one set for scripts, else the session's. Such
+// calls are many and small, so they think little, and not at all where the
+// session's do not.
 func (s *Session) scriptModel(ref string) (agent.Provider, string, string, error) {
 	s.mu.Lock()
 	runtime, model, pc, thinking := s.runtime, s.model, s.provider, s.thinking
+	if ref == "" {
+		ref = s.scriptModelSet
+	}
 	s.mu.Unlock()
 	if ref == "" {
 		if thinking != "off" && thinking != "" {
@@ -192,6 +198,13 @@ func (s *Session) scriptModel(ref string) (agent.Provider, string, string, error
 		}
 		return runtime, model, thinking, nil
 	}
+	return s.scriptModelFor(ref)
+}
+
+// scriptModelFor is scriptModel for a model that is not simply the
+// session's.
+func (s *Session) scriptModelFor(ref string) (agent.Provider, string, string, error) {
+	thinking := s.ThinkingLevel()
 	pc, model, err := s.settings.ResolveModel(s.currentProviderRef(ref))
 	if err != nil {
 		return nil, "", "", fmt.Errorf("model %q: %w", ref, err)
@@ -199,7 +212,7 @@ func (s *Session) scriptModel(ref string) (agent.Provider, string, string, error
 	if rc := pc.ReportsCost; s.limits.MaxCostUSD > 0 && (rc == nil || !*rc) {
 		return nil, "", "", fmt.Errorf("model %q: %w", ref, ErrCostNotReported)
 	}
-	runtime, err = s.scriptProvider(pc, model)
+	runtime, err := s.scriptProvider(pc, model)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("model %q: %w", ref, err)
 	}
@@ -207,6 +220,74 @@ func (s *Session) scriptModel(ref string) (agent.Provider, string, string, error
 		thinking = pc.lightThinking()
 	}
 	return runtime, model, thinking, nil
+}
+
+// ScriptModel is the model scripts' model calls use unless they name
+// another, as "provider/model", or "" for the session's own.
+func (s *Session) ScriptModel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.scriptModelSet
+}
+
+// DescribeScriptModel is ScriptModel in words.
+func (s *Session) DescribeScriptModel() string {
+	if ref := s.ScriptModel(); ref != "" {
+		return "scripts' model calls use " + ref
+	}
+	return "scripts' model calls use the session's model, " + s.Provider().Name + "/" + s.Model()
+}
+
+// SetScriptModel sets the model scripts' model calls use from the next one
+// on, for this session: "provider/model", a model of the current provider,
+// or part of the name of just one of those and Settings.ScriptModels. ""
+// goes back to the session's own model, whichever that is at the time. It is
+// for the user to call, never the model.
+func (s *Session) SetScriptModel(ref string) error {
+	ref = strings.TrimSpace(ref)
+	if ref != "" {
+		full, err := s.matchScriptModel(ref)
+		if err != nil {
+			return err
+		}
+		if _, _, _, err := s.scriptModelFor(full); err != nil {
+			return err
+		}
+		ref = full
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scriptModelSet = ref
+	return nil
+}
+
+// matchScriptModel is ref as "provider/model".
+func (s *Session) matchScriptModel(ref string) (string, error) {
+	current := s.Provider()
+	if strings.Contains(ref, "/") || current.lists(ref) {
+		pc, model, err := s.settings.ResolveModel(s.currentProviderRef(ref))
+		return pc.Name + "/" + model, err
+	}
+	known := slices.Clone(s.settings.ScriptModels)
+	for _, l := range [][]string{current.Models, current.ResponsesModels, current.GoogleModels, current.AnthropicModels} {
+		for _, id := range l {
+			known = append(known, current.Name+"/"+id)
+		}
+	}
+	var found []string
+	for _, k := range known {
+		_, id, _ := strings.Cut(k, "/")
+		if strings.Contains(strings.ToLower(id), strings.ToLower(ref)) && !slices.Contains(found, k) && current.checkChat(id) == nil {
+			found = append(found, k)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("no model matches %q: give it as provider/model", ref)
+	case 1:
+		return found[0], nil
+	}
+	return "", fmt.Errorf("%q matches several models: %s", ref, strings.Join(found, ", "))
 }
 
 // scriptProvider is the runtime provider for a model the user listed. It is

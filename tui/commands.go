@@ -19,6 +19,7 @@ import (
 
 const helpText = `Commands:
   /model [ref]        pick a model, or switch (e.g. /model gemini-4-argon, /model openai/gpt-5.1)
+  /scriptmodel [ref]  show or set the model scripts' llm calls use, by name or part of it (session: the session's own)
   /provider [name]    pick a provider, then one of its models (e.g. /provider openrouter)
   /thinking [level]   pick or set the reasoning level
   /compact [note]    summarize the conversation with the agent
@@ -121,6 +122,8 @@ func (m *model) command(line string) tea.Cmd {
 		})
 	case "model":
 		return m.modelCommand(arg)
+	case "scriptmodel":
+		return m.scriptModelCommand(arg)
 	case "provider":
 		return m.providerCommand(arg)
 	case "mcp":
@@ -617,6 +620,20 @@ func (m *model) fillModels(msg modelsMsg) tea.Cmd {
 	}
 	msg.p.setItems(items)
 	return nil
+}
+
+// scriptModelCommand shows or sets the model scripts' model calls use.
+func (m *model) scriptModelCommand(arg string) tea.Cmd {
+	if arg == "" {
+		return m.printDim(m.s.DescribeScriptModel() + " (/scriptmodel <ref>, or /scriptmodel session for the session's own)")
+	}
+	if strings.EqualFold(arg, "session") {
+		arg = ""
+	}
+	if err := m.s.SetScriptModel(arg); err != nil {
+		return m.printErr(err)
+	}
+	return m.printDim(m.s.DescribeScriptModel() + ", from the next call, for this session")
 }
 
 func (m *model) setModel(ref string) tea.Cmd {

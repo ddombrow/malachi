@@ -121,6 +121,7 @@ type Options struct {
 	// trustFiles are what a yes carried by Reopen as Trust was for (see
 	// TrustState.bound), and trustSession says it was the session's own.
 	trustFiles   map[string]string
+	scriptModel  *string // SetScriptModel's, carried by Reopen
 	trustSession bool
 	// work is the replaced session's clone of the project, in VM mode.
 	work *workspace
@@ -162,6 +163,9 @@ type Session struct {
 	planTmp   string
 	planRoots []string
 	codeMode  codeModeCounter
+	// scriptModelSet is what scripts' model calls use, "" for the session's
+	// model: Settings.ScriptModel or the last SetScriptModel.
+	scriptModelSet string
 	// scriptProviders are the providers of Settings.ScriptModels used so
 	// far, by "provider/model"; see scriptProvider.
 	scriptProviders map[string]agent.Provider
@@ -607,6 +611,10 @@ func Open(opts Options) (_ *Session, err error) {
 	s.mcp.setReadOnly(s.planMode)
 	s.coreTools, s.toolOpts = tools, toolOpts
 	s.codeMode.setMode(mode)
+	s.scriptModelSet = strings.TrimSpace(opts.Settings.ScriptModel)
+	if opts.scriptModel != nil {
+		s.scriptModelSet = *opts.scriptModel
+	}
 	tools = s.toolsFor(mode)
 	s.trims = &trimLog{}
 	s.preparer = newCodingContextPreparer(s.trims, opts.Settings.TrimToolOutput)
@@ -1326,6 +1334,8 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	opts.Loopback = s.loopbackSet
 	s.sbMu.Unlock()
 	opts.Limits = s.limits
+	scriptModel := s.ScriptModel()
+	opts.scriptModel = &scriptModel
 	if resume == "" {
 		opts.Model = s.Provider().Name + "/" + s.Model()
 		opts.ThinkingLevel = s.ThinkingLevel()
