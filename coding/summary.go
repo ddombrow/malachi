@@ -51,6 +51,12 @@ func SummarizeToolCall(name string, args map[string]any) string {
 			return "$ " + cmd + " (background job)"
 		}
 		return "$ " + cmd
+	case llmToolName:
+		what := str("label")
+		if strings.TrimSpace(what) == "" {
+			what = str("prompt")
+		}
+		return clipLine(strings.Join(append([]string{"llm"}, strings.Fields(what)...), " "), 100)
 	case questionToolName:
 		list, _ := args["questions"].([]any)
 		if len(list) == 0 {

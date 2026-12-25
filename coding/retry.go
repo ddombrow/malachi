@@ -2,7 +2,6 @@ package coding
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -110,10 +109,11 @@ func (s *Session) streamRetrying(ctx context.Context, provider agent.Provider, r
 		s.budget.Load().addUsage(failed.Usage)
 		usage = usage.Add(failed.Usage)
 		if !s.retryStream(ctx, failed, attempt) {
-			if failed.ErrorMessage == "" {
-				return nil, errors.New("the provider failed")
+			msg := failed.ErrorMessage
+			if msg == "" {
+				msg = "the provider failed"
 			}
-			return nil, errors.New(failed.ErrorMessage)
+			return nil, &modelCallError{msg: msg, kind: agent.Classify(failed)}
 		}
 		reset()
 	}

@@ -100,7 +100,7 @@ role and tools:
 | Flag | Effect |
 | --- | --- |
 | `-role FILE` | FILE's text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it |
-| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git`, `question` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
+| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git`, `llm`, `question` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
 | `-no-mcp` | start no [MCP servers](#mcp-servers): `mcp.json` is not read, so only the built-in tools `-tools` names are offered |
 
 `malachi -mode rpc -tools read,grep,glob -no-mcp -role scout.md` makes an
@@ -790,6 +790,42 @@ work stays out. The tool only looks; commits and the rest are still bash's.
 git runs in the sandbox as a command does, without the hooks, external
 diffs, textconv and fsmonitor programs the repository's configuration may
 name.
+
+A script can call a model itself, with an `llm` tool the model is not offered
+directly: one request, with no tools and no conversation, for judging,
+sorting, extracting from or summarizing text the script holds. With a
+`schema` (JSON Schema) the answer comes back as data that fits it:
+
+```js
+const files = (await tools.glob({ pattern: "docs/*.md" })).details.paths;
+return Promise.all(files.map(async (path) => {
+  const { text } = await tools.read({ path });
+  const r = await tools.llm({
+    label: `check ${path}`,
+    prompt: `Does this page describe a removed feature?\n\n${text}`,
+    schema: { type: "object", properties: { stale: { type: "boolean" }, why: { type: "string" } }, required: ["stale", "why"] },
+  });
+  return { path, ...(r.isError ? { error: r.text } : r.details.value) };
+}));
+```
+
+An answer that does not fit goes back to the model with what is wrong, for
+three tries in all; the check covers the same keywords as a
+[structured answer](#structured-answers)'s, so `$ref` and `pattern`, say, guide the
+model but are not checked. Calls use the session's model with little
+thinking. To let scripts use others, such as a cheaper one, list them in
+`settings.json`; the model picks from that list and no further:
+
+```json
+"scriptModels": ["opencode-go/glm-5.2"]
+```
+
+What the calls cost counts toward a [run's cost limit](#run-limits), though
+they are not turns or tool calls, and each reports its own as
+`details.costUSD` where the provider says. In the TUI, where no limit applies,
+only the 200 calls a script may make in all bound them. After a provider's rate or
+usage limit, the script's later calls are refused. `-tools` can leave `llm`
+out.
 
 Scripts can also ask you something, with a `question` tool the model is not
 offered directly:

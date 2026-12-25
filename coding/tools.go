@@ -31,9 +31,9 @@ func CodingTools(cwd string, opts ToolOptions) []*agent.Tool {
 }
 
 // BuiltinToolNames are the built-in tools Options.Tools may name. git is
-// offered only through scripts, in a repository, and question only through
-// scripts, when somebody answers.
-var BuiltinToolNames = []string{"read", "grep", "glob", "bash", "fetch", "edit", "write", "jobs", "git", questionToolName}
+// offered only through scripts, in a repository, llm only through scripts, and
+// question only through scripts, when somebody answers.
+var BuiltinToolNames = []string{"read", "grep", "glob", "bash", "fetch", "edit", "write", "jobs", "git", llmToolName, questionToolName}
 
 // offeredTools keeps the tools names lists; nil keeps them all.
 func offeredTools(tools []*agent.Tool, names []string) ([]*agent.Tool, error) {

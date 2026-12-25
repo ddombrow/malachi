@@ -91,10 +91,14 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 	tools := core
 	if mode != CodeModeOff {
 		var scriptOnly []*agent.Tool
-		if s.toolNames == nil || slices.Contains(s.toolNames, "git") {
+		named := func(name string) bool { return s.toolNames == nil || slices.Contains(s.toolNames, name) }
+		if named("git") {
 			scriptOnly = s.wrapTools(gitToolFor(s.toolCwd, s.toolOpts))
 		}
-		if s.Questions() && (s.toolNames == nil || slices.Contains(s.toolNames, questionToolName)) {
+		if named(llmToolName) {
+			scriptOnly = append(slices.Clip(scriptOnly), s.newLLMTool())
+		}
+		if s.Questions() && named(questionToolName) {
 			scriptOnly = append(scriptOnly, s.newQuestionTool())
 		}
 		tools = withScripts(core, scriptOnly, s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode)

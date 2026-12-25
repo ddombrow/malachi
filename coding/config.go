@@ -114,6 +114,9 @@ type Settings struct {
 	// PlanMode starts sessions in plan mode: the agent may investigate, but
 	// nothing can change the workspace. See Session.SetPlanMode.
 	PlanMode bool `json:"planMode,omitempty"`
+	// ScriptModels are the models ("provider/model") a script's llm calls
+	// may name instead of the session's. Empty means only the session's.
+	ScriptModels []string `json:"scriptModels,omitempty"`
 	// TrimToolOutput replaces old tool output in requests with a marker
 	// whenever it passes a ceiling. Off, it is trimmed only by /trim.
 	TrimToolOutput bool `json:"trimToolOutput,omitempty"`
