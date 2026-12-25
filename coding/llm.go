@@ -261,25 +261,49 @@ func (s *Session) SetScriptModel(ref string) error {
 	return nil
 }
 
-// matchScriptModel is ref as "provider/model".
+// matchScriptModel is ref as "provider/model". Where ref names neither a
+// provider nor a model the current one lists, it must be part of the name of
+// just one model known here, or the whole of it. Unlike SetModel it does not
+// try an unknown name on the default provider: that would come to light only
+// when a script's calls fail.
 func (s *Session) matchScriptModel(ref string) (string, error) {
-	current := s.Provider()
-	if strings.Contains(ref, "/") || current.lists(ref) {
-		pc, model, err := s.settings.ResolveModel(s.currentProviderRef(ref))
+	current, providers := s.Provider(), s.settings.ProviderConfigs()
+	name, _, slash := strings.Cut(ref, "/")
+	if _, known := providers[name]; slash && known {
+		pc, model, err := s.settings.ResolveModel(ref)
 		return pc.Name + "/" + model, err
 	}
-	known := slices.Clone(s.settings.ScriptModels)
-	for _, l := range [][]string{current.Models, current.ResponsesModels, current.GoogleModels, current.AnthropicModels} {
-		for _, id := range l {
-			known = append(known, current.Name+"/"+id)
+	if current.lists(ref) {
+		return current.Name + "/" + ref, nil
+	}
+
+	var part, whole []string
+	add := func(pc ProviderConfig, model string) {
+		full, id, want := pc.Name+"/"+model, strings.ToLower(model), strings.ToLower(ref)
+		if model == "" || !strings.Contains(id, want) || slices.Contains(part, full) || pc.checkChat(model) != nil {
+			return
+		}
+		part = append(part, full)
+		if id == want {
+			whole = append(whole, full)
 		}
 	}
-	var found []string
-	for _, k := range known {
-		_, id, _ := strings.Cut(k, "/")
-		if strings.Contains(strings.ToLower(id), strings.ToLower(ref)) && !slices.Contains(found, k) && current.checkChat(id) == nil {
-			found = append(found, k)
+	for _, m := range s.settings.ScriptModels {
+		if pc, model, err := s.settings.ResolveModel(s.currentProviderRef(m)); err == nil {
+			add(pc, model)
 		}
+	}
+	for _, id := range slices.Concat(current.Models, current.ResponsesModels, current.GoogleModels, current.AnthropicModels, []string{current.DefaultModel}) {
+		add(current, id)
+	}
+	live, _ := cachedModelInfo(current) // what its endpoint lists, once fetched
+	for _, m := range live {
+		add(current, m.ID)
+	}
+
+	found := part
+	if len(whole) > 0 {
+		found = whole
 	}
 	switch len(found) {
 	case 0:

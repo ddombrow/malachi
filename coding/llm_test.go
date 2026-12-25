@@ -13,6 +13,7 @@ import (
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/ai"
 	"github.com/ddombrow/malachi/ai/fake"
+	"github.com/ddombrow/malachi/ai/openai"
 )
 
 // llmAnswer is a reply that gives args through the answer tool.
@@ -359,6 +360,39 @@ func TestSetScriptModel(t *testing.T) {
 	}
 	s = next
 	uses("small-b")
+}
+
+// Part of a name is looked for among all the models known here, each with
+// its own provider's idea of what it is.
+func TestSetScriptModelMatches(t *testing.T) {
+	settings := &Settings{DefaultProvider: "p", DefaultModel: "big", ScriptModels: []string{"bare-1", "q/tiny", "q/tiny-2", "q/vectors", "q/shared"}, Providers: map[string]ProviderConfig{
+		"p": {BaseURL: "http://127.0.0.1:1/match-test", DefaultModel: "usual", EmbeddingModels: []string{"shared"}},
+		"q": {BaseURL: "http://127.0.0.1:1", Models: []string{"tiny", "tiny-2", "shared"}, EmbeddingModels: []string{"vectors"}},
+	}}
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Provider: fake.New(), NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	storeModelInfo(s.Provider(), []openai.ModelInfo{{ID: "maker/live-model"}, {ID: "live-vectors", Type: openai.ModelEmbedding}})
+	for _, tc := range []struct{ ref, want, err string }{
+		{"bare", "p/bare-1", ""}, // listed without a provider
+		{"hare", "q/shared", ""}, // an embedding model of p's, but not of q's
+		{"tiny", "q/tiny", ""},   // the whole name of one, part of another
+		{"iny", "", "q/tiny, q/tiny-2"},
+		{"usu", "p/usual", ""}, // the provider's default
+		{"live", "p/maker/live-model", ""},
+		{"maker/live-model", "p/maker/live-model", ""},
+		{"maker/live", "p/maker/live-model", ""},
+		{"vectors", "", "no model matches"},
+		{"nosuch/tiny", "", "no model matches"}, // not the default provider's "nosuch/tiny"
+	} {
+		_ = s.SetScriptModel("")
+		err := s.SetScriptModel(tc.ref)
+		if s.ScriptModel() != tc.want || (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%q: %q, %v; want %q, %q", tc.ref, s.ScriptModel(), err, tc.want, tc.err)
+		}
+	}
 }
 
 func TestLLMSummary(t *testing.T) {
