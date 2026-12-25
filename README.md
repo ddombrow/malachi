@@ -538,6 +538,12 @@ saved and resumed like any other.
   settings (`agent.sandbox_permissions`, its writable paths) are for Zed's
   own agent and change nothing here; widen malachi's with `/allow-read`,
   `/allow-write`, the network picker, or `sandbox` in `~/.malachi/settings.json`.
+- **Questions.** Where the editor can show forms (ACP elicitation, which Zed
+  has), scripts get the [`question` tool](#code-mode). A question is a form in
+  the thread: pick an option or type an answer, which wins over the option
+  picked, or is added where several are allowed. Decline and Cancel both
+  dismiss it, and Stop takes it down. The answers are then shown as a notice,
+  or in the reply where the editor has no notices.
 - **Project trust.** When a project's instruction files are undecided, the
   first prompt brings up the editor's permission dialog: trust for this
   session, always, not now, or never. Dismissing it sends nothing.
@@ -801,12 +807,13 @@ dismisses them. The transcript stays scrollable meanwhile. An answer is only
 text for the script; it cannot approve anything or change the sandbox. The
 script's timeout stops while it waits for you.
 
-The tool is there only when somebody can answer: in the TUI, and in RPC mode
-once the client says so ([Questions](#questions)). With `-p` the model is told
+The tool is there only when somebody can answer: in the TUI, in an
+[editor](#editors-acp) that can show forms, as Zed can, and in RPC mode once
+the client says so ([Questions](#questions)). With `-p` the model is told
 that nobody can answer, and to state what it assumed instead. While a
 [goal](#goal-mode) is active a question fails with the same advice, so an
-unattended session does not stop to wait. In Zed (ACP) it is not offered, nor where
-`-tools` leaves out `question`.
+unattended session does not stop to wait. Nor is it offered where `-tools`
+leaves out `question`.
 
 A script can do nothing the model could not do one call at a time with the
 same tools and bash. It runs

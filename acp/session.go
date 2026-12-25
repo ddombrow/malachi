@@ -44,6 +44,10 @@ type acpSession struct {
 	// before holds an edited file's text from when its tool call started,
 	// by call id, so the call's end can show the change as a diff.
 	before map[string]snapshot
+	// asked are the questions the agent waits on, and closeForm takes down
+	// the form that asks them.
+	asked     []coding.Question
+	closeForm context.CancelFunc
 }
 
 // snapshot is a file's text before a tool changed it.
@@ -86,8 +90,11 @@ func (as *acpSession) close() {
 		return
 	}
 	as.closed = true
-	unsub := as.unsub
+	unsub, closeForm := as.unsub, as.closeForm
 	as.mu.Unlock()
+	if closeForm != nil {
+		closeForm()
+	}
 	if unsub != nil {
 		unsub()
 	}

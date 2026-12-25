@@ -29,6 +29,11 @@ type clientCapabilities struct {
 		Compaction *struct{} `json:"compaction,omitempty"`
 		Notices    *struct{} `json:"notices,omitempty"`
 	} `json:"session"`
+	// Elicitation says which ways of asking the user it has. Only one that
+	// is named and not null counts.
+	Elicitation struct {
+		Form *struct{} `json:"form,omitempty"`
+	} `json:"elicitation"`
 }
 
 type initializeResult struct {
@@ -283,4 +288,36 @@ type permissionResult struct {
 		Outcome  string `json:"outcome"` // selected or cancelled
 		OptionID string `json:"optionId,omitempty"`
 	} `json:"outcome"`
+}
+
+// elicitationParams asks the user to fill in a form.
+type elicitationParams struct {
+	SessionID       string     `json:"sessionId"`
+	Mode            string     `json:"mode"`
+	Message         string     `json:"message"`
+	RequestedSchema formSchema `json:"requestedSchema"`
+}
+
+type formSchema struct {
+	Type       string               `json:"type"`
+	Properties map[string]formField `json:"properties"`
+	Required   []string             `json:"required,omitempty"`
+}
+
+type formField struct {
+	Type  string     `json:"type"`
+	Title string     `json:"title,omitempty"`
+	Enum  []string   `json:"enum,omitempty"`
+	Items *formItems `json:"items,omitempty"` // of an array: several choices
+}
+
+type formItems struct {
+	Type string   `json:"type"`
+	Enum []string `json:"enum"`
+}
+
+// elicitationResult: action is accept, decline or cancel.
+type elicitationResult struct {
+	Action  string                     `json:"action"`
+	Content map[string]json.RawMessage `json:"content"`
 }

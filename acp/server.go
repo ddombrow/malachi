@@ -244,6 +244,7 @@ func (sv *Server) open(cwd, resume string, servers []mcpServer, dirs []string) (
 		}
 		opts.Settings = settings
 	}
+	opts.Questions = sv.clientCaps().Elicitation.Form != nil
 	opts.ExtraMCPServers = sv.editorServers(settings, servers)
 
 	s, err := sv.opts.Open(opts)

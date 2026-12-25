@@ -76,7 +76,8 @@ type reply struct {
 
 // conn is one JSON-RPC 2.0 connection over newline-delimited messages, the
 // stdio transport ACP uses. It serves the client's requests and sends the
-// agent's own (session/request_permission), matching replies by id.
+// agent's own (session/request_permission,
+// elicitation/create), matching replies by id.
 type conn struct {
 	r   io.Reader
 	w   io.Writer
@@ -301,6 +302,8 @@ func (c *conn) call(ctx context.Context, method string, params, result any) erro
 		default:
 		}
 		c.forget(key)
+		// So the client takes down what it was asking the user.
+		_ = c.notifyClient("$/cancel_request", map[string]any{"requestId": id})
 		return ctx.Err()
 	}
 }

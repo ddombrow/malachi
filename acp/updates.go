@@ -100,6 +100,10 @@ func (as *acpSession) event(e any) {
 			}
 			as.notice("warning", "Goal review error", msg)
 		}
+	case coding.QuestionEvent:
+		as.askQuestion(e)
+	case coding.QuestionClosedEvent:
+		as.questionClosed(e)
 	case coding.StreamRetryEvent:
 		as.notice("warning", "The model call failed", e.Error+": "+e.Notice())
 	case coding.CompactionStartEvent:
