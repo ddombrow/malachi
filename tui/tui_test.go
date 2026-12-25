@@ -993,4 +993,13 @@ func TestCopySkipsRetriedReplies(t *testing.T) {
 	if m.lastReply != "whole" {
 		t.Errorf("the last reply is %q", m.lastReply)
 	}
+	// A call that a running script makes is not a reply.
+	end("I will check", agent.StopToolUse)
+	m.Update(sessionEventsMsg{&agent.ToolExecutionStartEvent{ToolCallID: "c1", ToolName: "script"}})
+	out := shown(m, func() tea.Cmd {
+		return m.handleEvent(coding.StreamRetryEvent{Attempt: 1, Error: "connection reset"})
+	})
+	if m.lastReply != "I will check" || !strings.Contains(out, "connection reset") {
+		t.Errorf("after a script's call died, the last reply is %q, and shown: %q", m.lastReply, out)
+	}
 }

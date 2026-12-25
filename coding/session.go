@@ -71,11 +71,12 @@ type Options struct {
 	GoalMaxCycles int
 
 	// Tools names the built-in tools to offer: read, grep, glob, bash,
-	// fetch, edit, write, jobs and git. Nil offers them all. The script tool
-	// and MCP servers' tools are not built-ins: the code mode and mcp.json
-	// decide those, and a script can call only the tools offered. An
-	// embedder that is not a coding agent uses it, with Role, to leave out
-	// the tools that touch files or run commands.
+	// fetch, edit, write, jobs, git, llm and question, the last three only
+	// to scripts. Nil offers them all. The script tool and MCP servers'
+	// tools are not built-ins: the code mode and mcp.json decide those, and
+	// a script can call only the tools offered. An embedder that is not a
+	// coding agent uses it, with Role, to leave out the tools that touch
+	// files or run commands.
 	Tools []string
 	// Role replaces the paragraph that opens the system prompt, which
 	// describes a coding assistant. The tools, MCP servers and guidelines
@@ -161,9 +162,12 @@ type Session struct {
 	planTmp   string
 	planRoots []string
 	codeMode  codeModeCounter
-	mcp       *MCPManager
-	jobs      *jobManager // background jobs; nil once handed to a reopened session
-	git       *gitWatch   // what git runs outside the sandbox; see gitwatch.go
+	// scriptProviders are the providers of Settings.ScriptModels used so
+	// far, by "provider/model"; see scriptProvider.
+	scriptProviders map[string]agent.Provider
+	mcp             *MCPManager
+	jobs            *jobManager // background jobs; nil once handed to a reopened session
+	git             *gitWatch   // what git runs outside the sandbox; see gitwatch.go
 	// work is the clone of the project the session works on in VM mode,
 	// and toolCwd the clone's counterpart of cwd, where tools work; see
 	// workspace.go. Without VM mode, work is nil and toolCwd is cwd.

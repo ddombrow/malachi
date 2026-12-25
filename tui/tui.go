@@ -723,7 +723,9 @@ func (m *model) handleEvent(e any) tea.Cmd {
 	case coding.QuestionClosedEvent:
 		return m.questionClosed(ev)
 	case coding.StreamRetryEvent:
-		if m.phase != "" || m.goalReviewing {
+		// Not the conversation's own call: a summary's, a goal review's, or
+		// one a running script made. No failed reply is on the screen.
+		if m.phase != "" || m.goalReviewing || len(m.tools) > 0 {
 			return m.printDim(ev.Error + " — " + ev.Notice())
 		}
 		m.lastReply = m.replyBefore    // the failed one is being replaced

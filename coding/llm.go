@@ -40,7 +40,9 @@ func (e *modelCallError) Error() string { return e.msg }
 
 // llmDetails are the llm tool's result details.
 type llmDetails struct {
-	Value any    `json:"value,omitempty"`
+	// Value is the answer to a call with a schema. It is a pointer because
+	// the answer may be null, which is not the same as there being none.
+	Value *any   `json:"value,omitempty"`
 	Model string `json:"model"`
 	// CostUSD is what the call cost, where the provider reports it.
 	CostUSD float64 `json:"costUSD,omitempty"`
@@ -87,7 +89,7 @@ func (s *Session) newLLMTool() *agent.Tool {
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			script, _, _ := strings.Cut(id, "/") // the script's own call id
+			script := id[:max(0, strings.LastIndexByte(id, '/'))] // the script's own call id, which may have a / too
 			if why := stops.reason(script); why != "" {
 				return agent.ToolResult{}, fmt.Errorf("not called: an earlier model call in this script hit a limit (%s)", why)
 			}
@@ -132,16 +134,19 @@ type llmRequest struct {
 
 func parseLLMRequest(args map[string]any, models []string) (llmRequest, error) {
 	var r llmRequest
-	for name, dst := range map[string]*string{"prompt": &r.prompt, "system": &r.system, "model": &r.model, "label": new(string)} {
-		v, ok := args[name]
+	for _, arg := range []struct {
+		name string
+		dst  *string
+	}{{"prompt", &r.prompt}, {"system", &r.system}, {"model", &r.model}, {"label", new(string)}} {
+		v, ok := args[arg.name]
 		if !ok || v == nil {
 			continue
 		}
 		text, ok := v.(string)
 		if !ok {
-			return r, fmt.Errorf("argument %q must be a string", name)
+			return r, fmt.Errorf("argument %q must be a string", arg.name)
 		}
-		*dst = text
+		*arg.dst = text
 	}
 	if strings.TrimSpace(r.prompt) == "" {
 		return r, errors.New(`argument "prompt" is required`)
@@ -160,12 +165,14 @@ func parseLLMRequest(args map[string]any, models []string) (llmRequest, error) {
 		r.schema = schema
 		if schema["type"] != "object" {
 			// A tool's arguments are an object, so anything else goes in one.
-			r.schema, r.wrapped = object(map[string]any{"value": schema}, "value"), true
-			if defs, ok := schema["$defs"]; ok {
-				inner := maps.Clone(schema)
-				delete(inner, "$defs")
-				r.schema = object(map[string]any{"value": inner}, "value")
-				r.schema["$defs"] = defs // references look for them at the root
+			inner := maps.Clone(schema)
+			r.schema, r.wrapped = object(map[string]any{"value": inner}, "value"), true
+			// These belong at the root: references look for definitions there.
+			for _, key := range []string{"$schema", "$defs", "definitions"} {
+				if v, ok := schema[key]; ok {
+					r.schema[key] = v
+					delete(inner, key)
+				}
 			}
 		}
 	}
@@ -192,11 +199,40 @@ func (s *Session) scriptModel(ref string) (agent.Provider, string, string, error
 	if rc := pc.ReportsCost; s.limits.MaxCostUSD > 0 && (rc == nil || !*rc) {
 		return nil, "", "", fmt.Errorf("model %q: %w", ref, ErrCostNotReported)
 	}
-	runtime, err = pc.NewProvider(model)
+	runtime, err = s.scriptProvider(pc, model)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("model %q: %w", ref, err)
 	}
-	return runtime, model, pc.lightThinking(), nil
+	if thinking != "off" || !slices.Contains(pc.ThinkingLevels, "off") {
+		thinking = pc.lightThinking()
+	}
+	return runtime, model, thinking, nil
+}
+
+// scriptProvider is the runtime provider for a model the user listed. It is
+// kept for the session, as a provider learns what its endpoint takes.
+func (s *Session) scriptProvider(pc ProviderConfig, model string) (agent.Provider, error) {
+	key := pc.Name + "/" + model
+	s.mu.Lock()
+	p := s.scriptProviders[key]
+	s.mu.Unlock()
+	if p != nil {
+		return p, nil
+	}
+	p, err := pc.NewProvider(model)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if first := s.scriptProviders[key]; first != nil { // made by a call alongside
+		return first, nil
+	}
+	if s.scriptProviders == nil {
+		s.scriptProviders = map[string]agent.Provider{}
+	}
+	s.scriptProviders[key] = p
+	return p, nil
 }
 
 // lightThinking is the least thinking the provider has that is still some,
@@ -258,7 +294,7 @@ func (s *Session) callLLM(ctx context.Context, r llmRequest) (agent.ToolResult, 
 		}
 		value, problems := r.answer(reply)
 		if len(problems) == 0 {
-			details.Value = value
+			details.Value = &value
 			raw, err := json.Marshal(value)
 			if err != nil {
 				return agent.ToolResult{}, err

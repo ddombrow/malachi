@@ -55,6 +55,13 @@ func TestLLMInAScript(t *testing.T) {
 		"data as text":   {`{prompt: "hi", ` + kind + `}`, []fake.Script{fake.Text("```json\n{\"kind\":\"bug\"}\n```")}, `"value":{"kind":"bug"}`, 1},
 		"a list":         {`{prompt: "hi", ` + names + `}`, []fake.Script{llmAnswer(map[string]any{"value": []any{"a", "b"}})}, `"value":["a","b"]`, 1},
 		"a list as text": {`{prompt: "hi", ` + names + `}`, []fake.Script{fake.Text(`["a"]`)}, `"value":["a"]`, 1},
+		"false":          {`{prompt: "hi", schema: {type: "boolean"}}`, []fake.Script{llmAnswer(map[string]any{"value": false})}, `"value":false`, 1},
+		"zero":           {`{prompt: "hi", schema: {type: "integer"}}`, []fake.Script{llmAnswer(map[string]any{"value": 0})}, `"value":0`, 1},
+		"empty string":   {`{prompt: "hi", schema: {type: "string"}}`, []fake.Script{llmAnswer(map[string]any{"value": ""})}, `"value":""`, 1},
+		"empty list":     {`{prompt: "hi", ` + names + `}`, []fake.Script{llmAnswer(map[string]any{"value": []any{}})}, `"value":[]`, 1},
+		"empty object":   {`{prompt: "hi", schema: {type: "object"}}`, []fake.Script{llmAnswer(map[string]any{})}, `"value":{}`, 1},
+		"null":           {`{prompt: "hi", schema: {type: ["string", "null"]}}`, []fake.Script{llmAnswer(map[string]any{"value": nil})}, `"value":null`, 1},
+		"null as text":   {`{prompt: "hi", schema: {type: ["string", "null"]}}`, []fake.Script{fake.Text("null")}, `"value":null`, 1},
 		"cut off": {`{prompt: "hi"}`, []fake.Script{func(_ context.Context, _ agent.Request, b *ai.Builder) {
 			b.Text("hel")
 			b.Done(agent.StopLength)
@@ -164,9 +171,11 @@ func TestLLMCallsRunTogether(t *testing.T) {
 // Once a call hits a provider's limit the script's later ones are not made,
 // but the next script's are.
 func TestLLMStopsAtAProvidersLimit(t *testing.T) {
+	// Providers' call ids may have a / of their own.
 	const two = `const a = await tools.llm({prompt: "a"}); const b = await tools.llm({prompt: "b"}); return a.text + " / " + b.text`
-	second := fake.ToolCalls("", fake.Call{ID: "c2", Name: "script", Args: map[string]any{"code": two}})
-	s, p := openAsking(t, Options{}, scriptCall(two), fake.Fail("rate limit reached"), second, fake.Text("A"), fake.Text("B"), fake.Text("done"))
+	second := fake.ToolCalls("", fake.Call{ID: "call/2", Name: "script", Args: map[string]any{"code": two}})
+	first := fake.ToolCalls("", fake.Call{ID: "call/1", Name: "script", Args: map[string]any{"code": two}})
+	s, p := openAsking(t, Options{}, first, fake.Fail("rate limit reached"), second, fake.Text("A"), fake.Text("B"), fake.Text("done"))
 	if err := s.Prompt(context.Background(), "go"); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +251,8 @@ func TestToolListDecidesLLM(t *testing.T) {
 }
 
 func TestLLMDetailsFitTheSchema(t *testing.T) {
-	for _, d := range []llmDetails{{Model: "m"}, {Model: "m", Value: []any{"a"}, CostUSD: 0.1}} {
+	var list, null any = []any{"a"}, nil
+	for _, d := range []llmDetails{{Model: "m"}, {Model: "m", Value: &list, CostUSD: 0.1}, {Model: "m", Value: &null}} {
 		var v any
 		raw, _ := json.Marshal(d)
 		_ = json.Unmarshal(raw, &v)
@@ -252,19 +262,64 @@ func TestLLMDetailsFitTheSchema(t *testing.T) {
 	}
 }
 
-// Definitions stay at the root, where references look for them.
+// Definitions, under either name, stay at the root, where references look
+// for them.
 func TestLLMSchemaKeepsItsDefinitions(t *testing.T) {
-	var args map[string]any
-	_ = json.Unmarshal([]byte(`{"prompt":"x","schema":{"type":"array","items":{"$ref":"#/$defs/a"},"$defs":{"a":{"type":"string"}}}}`), &args)
-	r, err := parseLLMRequest(args, nil)
-	if err != nil {
-		t.Fatal(err)
+	for _, defs := range []string{"$defs", "definitions"} {
+		var args map[string]any
+		_ = json.Unmarshal([]byte(strings.ReplaceAll(`{"prompt":"x","schema":{"$schema":"s","type":"array","items":{"$ref":"#/DEFS/a"},"DEFS":{"a":{"type":"string"}}}}`, "DEFS", defs)), &args)
+		r, err := parseLLMRequest(args, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want any
+		raw, _ := json.Marshal(r.schema)
+		_ = json.Unmarshal(raw, &got)
+		_ = json.Unmarshal([]byte(strings.ReplaceAll(`{"$schema":"s","type":"object","properties":{"value":{"type":"array","items":{"$ref":"#/DEFS/a"}}},"required":["value"],"additionalProperties":false,"DEFS":{"a":{"type":"string"}}}`, "DEFS", defs)), &want)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("schema %s", raw)
+		}
+		if schema := args["schema"].(map[string]any); schema[defs] == nil {
+			t.Error("the caller's schema was changed")
+		}
 	}
-	var got, want any
-	raw, _ := json.Marshal(r.schema)
-	_ = json.Unmarshal(raw, &got)
-	_ = json.Unmarshal([]byte(`{"type":"object","properties":{"value":{"type":"array","items":{"$ref":"#/$defs/a"}}},"required":["value"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}}`), &want)
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("schema %s", raw)
+}
+
+// A listed model does not think where the session does not, if it can help
+// it, and its provider is kept from call to call.
+func TestScriptModelThinkingAndProvider(t *testing.T) {
+	settings := &Settings{ScriptModels: []string{"cheap/small"}, Providers: map[string]ProviderConfig{
+		"cheap":  {BaseURL: "http://127.0.0.1:1", Models: []string{"small"}, ThinkingLevels: standardThinking},
+		"always": {BaseURL: "http://127.0.0.1:1", Models: []string{"small"}, ThinkingLevels: []string{"low", "high"}},
+	}}
+	s, _ := openAsking(t, Options{})
+	s.settings = settings
+	for _, tc := range []struct{ ref, session, want string }{
+		{"cheap/small", "high", "low"}, {"cheap/small", "off", "off"}, {"cheap/small", "", "low"}, {"always/small", "off", "low"},
+	} {
+		s.thinking = tc.session
+		p, _, got, err := s.scriptModel(tc.ref)
+		if err != nil || got != tc.want {
+			t.Errorf("%s, session at %q: %q (%v), want %q", tc.ref, tc.session, got, err, tc.want)
+		}
+		if again, _, _, _ := s.scriptModel(tc.ref); again != p {
+			t.Errorf("%s: a new provider for each call", tc.ref)
+		}
+	}
+}
+
+func TestLLMSummary(t *testing.T) {
+	for _, tc := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{}, "llm"},
+		{map[string]any{"prompt": "is this\n a bug?"}, "llm is this a bug?"},
+		{map[string]any{"prompt": "is this a bug?", "label": " "}, "llm is this a bug?"},
+		{map[string]any{"prompt": "is this a bug?", "label": "triage #1"}, "llm triage #1"},
+	} {
+		if got := SummarizeToolCall(llmToolName, tc.args); got != tc.want {
+			t.Errorf("%v: %q, want %q", tc.args, got, tc.want)
+		}
 	}
 }
