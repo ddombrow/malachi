@@ -5,7 +5,7 @@
 // Scripts run in QuickJS-ng compiled to WebAssembly (quickjs.wasm, built from
 // wasm/ by `go tool task wasm`) under wazero. The guest gets no filesystem,
 // network, environment or timers: it can print, read a clock, and hand tool
-// calls to the host, which runs them through the caller's Batch. Whatever a
+// calls to the host, which runs them through the caller's Start. Whatever a
 // script does, it does through tools.
 package codemode
 
@@ -63,15 +63,17 @@ type Script struct {
 	// return a value.
 	Code string
 	// Tools is the catalog the script sees. Calls are not limited to it:
-	// Batch decides what a name means.
+	// Start decides what a name means.
 	Tools  []ToolInfo
 	Limits Limits
 }
 
-// Batch runs calls a script made while it had nothing else to do, and
-// returns their results in the same order. Calls in one batch were made
-// together (say, under Promise.all) and may run concurrently.
-type Batch func(ctx context.Context, calls []Call) []Result
+// Start sets going the calls a script made since it last waited, and returns
+// without waiting for them. It must call done once for each, by its ID, from
+// any goroutine. The script goes on as each result arrives, so more calls
+// may come while earlier ones run: which of them may overlap is for Start to
+// say.
+type Start func(ctx context.Context, calls []Call, done func(id int, r Result))
 
 // Limits bound one script. Zero fields take the defaults.
 type Limits struct {
@@ -169,8 +171,9 @@ func (e *Engine) Close(ctx context.Context) error { return e.rt.Close(ctx) }
 
 // Run runs a script. It returns an error only when the script could not be
 // run at all or was stopped by ctx; a script that throws ends with
-// Outcome.Error.
-func (e *Engine) Run(ctx context.Context, sc Script, batch Batch) (Outcome, error) {
+// Outcome.Error. However the script ends, Run returns only once every call
+// it made is done, those it did not wait for too.
+func (e *Engine) Run(ctx context.Context, sc Script, start Start) (Outcome, error) {
 	lim := sc.Limits.withDefaults()
 	tools := sc.Tools
 	if tools == nil {
@@ -180,7 +183,7 @@ func (e *Engine) Run(ctx context.Context, sc Script, batch Batch) (Outcome, erro
 	if err != nil {
 		return Outcome{}, fmt.Errorf("codemode: tool catalog: %w", err)
 	}
-	st := &runState{ctx: ctx, lim: lim, batch: batch}
+	st := newRunState(ctx, lim, start)
 	cfg := wazero.NewModuleConfig().
 		WithName(""). // anonymous, so scripts can run side by side
 		WithStartFunctions("_initialize").
@@ -209,6 +212,7 @@ func (e *Engine) Run(ctx context.Context, sc Script, batch Batch) (Outcome, erro
 	res, err := mod.ExportedFunction("cm_run").Call(rctx,
 		api.EncodeU32(pre.ptr), api.EncodeU32(pre.n), api.EncodeU32(src.ptr), api.EncodeU32(src.n),
 		api.EncodeI32(int32(lim.Memory)))
+	st.wait()
 	out := st.outcome()
 	if err != nil {
 		return out, stopped(ctx, fmt.Errorf("codemode: %w", err))
@@ -254,12 +258,58 @@ func putString(ctx context.Context, mod api.Module, s string) (guestString, erro
 type runState struct {
 	ctx   context.Context
 	lim   Limits
-	batch Batch
+	start Start
 
-	mu      sync.Mutex
-	out     Outcome
-	printed int
-	pending []byte // the last batch response, until the guest takes it
+	mu       sync.Mutex
+	out      Outcome
+	printed  int
+	pending  []byte // the last batch response, until the guest takes it
+	running  int    // calls started and not done
+	finished []finishedCall
+	ended    *sync.Cond // on mu: a call was done
+}
+
+// finishedCall is a call's result as the prelude takes it.
+type finishedCall struct {
+	ID int `json:"id"`
+	Result
+}
+
+func newRunState(ctx context.Context, lim Limits, start Start) *runState {
+	st := &runState{ctx: ctx, lim: lim, start: start}
+	st.ended = sync.NewCond(&st.mu)
+	return st
+}
+
+// done takes a call's result.
+func (st *runState) done(id int, r Result) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.running--
+	st.finished = append(st.finished, finishedCall{ID: id, Result: r})
+	st.ended.Broadcast()
+}
+
+// next is the results that have come since it was last called, waiting for
+// one if there are none.
+func (st *runState) next() []finishedCall {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for len(st.finished) == 0 && st.running > 0 {
+		st.ended.Wait()
+	}
+	got := st.finished
+	st.finished = nil
+	return got
+}
+
+// wait returns once no call is running.
+func (st *runState) wait() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for st.running > 0 {
+		st.ended.Wait()
+	}
 }
 
 func (st *runState) outcome() Outcome {
@@ -296,8 +346,10 @@ func instantiateHost(ctx context.Context, rt wazero.Runtime) error {
 	return err
 }
 
-// hostBatch runs a batch of tool calls. It returns the response's length;
-// a refusal returns -(length+1) and the reason, which the guest throws.
+// hostBatch starts the tool calls the guest sends, if any, and waits until
+// at least one call, of these or earlier ones, is done. It returns the length
+// of the response, the results that are in; a refusal returns -(length+1) and
+// the reason, which the guest throws.
 func hostBatch(ctx context.Context, mod api.Module, ptr, n uint32) int32 {
 	st := runOf(ctx)
 	refuse := func(msg string) int32 {
@@ -319,15 +371,17 @@ func hostBatch(ctx context.Context, mod api.Module, ptr, n uint32) int32 {
 		st.mu.Unlock()
 		return refuse(fmt.Sprintf("tool call limit reached: a script may make %d calls", st.lim.Calls))
 	}
-	st.out.Calls += len(calls)
-	st.out.Batches++
+	if len(calls) > 0 {
+		st.out.Calls += len(calls)
+		st.out.Batches++
+		st.running += len(calls)
+	}
 	st.mu.Unlock()
 
-	results := st.batch(st.ctx, calls)
-	if len(results) != len(calls) {
-		return refuse(fmt.Sprintf("host returned %d results for %d calls", len(results), len(calls)))
+	if len(calls) > 0 {
+		st.start(st.ctx, calls, st.done)
 	}
-	resp, err := json.Marshal(results)
+	resp, err := json.Marshal(st.next())
 	if err != nil {
 		return refuse("encoding results: " + err.Error())
 	}

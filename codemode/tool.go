@@ -38,7 +38,7 @@ type Options struct {
 	// Timeout applies when the model gives none. Zero means DefaultTimeout;
 	// negative means none.
 	Timeout time.Duration
-	// MaxParallel caps a batch's concurrent calls. Zero means
+	// MaxParallel caps a script's concurrent calls. Zero means
 	// DefaultMaxParallel.
 	MaxParallel int
 	// BeforeToolCall and AfterToolCall wrap each call a script makes, as
@@ -108,6 +108,7 @@ func NewTool(tools []*agent.Tool, opts Options) *agent.Tool {
 		"returns {text, details, isError}: text is what you would see, details the same result as data. " +
 		"A failed call is a result with isError set, not an exception. " +
 		"Calls made together run together: `await Promise.all([tools.read(...), tools.grep(...)])`. " +
+		"Each settles as soon as it is done, so give every item its own async function when a step follows on its result. " +
 		"print() and console.log() write output; `return` a value to end with it (non-strings as JSON). " +
 		"ALL_TOOLS lists the tools, describeTool(name) gives one's parameters and details schema, searchTools(query) finds tools by keyword. " +
 		"There is no require, filesystem, network, process or timers: everything goes through tools. " +
@@ -218,10 +219,7 @@ func (r *runner) execute(ctx context.Context, callID string, args map[string]any
 	}
 	rec := &recorder{start: time.Now(), onUpdate: onUpdate}
 	ts := r.toolset(runCtx)
-	batch := func(bctx context.Context, calls []Call) []Result {
-		return r.runBatch(bctx, ts, callID, calls, rec)
-	}
-	out, err := eng.Run(runCtx, Script{Code: code, Tools: ts.catalog, Limits: r.opts.Limits}, batch)
+	out, err := eng.Run(runCtx, Script{Code: code, Tools: ts.catalog, Limits: r.opts.Limits}, r.starter(ts, callID, rec))
 
 	switch {
 	case err == nil:
@@ -263,44 +261,73 @@ func render(out Outcome) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// runBatch runs a batch as the agent loop runs a turn's calls: consecutive
-// Parallel tools together, any other tool alone.
-func (r *runner) runBatch(ctx context.Context, ts *toolset, parentID string, calls []Call, rec *recorder) []Result {
-	results := make([]Result, len(calls))
-	rec.mu.Lock()
-	rec.batches++
-	rec.mu.Unlock()
-	for _, c := range calls {
-		rec.started(c)
+// starter runs one script's calls as the agent loop runs a turn's: Parallel
+// tools together, any other tool alone.
+func (r *runner) starter(ts *toolset, parentID string, rec *recorder) Start {
+	q := &callQueue{limit: r.opts.MaxParallel}
+	if q.limit <= 0 {
+		q.limit = DefaultMaxParallel
 	}
-	maxPar := r.opts.MaxParallel
-	if maxPar <= 0 {
-		maxPar = DefaultMaxParallel
-	}
-	parallel := func(c Call) bool {
-		t := ts.byName[c.Name]
-		return t == nil || t.Parallel
-	}
-	for i := 0; i < len(calls); {
-		j := i + 1
-		if parallel(calls[i]) {
-			for j < len(calls) && parallel(calls[j]) {
-				j++
-			}
+	return func(ctx context.Context, calls []Call, done func(int, Result)) {
+		rec.mu.Lock()
+		rec.batches++
+		rec.mu.Unlock()
+		for _, c := range calls {
+			rec.started(c)
 		}
-		sem := make(chan struct{}, maxPar)
-		var wg sync.WaitGroup
-		for k := i; k < j; k++ {
-			wg.Go(func() {
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				results[k] = r.runCall(ctx, ts, parentID, calls[k], rec)
+		for _, c := range calls {
+			t := ts.byName[c.Name]
+			q.add(queuedCall{
+				alone: t != nil && !t.Parallel,
+				run:   func() { done(c.ID, r.runCall(ctx, ts, parentID, c, rec)) },
 			})
 		}
-		wg.Wait()
-		i = j
 	}
-	return results
+}
+
+// callQueue starts calls in the order they were made. One that must run
+// alone waits for those before it, and those after wait for it, so what a
+// script asked for first is done, or at least under way, first.
+type callQueue struct {
+	limit int // how many run at once
+
+	mu      sync.Mutex
+	waiting []queuedCall
+	running int
+	alone   bool // the one running must have no company
+}
+
+type queuedCall struct {
+	alone bool
+	run   func()
+}
+
+func (q *callQueue) add(c queuedCall) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.waiting = append(q.waiting, c)
+	q.startLocked()
+}
+
+// startLocked starts what may start now.
+func (q *callQueue) startLocked() {
+	for len(q.waiting) > 0 {
+		c := q.waiting[0]
+		if q.alone || q.running >= q.limit || c.alone && q.running > 0 {
+			return
+		}
+		q.waiting = q.waiting[1:]
+		q.running++
+		q.alone = c.alone
+		go func() {
+			c.run()
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			q.running--
+			q.alone = false
+			q.startLocked()
+		}()
+	}
 }
 
 func (r *runner) runCall(ctx context.Context, ts *toolset, parentID string, c Call, rec *recorder) Result {
@@ -369,7 +396,7 @@ func InScript(ctx context.Context) bool {
 type recorder struct {
 	start    time.Time
 	onUpdate func(agent.ToolResult)
-	// updating serializes onUpdate and OnCall: a batch's calls end
+	// updating serializes onUpdate and OnCall: a script's calls end
 	// concurrently, and the host's callbacks need not be safe for that.
 	updating sync.Mutex
 

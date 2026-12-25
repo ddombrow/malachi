@@ -130,6 +130,71 @@ func TestScriptToolParallelism(t *testing.T) {
 	}
 }
 
+// Calls start in the order they were made, also when they were made while
+// others ran: one that runs alone waits for those before it, and holds up
+// those after it. The cap is on all of a script's calls.
+func TestScriptToolOrder(t *testing.T) {
+	for i, tc := range []struct {
+		code string
+		opts Options
+		want string
+	}{
+		{`await Promise.all([tools.read({n: "a", ms: 60}), tools.read({n: "b"}).then(() => Promise.all([tools.edit({n: "c", ms: 20}), tools.read({n: "d"})]))])`, Options{},
+			"+a +b -b -a +c -c +d -d"},
+		{`await Promise.all([tools.read({n: "a", ms: 60}), tools.read({n: "b"}).then(() => Promise.all([tools.read({n: "c", ms: 200}), tools.read({n: "d"})]))])`, Options{MaxParallel: 2},
+			"+a +b -b +c -a +d -d -c"},
+	} {
+		var mu sync.Mutex
+		var log []string
+		note := func(s string) {
+			mu.Lock()
+			defer mu.Unlock()
+			log = append(log, s)
+		}
+		track := func(args map[string]any) (agent.ToolResult, error) {
+			n := args["n"].(string)
+			note("+" + n)
+			ms, _ := args["ms"].(float64)
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+			note("-" + n)
+			return agent.TextResult("ok"), nil
+		}
+		tools := []*agent.Tool{fakeTool("read", true, track), fakeTool("edit", false, track)}
+		if res, isError := runScript(t, scriptTool(tools, tc.opts), tc.code); isError {
+			t.Fatal(res.Text())
+		}
+		// The first two start together, in either order.
+		got := strings.Replace(strings.Join(log, " "), "+b -b +a", "+a +b -b", 1)
+		if got = strings.Replace(got, "+b +a", "+a +b", 1); got != tc.want {
+			t.Errorf("%d: %s, want %s", i, got, tc.want)
+		}
+	}
+}
+
+// A call the script did not wait for is on the record as it ended, and is
+// still bound by the script's timeout.
+func TestScriptToolWaitsForLeftoverCalls(t *testing.T) {
+	wait := &agent.Tool{Name: "wait", Parallel: true, Parameters: map[string]any{"type": "object"},
+		Execute: func(ctx context.Context, _ string, args map[string]any, _ func(agent.ToolResult)) (agent.ToolResult, error) {
+			select {
+			case <-ctx.Done():
+				return agent.ToolResult{}, ctx.Err()
+			case <-time.After(time.Duration(args["ms"].(float64)) * time.Millisecond):
+				return agent.TextResult("ok"), nil
+			}
+		}}
+	engine(t)
+	for ms, want := range map[string]string{"30": StatusDone, "60000": StatusError} {
+		call := &agent.ToolCall{ID: "s", Name: ToolName, Arguments: map[string]any{
+			"code": `await Promise.race([tools.wait({ms: ` + ms + `}), tools.wait({ms: 0})]); return "over"`, "timeout": 1.0}}
+		res, isError := agent.ExecuteTool(context.Background(), scriptTool([]*agent.Tool{wait}, Options{}), call, func(agent.ToolResult) {})
+		d := res.Details.(Details)
+		if len(d.Calls) != 2 || d.Calls[0].Status != want || isError != (want == StatusError) {
+			t.Errorf("%s ms: failed %v, %q, %+v", ms, isError, res.Text(), d.Calls)
+		}
+	}
+}
+
 func TestScriptToolHooks(t *testing.T) {
 	ran := false
 	rm := fakeTool("rm", false, func(map[string]any) (agent.ToolResult, error) { ran = true; return agent.TextResult("gone"), nil })

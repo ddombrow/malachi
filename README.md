@@ -856,8 +856,10 @@ same tools and bash. It runs
 in QuickJS-ng compiled to WebAssembly, with no filesystem, network,
 environment or timers of its own, and each call it makes runs the real tool
 under the same sandbox, refusals included. Calls made together run
-together where the tool allows it (reads and searches; not edits or
-commands). A script stops at `bashTimeoutSeconds` or its own `timeout`, at
+together, up to eight at once, where the tool allows it (reads and searches;
+not edits or commands, which wait for the calls before them and hold up those
+after). The script goes on with each result as it comes, and a call it did not
+wait for is still finished before the script ends. A script stops at `bashTimeoutSeconds` or its own `timeout`, at
 200 calls, or at a 256 MiB heap. Its output is cut like a command's, with
 the rest in a spill file, and the calls it made are recorded in the tool
 result's details. In the TUI a running script lists its calls as they go,

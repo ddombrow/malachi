@@ -1,6 +1,6 @@
 // The prelude runs before every script and evaluates to the hooks glue.c's
-// event loop calls: flush hands queued tool calls to the host in one batch,
-// and finish turns the script's return value into text. It sees two native
+// event loop calls: flush hands queued tool calls to the host and settles
+// those that are done, and finish turns the script's return value into text. It sees two native
 // functions, __cm_print and __cm_batch, and removes them from the global
 // object so scripts reach the host only through what is defined here.
 //
@@ -12,7 +12,8 @@
   delete globalThis.__cm_print;
   delete globalThis.__cm_batch;
 
-  const queue = [];
+  const queue = []; // made, not yet handed to the host
+  const running = new Map(); // handed over: id -> resolve
   let nextId = 1;
 
   const callTool = (name, args) =>
@@ -78,12 +79,20 @@
   });
 
   return {
+    // flush runs when the script can go no further. It waits for one call
+    // to be done, not all, so each settles as soon as it can. It returns
+    // false when there is none to wait for.
     flush() {
-      if (queue.length === 0) return false;
-      const batch = queue.splice(0);
-      const request = batch.map(({ id, name, args }) => ({ id, name, args }));
-      const results = JSON.parse(nativeBatch(JSON.stringify(request)));
-      batch.forEach((call, i) => call.resolve(results[i]));
+      if (queue.length === 0 && running.size === 0) return false;
+      const request = queue.splice(0).map(({ id, name, args, resolve }) => {
+        running.set(id, resolve);
+        return { id, name, args };
+      });
+      for (const { id, ...result } of JSON.parse(nativeBatch(JSON.stringify(request)))) {
+        const resolve = running.get(id);
+        running.delete(id);
+        resolve(result);
+      }
       return true;
     },
     finish(value) {

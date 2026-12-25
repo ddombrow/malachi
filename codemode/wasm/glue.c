@@ -6,8 +6,9 @@
 // The script talks to Go through a prelude (codemode/prelude.js) that the
 // host passes in. tools.x() calls queue in the prelude and return pending
 // promises; when the script has nothing left to run, the event loop here
-// asks the prelude to flush them, which hands the whole queue to Go in one
-// batch. Go runs the batch concurrently and the promises resolve.
+// asks the prelude to flush them, which hands the queue to Go and waits for
+// a call to be done, one of these or an earlier one. Its promise resolves,
+// and the script goes on while Go runs the rest.
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -18,9 +19,10 @@
 #define IMPORT(name) __attribute__((import_module("malachi"), import_name(name)))
 #define EXPORT(name) __attribute__((export_name(name)))
 
-// batch runs a JSON array of tool calls and returns the length of the JSON
-// response, which take then copies into buf; -1 means the host refused the
-// batch, and take copies the reason instead.
+// batch starts a JSON array of tool calls, which may be empty, and waits
+// until some call is done. It returns the length of the JSON response, the
+// results that are in, which take then copies into buf; -(length+1) means the
+// host refused the batch, and take copies the reason instead.
 IMPORT("batch") int32_t host_batch(const char *req, int32_t len);
 IMPORT("take") void host_take(char *buf);
 // output delivers printed text, the script's result, or its error.

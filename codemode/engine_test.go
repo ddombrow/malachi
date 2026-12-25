@@ -28,21 +28,26 @@ func engine(t *testing.T) *Engine {
 	return sharedEngine
 }
 
-// echo answers every call with its name and arguments.
-func echo(_ context.Context, calls []Call) []Result {
-	out := make([]Result, len(calls))
-	for i, c := range calls {
-		out[i] = Result{Text: c.Name + " " + string(c.Args)}
+// each is a Start that answers every call with fn, all at once.
+func each(fn func(context.Context, Call) Result) Start {
+	return func(ctx context.Context, calls []Call, done func(int, Result)) {
+		for _, c := range calls {
+			go func() { done(c.ID, fn(ctx, c)) }()
+		}
 	}
-	return out
 }
 
-func run(t *testing.T, code string, batch Batch) Outcome {
+// echo answers every call with its name and arguments.
+var echo = each(func(_ context.Context, c Call) Result {
+	return Result{Text: c.Name + " " + string(c.Args)}
+})
+
+func run(t *testing.T, code string, start Start) Outcome {
 	t.Helper()
-	if batch == nil {
-		batch = echo
+	if start == nil {
+		start = echo
 	}
-	out, err := engine(t).Run(context.Background(), Script{Code: code}, batch)
+	out, err := engine(t).Run(context.Background(), Script{Code: code}, start)
 	if err != nil {
 		t.Fatalf("run: %v (outcome %+v)", err, out)
 	}
@@ -73,35 +78,30 @@ func TestReturnsAndPrints(t *testing.T) {
 func TestPromiseAllBatchesCalls(t *testing.T) {
 	var batches [][]string
 	var inFlight, peak atomic.Int32
-	batch := func(ctx context.Context, calls []Call) []Result {
+	answer := each(func(_ context.Context, c Call) Result {
+		n := inFlight.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		inFlight.Add(-1)
+		return Result{Text: c.Name}
+	})
+	start := func(ctx context.Context, calls []Call, done func(int, Result)) {
 		names := make([]string, len(calls))
 		for i, c := range calls {
 			names[i] = c.Name
 		}
 		batches = append(batches, names)
-		out := make([]Result, len(calls))
-		var wg sync.WaitGroup
-		for i, c := range calls {
-			wg.Go(func() {
-				n := inFlight.Add(1)
-				for {
-					p := peak.Load()
-					if n <= p || peak.CompareAndSwap(p, n) {
-						break
-					}
-				}
-				time.Sleep(20 * time.Millisecond)
-				inFlight.Add(-1)
-				out[i] = Result{Text: c.Name}
-			})
-		}
-		wg.Wait()
-		return out
+		answer(ctx, calls, done)
 	}
 	out := run(t, `
 		const [a, b, c] = await Promise.all([tools.read({path: "a"}), tools.grep({pattern: "x"}), tools.glob({})]);
 		const d = await tools.read({path: "d"});
-		return [a.text, b.text, c.text, d.text].join(",");`, batch)
+		return [a.text, b.text, c.text, d.text].join(",");`, start)
 	if out.Error != "" {
 		t.Fatal(out.Error)
 	}
@@ -119,13 +119,68 @@ func TestPromiseAllBatchesCalls(t *testing.T) {
 	}
 }
 
+// A script goes on with each result as it comes, so an item whose first call
+// is quick is not held up by one whose first call is slow.
+func TestEachResultArrivesAsItIsReady(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	followed := make(chan struct{})
+	start := each(func(ctx context.Context, c Call) Result {
+		switch c.Name {
+		case "slow": // until the quick one's next step has begun
+			select {
+			case <-followed:
+			case <-ctx.Done():
+			}
+		case "next":
+			if string(c.Args) == `"quick"` {
+				close(followed)
+			}
+		}
+		return Result{Text: c.Name}
+	})
+	out, err := engine(t).Run(ctx, Script{Code: `
+		const order = [];
+		await Promise.all(["slow", "quick"].map(async (n) => {
+			const r = await tools[n]();
+			await tools.next(n);
+			order.push(n, Object.keys(r).join());
+		}));
+		return order.join(" ");`}, start)
+	if err != nil || out.Result != "quick text,isError slow text,isError" {
+		t.Errorf("result %q, error %q, %v", out.Result, out.Error, err)
+	}
+	if out.Calls != 4 || out.Batches != 3 {
+		t.Errorf("calls %d batches %d", out.Calls, out.Batches)
+	}
+}
+
+// Calls a script did not wait for are done before Run returns, however the
+// script ended.
+func TestRunWaitsForEveryCall(t *testing.T) {
+	for _, end := range []string{`return "over"`, `throw new Error("over")`} {
+		var done atomic.Int32
+		start := each(func(_ context.Context, c Call) Result {
+			if c.Name == "slow" {
+				time.Sleep(50 * time.Millisecond)
+			}
+			done.Add(1)
+			return Result{}
+		})
+		out := run(t, `await Promise.race([tools.slow(), tools.quick(), tools.slow()]); `+end, start)
+		if done.Load() != 3 || !strings.Contains(out.Result+out.Error, "over") {
+			t.Errorf("%s: %d calls done, outcome %+v", end, done.Load(), out)
+		}
+	}
+}
+
 func TestToolResultsAndArguments(t *testing.T) {
 	var got []Call
-	batch := func(_ context.Context, calls []Call) []Result {
+	start := func(_ context.Context, calls []Call, done func(int, Result)) {
 		got = append(got, calls...)
-		return []Result{{Text: "nope", IsError: true, Details: map[string]any{"code": 2}}}
+		done(calls[0].ID, Result{Text: "nope", IsError: true, Details: map[string]any{"code": 2}})
 	}
-	out := run(t, `const r = await tools.bash({command: "false", timeout: 5}); return [r.isError, r.text, r.details.code];`, batch)
+	out := run(t, `const r = await tools.bash({command: "false", timeout: 5}); return [r.isError, r.text, r.details.code];`, start)
 	if out.Result != "[\n  true,\n  \"nope\",\n  2\n]" {
 		t.Errorf("result %q (error %q)", out.Result, out.Error)
 	}
@@ -229,12 +284,12 @@ func TestRunawayLoopIsStopped(t *testing.T) {
 // Cancelling while tools run stops the script too.
 func TestCancelDuringBatch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	batch := func(ctx context.Context, calls []Call) []Result {
+	start := each(func(ctx context.Context, _ Call) Result {
 		cancel()
 		<-ctx.Done()
-		return make([]Result, len(calls))
-	}
-	_, err := engine(t).Run(ctx, Script{Code: `await tools.slow(); for (;;) {}`}, batch)
+		return Result{}
+	})
+	_, err := engine(t).Run(ctx, Script{Code: `await tools.slow(); for (;;) {}`}, start)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err %v", err)
 	}
