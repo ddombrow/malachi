@@ -155,6 +155,24 @@ func (sv *Server) dispatch(id any, typ string, cmd map[string]any) {
 			return
 		}
 		sv.ok(id, typ, map[string]any{"planMode": s.PlanMode()})
+	case "set_questions":
+		// A malachi extension: the client says it answers the agent's
+		// questions, so scripts get the tool that asks them.
+		on, ok := cmd["enabled"].(bool)
+		if !ok {
+			sv.fail(id, typ, "enabled must be a boolean")
+			return
+		}
+		if err := s.SetQuestions(on); err != nil {
+			sv.fail(id, typ, err.Error())
+			return
+		}
+		sv.ok(id, typ, map[string]any{"questions": s.Questions()})
+	case "answer_question":
+		// A malachi extension: settles a question event.
+		err := answerQuestion(s, cmd)
+		s.Flush() // question_closed before the response
+		sv.reply(id, typ, nil, err)
 	case "get_goal":
 		// A malachi extension: the session's persistent autonomous goal, or null.
 		sv.ok(id, typ, map[string]any{"goal": goalOf(s.Goal())})
@@ -595,6 +613,44 @@ func (sv *Server) setTrust(s *coding.Session, id any, typ string, cmd map[string
 		return
 	}
 	sv.ok(id, typ, trustOf(s.TrustState()))
+}
+
+// answerQuestion runs an answer_question command: questionId, and answers
+// (an array of strings per question) or dismiss.
+func answerQuestion(s *coding.Session, cmd map[string]any) error {
+	id, err := requiredString(cmd, "questionId")
+	if err != nil {
+		return err
+	}
+	if v, ok := cmd["dismiss"]; ok {
+		if v != true {
+			return errors.New("dismiss must be true when given")
+		}
+		if _, both := cmd["answers"]; both {
+			return errors.New("give answers or dismiss, not both")
+		}
+		return s.DismissQuestion(id)
+	}
+	malformed := errors.New("answers must be an array with an array of strings for each question")
+	list, ok := cmd["answers"].([]any)
+	if !ok {
+		return malformed
+	}
+	answers := make([][]string, len(list))
+	for i, v := range list {
+		one, ok := v.([]any)
+		if !ok {
+			return malformed
+		}
+		for _, a := range one {
+			text, ok := a.(string)
+			if !ok {
+				return malformed
+			}
+			answers[i] = append(answers[i], text)
+		}
+	}
+	return s.AnswerQuestion(id, answers)
 }
 
 // embedOf runs an embed command: model ("provider/model"), input (a text

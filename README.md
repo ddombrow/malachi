@@ -100,7 +100,7 @@ role and tools:
 | Flag | Effect |
 | --- | --- |
 | `-role FILE` | FILE's text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it |
-| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
+| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git`, `question` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
 | `-no-mcp` | start no [MCP servers](#mcp-servers): `mcp.json` is not read, so only the built-in tools `-tools` names are offered |
 
 `malachi -mode rpc -tools read,grep,glob -no-mcp -role scout.md` makes an
@@ -319,7 +319,7 @@ which follows Pi's, so clients written for those should work here.
 | --- | --- |
 | `prompt` (`message`, `streamingBehavior?`, `answer?`), `steer`, `follow_up` | — |
 | `abort` | — |
-| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on`, `explore` or `strict`; scripts, calls and failures this session), `planMode`, `tools` (the tools offered to the model) and `role` (`-role`'s text, or `""`), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
+| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on`, `explore` or `strict`; scripts, calls and failures this session), `planMode`, `questions` (whether the client [answers questions](#questions)), `tools` (the tools offered to the model) and `role` (`-role`'s text, or `""`), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
 | `get_answer` | the latest run's [answer](#structured-answers) (`answer`, or `null`) and its `tool` |
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions: the current provider's models, then those of every other provider with a key set, each its live list (its built-in models when the endpoint does not answer). A malachi extension: `types` (`["chat", "embedding", "decision"]`, any of them) lists those types instead, in that order within each provider, and each entry then has a `type`; embedding and decision entries give the endpoint they are called at as `baseUrl`, `openai-embeddings` or `systemone` as `api`, and 0 as `contextWindow` and `maxTokens` |
@@ -331,6 +331,7 @@ which follows Pi's, so clients written for those should work here.
 | `set_network` (`enabled`) | updated sandbox state |
 | `get_available_code_modes`, `set_code_mode` (`mode`: `off`/`on`/`explore`/`strict`) | `modes`; the new `codeMode`, as `get_state` reports it |
 | `set_plan_mode` (`enabled`) | the new `planMode` |
+| `set_questions` (`enabled`), `answer_question` (`questionId`, and `answers` or `dismiss: true`) | the new `questions`; — (see [Questions](#questions)) |
 | `get_goal`, `set_goal` (`objective`, `maxCycles?`, `start?`), `pause_goal` (`reason?`), `resume_goal`, `clear_goal` | the session's [goal](#goal-mode) (`goal`, or `null`); `set_goal` with `"start": true` and `resume_goal` start a run and answer before its events |
 | `mcp_restart` (`name`) | the servers' state, once it has started or failed |
 | `compact` (`customInstructions?`), `set_auto_compaction` (`enabled`) | the summary, `firstKeptEntryId`, token estimates before and after |
@@ -364,6 +365,7 @@ that run outside the sandbox, such as `.envrc` or the `Makefile`; carries
 [limits](#run-limits); carries `limit`, `message`, `limits` and `spent`),
 `stream_retry` (a model call [died partway](#dropped-replies) and will be made
 again; carries `attempt`, `maxAttempts`, `delayMs` and `errorMessage`),
+`question` and `question_closed` (see [Questions](#questions)),
 `answer` (the [answer](#structured-answers) of a run that asked for one, or
 why there is none) and `agent_settled` (all work for a prompt is done).
 
@@ -371,7 +373,7 @@ Differences from tau, checked by `rpc/golden_test.go`: `compact`,
 `get_available_models`, `embed`, `decide` and `exec` are answered from a goroutine, so their responses can
 come after later ones (correlate by `id`; this keeps `abort` working during a
 long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
-`mcp_restart`, code mode, plan mode, `set_auto_compact_reserve`, `autoCompactReserve`,
+`mcp_restart`, code mode, plan mode, questions, `set_auto_compact_reserve`, `autoCompactReserve`,
 `autoCompactThreshold`, `tools`, `role`, a prompt's `answer`, `get_answer`, the `answer`
 event, `embed`, `decide`, `exec` and `get_available_models` `types` are Malachi extensions, covered by recordings of malachi in
 `rpc/testdata/malachi` (`go test ./rpc -run TestGoldenExtensions -update`
@@ -379,6 +381,31 @@ rewrites them). Trust and instruction files
 are withheld until a client decides, as in `-p`. Malformed or oversized
 records (over 16 MiB) are answered with `"command":"parse"` and reading
 continues.
+
+### Questions
+
+An RPC client that can answer the agent's questions says so, after which
+scripts get the [`question` tool](#code-mode) (in every code mode but `off`,
+and unless `-tools` leaves it out):
+
+```
+→ {"id":1,"type":"set_questions","enabled":true}
+← {"type":"response","command":"set_questions","success":true,"id":1,"data":{"questions":true}}
+…
+← {"type":"question","questionId":"q1","questions":[{"question":"Which database?","options":["Postgres","SQLite"]}]}
+→ {"id":2,"type":"answer_question","questionId":"q1","answers":[["SQLite"]]}
+← {"type":"question_closed","questionId":"q1","answers":[["SQLite"]]}
+← {"type":"response","command":"answer_question","success":true,"id":2}
+```
+
+`answers` has one array per question: the options chosen (several only where
+the question has `multiple`), or any other text; an empty array leaves that
+question unanswered. `"dismiss": true` instead of `answers` refuses them all,
+and the agent goes on without. The run waits until then, or until `abort` or
+its time limit, which keeps counting; `question_closed` then has neither
+`answers` nor `dismissed`. One question event is open at a time. The setting
+lasts through `new_session` and `switch_session`, and changes only between
+runs.
 
 ### Structured answers
 
@@ -757,6 +784,29 @@ work stays out. The tool only looks; commits and the rest are still bash's.
 git runs in the sandbox as a command does, without the hooks, external
 diffs, textconv and fsmonitor programs the repository's configuration may
 name.
+
+Scripts can also ask you something, with a `question` tool the model is not
+offered directly:
+
+```js
+const r = await tools.question({ questions: [
+  { question: "Which database?", options: ["Postgres (recommended)", "SQLite"] },
+] });
+return r.isError ? r.text : r.details.answers[0];
+```
+
+In the TUI the questions take the input box's place: pick an option (`space`
+selects several, where that is allowed) or type your own answer, and `esc`
+dismisses them. The transcript stays scrollable meanwhile. An answer is only
+text for the script; it cannot approve anything or change the sandbox. The
+script's timeout stops while it waits for you.
+
+The tool is there only when somebody can answer: in the TUI, and in RPC mode
+once the client says so ([Questions](#questions)). With `-p` the model is told
+that nobody can answer, and to state what it assumed instead. While a
+[goal](#goal-mode) is active a question fails with the same advice, so an
+unattended session does not stop to wait. In Zed (ACP) it is not offered, nor where
+`-tools` leaves out `question`.
 
 A script can do nothing the model could not do one call at a time with the
 same tools and bash. It runs

@@ -127,6 +127,7 @@ type stateWire struct {
 	Sandbox             sandboxWire  `json:"sandbox"`
 	CodeMode            codeModeWire `json:"codeMode"`
 	PlanMode            bool         `json:"planMode"`
+	Questions           bool         `json:"questions"`
 	MCP                 mcpWire      `json:"mcp"`
 	Jobs                []jobWire    `json:"jobs"`
 	Goal                *goalWire    `json:"goal"`
@@ -328,6 +329,7 @@ func stateOf(s *coding.Session) stateWire {
 		SessionID:             s.Harness.Config().SessionID,
 		AutoCompactionEnabled: s.AutoCompactionEnabled(),
 		PlanMode:              s.PlanMode(),
+		Questions:             s.Questions(),
 		autoCompactWire:       autoCompactOf(s),
 		MessageCount:          len(s.Harness.Messages()),
 		PendingMessageCount:   pending,

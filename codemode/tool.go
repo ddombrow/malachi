@@ -212,9 +212,9 @@ func (r *runner) execute(ctx context.Context, callID string, args map[string]any
 
 	runCtx := ctx
 	if timeout > 0 {
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
+		var stop func()
+		runCtx, stop = withClock(ctx, timeout)
+		defer stop()
 	}
 	rec := &recorder{start: time.Now(), onUpdate: onUpdate}
 	ts := r.toolset(runCtx)

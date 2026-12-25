@@ -94,6 +94,9 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 		if s.toolNames == nil || slices.Contains(s.toolNames, "git") {
 			scriptOnly = s.wrapTools(gitToolFor(s.toolCwd, s.toolOpts))
 		}
+		if s.Questions() && (s.toolNames == nil || slices.Contains(s.toolNames, questionToolName)) {
+			scriptOnly = append(scriptOnly, s.newQuestionTool())
+		}
 		tools = withScripts(core, scriptOnly, s.toolOpts, s.diag, s.codeMode.record, s.mcp, mode)
 	}
 	// The answer tool is called directly, never from a script: its result

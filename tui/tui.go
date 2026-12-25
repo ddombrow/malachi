@@ -170,6 +170,10 @@ type model struct {
 	sidebarHidden bool
 	// picker, when open, takes the input box's place to ask for a choice.
 	picker *picker
+	// question, when open, takes its place too, under any picker; asked are
+	// the questions it is for, until the session closes them.
+	question *questionForm
+	asked    []coding.Question
 }
 
 // Run starts the interactive UI. initialPrompt, if non-empty, is sent first.
@@ -395,6 +399,9 @@ func (m *model) bottomHeight(avail int) int {
 	if m.picker != nil {
 		return m.picker.height(max(1, avail))
 	}
+	if m.question != nil {
+		return m.question.height(max(1, m.width-1), max(1, avail))
+	}
 	return m.input.Height()
 }
 
@@ -521,6 +528,10 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			m.picker.cursor, m.picker.top = 0, 0
 			return nil
 		}
+		if m.question != nil {
+			m.question.typeText(msg.Content)
+			return nil
+		}
 		if lines := pastedLineCount(msg.Content); lines > 1 {
 			marker := fmt.Sprintf("[Pasted %d Lines]", lines)
 			m.input.DeleteSelection()
@@ -540,6 +551,9 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 				m.picker = nil
 			}
 			return cmd
+		}
+		if m.question != nil && !questionPassKeys[msg.String()] {
+			return m.questionKey(msg)
 		}
 		switch msg.String() {
 		case "ctrl+c":
@@ -704,6 +718,10 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		return m.print(func(r *renderer) string {
 			return item(r.gutter(iconWarning, r.st.toolErr, r.st.toolErr.Render(notice)))
 		})
+	case coding.QuestionEvent:
+		m.question, m.asked = newQuestionForm(ev), ev.Questions
+	case coding.QuestionClosedEvent:
+		return m.questionClosed(ev)
 	case coding.StreamRetryEvent:
 		if m.phase != "" || m.goalReviewing {
 			return m.printDim(ev.Error + " — " + ev.Notice())
@@ -856,6 +874,8 @@ func (m *model) View() tea.View {
 	input := m.input.View()
 	if m.picker != nil {
 		input = m.picker.view(m.r.st, m.spin.View(), max(1, m.width-1), m.bottomHeight(m.height-m.chrome-1))
+	} else if m.question != nil {
+		input = m.question.view(m.r.st, max(1, m.width-1), max(1, m.height-m.chrome-1))
 	}
 	transcript := m.withSidebar(m.highlightSelection(m.vp.View()))
 	body := transcript + "\n" + input
@@ -1034,6 +1054,9 @@ func (m *model) statusLine() string {
 	right := "/help"
 	if m.busy() {
 		right = "esc to cancel"
+	}
+	if m.question != nil {
+		right = "waiting for your answer"
 	}
 	if !m.vp.AtBottom() {
 		right = "↓ more · ctrl+end"

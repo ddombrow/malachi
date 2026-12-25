@@ -85,6 +85,13 @@ type Options struct {
 	// fits a schema, through a tool that ends the run; see AnswerSpec and
 	// Session.Answer.
 	Answer *AnswerSpec
+	// Questions says somebody answers the agent's questions: scripts then
+	// get a tool to ask them (see QuestionEvent and SetQuestions). Leave it
+	// off where nobody would, or the agent waits forever.
+	Questions bool
+	// Unattended tells the model that nobody can answer it, so it settles
+	// open choices itself and says how.
+	Unattended bool
 	// Skills, when set, decides the session's skills from the ones found:
 	// it may drop some, or add the embedder's own (any Source). Returning
 	// nil turns skills off. Each skill's directory becomes readable to
@@ -196,6 +203,10 @@ type Session struct {
 	// session that replaces this one (Reopen) offers the same.
 	toolNames []string
 	role      string
+	// desk holds the question the agent has put to the user; see question.go.
+	desk questionDesk
+	// unattended is Options.Unattended.
+	unattended bool
 	// baseAnswer is Options.Answer's tool: what a run asks for unless its
 	// RunOptions say otherwise.
 	baseAnswer *answerState
@@ -550,6 +561,7 @@ func Open(opts Options) (_ *Session, err error) {
 		return nil, err
 	}
 	s.toolNames, s.role = slices.Clone(opts.Tools), opts.Role
+	s.desk.enabled, s.unattended = opts.Questions, opts.Unattended
 	if s.baseAnswer, err = s.newAnswer(opts.Answer); err != nil {
 		return nil, err
 	}
@@ -768,6 +780,7 @@ func (s *Session) buildPrompt(tools []*agent.Tool) string {
 		Append:       s.settings.AppendSystemPrompt,
 		MCPServers:   s.mcp.promptServers(),
 		PlanMode:     s.PlanMode(),
+		Unattended:   s.unattended,
 		Goal:         goalText,
 		VM:           s.sandboxPolicy().VM,
 		VMInPlace:    s.sandboxPolicy().VMInPlace,
@@ -1292,6 +1305,7 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 		opts.trustFiles, opts.trustSession = s.trust.bound(), s.trust.Source == "session"
 	}
 	opts.Tools, opts.Role = s.toolNames, s.role
+	opts.Questions, opts.Unattended = s.Questions(), s.unattended
 	opts.Skills = s.skillFilter
 	if s.baseAnswer != nil {
 		opts.Answer = &s.baseAnswer.spec

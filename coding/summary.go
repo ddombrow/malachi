@@ -51,6 +51,18 @@ func SummarizeToolCall(name string, args map[string]any) string {
 			return "$ " + cmd + " (background job)"
 		}
 		return "$ " + cmd
+	case questionToolName:
+		list, _ := args["questions"].([]any)
+		if len(list) == 0 {
+			return "ask"
+		}
+		first, _ := list[0].(map[string]any)
+		text, _ := first["question"].(string)
+		s := strings.Join(append([]string{"ask"}, strings.Fields(text)...), " ")
+		if n := len(list) - 1; n > 0 {
+			s += fmt.Sprintf(" (+%d more)", n)
+		}
+		return s
 	case "git":
 		s := "git " + str("action")
 		for _, k := range []string{"commit", "base", "head", "rev", "path"} {

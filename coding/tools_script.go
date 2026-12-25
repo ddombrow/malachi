@@ -105,6 +105,9 @@ func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagno
 	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == "git" }) {
 		script.PromptGuidelines = append(script.PromptGuidelines, gitGuideline)
 	}
+	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == questionToolName }) {
+		script.PromptGuidelines = append(script.PromptGuidelines, questionGuideline)
+	}
 	if explore {
 		for _, t := range tools {
 			if t.Name == "read" {

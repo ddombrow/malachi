@@ -92,6 +92,9 @@ func TestSettersRefusedWhileSetterChanges(t *testing.T) {
 	if err := s.SetModel("glm-5.2"); !errors.Is(err, ErrBusy) {
 		t.Errorf("SetModel: %v, want ErrBusy", err)
 	}
+	if err := s.SetQuestions(true); !errors.Is(err, ErrBusy) || s.Questions() {
+		t.Errorf("SetQuestions: %v, want ErrBusy and no change", err)
+	}
 	if _, err := s.Reopen(""); !errors.Is(err, ErrBusy) {
 		t.Errorf("Reopen: %v, want ErrBusy", err)
 	}
@@ -122,6 +125,9 @@ func TestSettersRefusedWhileRunOrCompactionActive(t *testing.T) {
 		}
 		if err := s.SetModel("glm-5.2"); !errors.Is(err, ErrBusy) {
 			t.Errorf("%s: SetModel: %v, want ErrBusy", what, err)
+		}
+		if err := s.SetQuestions(true); !errors.Is(err, ErrBusy) || s.Questions() {
+			t.Errorf("%s: SetQuestions: %v, want ErrBusy and no change", what, err)
 		}
 		if _, err := s.Reopen(""); !errors.Is(err, ErrBusy) {
 			t.Errorf("%s: Reopen: %v, want ErrBusy", what, err)
@@ -192,6 +198,12 @@ func TestSetterClaimReleasedOnSuccessAndFailure(t *testing.T) {
 		t.Fatalf("SetCodeMode: %v", err)
 	}
 	requireReleased(t, s, "SetCodeMode")
+	for range 2 { // the second changes nothing
+		if err := s.SetQuestions(true); err != nil {
+			t.Fatalf("SetQuestions: %v", err)
+		}
+		requireReleased(t, s, "SetQuestions")
+	}
 	if err := s.Prompt(ctx, "four"); err != nil {
 		t.Fatalf("Prompt after SetCodeMode: %v", err)
 	}
