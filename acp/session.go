@@ -48,6 +48,7 @@ type acpSession struct {
 	// the form that asks them.
 	asked     []coding.Question
 	closeForm context.CancelFunc
+	forms     sync.WaitGroup // forms being shown
 }
 
 // snapshot is a file's text before a tool changed it.
@@ -98,6 +99,7 @@ func (as *acpSession) close() {
 	if unsub != nil {
 		unsub()
 	}
+	as.forms.Wait()
 	as.s.Close()
 }
 
@@ -228,10 +230,13 @@ func (as *acpSession) cancel() {
 	if as.turn != nil {
 		as.turn.cancelled = true
 	}
-	ask := as.asking
+	ask, closeForm := as.asking, as.closeForm
 	as.mu.Unlock()
 	if ask != nil {
 		ask()
+	}
+	if closeForm != nil {
+		closeForm()
 	}
 	as.s.Abort()
 }

@@ -81,7 +81,8 @@ func formAnswers(questions []coding.Question, content map[string]json.RawMessage
 			err = field(choice, &chosen)
 		} else {
 			var one *string
-			if err = field(choice, &one); one != nil {
+			// "" is how a client may write that none is chosen.
+			if err = field(choice, &one); one != nil && *one != "" {
 				chosen = []string{*one}
 			}
 		}
@@ -121,27 +122,28 @@ func (as *acpSession) askQuestion(e coding.QuestionEvent) {
 		return
 	}
 	as.asked, as.closeForm = e.Questions, cancel
+	as.forms.Add(1) // under mu: close waits only once it has set closed
 	as.mu.Unlock()
 	go func() {
+		defer as.forms.Done()
 		defer cancel()
 		var res elicitationResult
 		err := as.sv.c.call(ctx, "elicitation/create", questionForm(as.id, e.Questions), &res)
 		if err == nil && res.Action == "accept" {
 			var answers [][]string
 			if answers, err = formAnswers(e.Questions, res.Content); err == nil {
-				err = as.s.AnswerQuestion(e.ID, answers)
-			}
-			if err == nil {
+				// Refused only when the run ended first: nobody waits for it.
+				_ = as.s.AnswerQuestion(e.ID, answers)
 				return
 			}
 		}
 		if ctx.Err() != nil || errors.Is(err, errClosed) {
 			return // the run asking it has ended, or is about to
 		}
-		if err != nil {
+		// A question already closed did not fail: its run ended.
+		if open := as.s.DismissQuestion(e.ID) == nil; open && err != nil {
 			as.notice("warning", "The question went unanswered", "The editor could not ask the agent's question: "+err.Error())
 		}
-		_ = as.s.DismissQuestion(e.ID)
 	}()
 }
 
@@ -155,6 +157,8 @@ func (as *acpSession) questionClosed(e coding.QuestionClosedEvent) {
 	if closeForm != nil {
 		closeForm()
 	}
+	// The form is gone before the client hears that the turn has ended.
+	as.forms.Wait()
 	if text := e.Notice(asked); text != "" && !e.Dismissed {
 		as.notice("info", "Your answer", text)
 	}

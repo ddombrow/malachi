@@ -489,6 +489,33 @@ func TestTrustIsAskedThroughThePermissionDialog(t *testing.T) {
 	}
 }
 
+// Stopping the prompt while the dialog is open takes it down.
+func TestCancelTakesTheTrustDialogDown(t *testing.T) {
+	cwd := t.TempDir()
+	os.WriteFile(filepath.Join(cwd, "AGENTS.md"), []byte("project rules"), 0o644)
+	c := start(t, t.TempDir(), testSettings())
+	c.initialize()
+	id, _ := c.newSession(cwd)
+	pid := c.call("session/prompt", map[string]any{"sessionId": id, "prompt": []any{map[string]any{"type": "text", "text": "hi"}}})
+	var dialog any
+	cancelled := false
+	for m := range c.msgs {
+		switch {
+		case m["method"] == "session/request_permission": // left open
+			dialog = m["id"]
+			c.notify("session/cancel", map[string]any{"sessionId": id})
+		case m["method"] == "$/cancel_request":
+			cancelled = dialog != nil && m["params"].(map[string]any)["requestId"] == dialog
+		case m["method"] == nil && m["id"] == pid:
+			if r := result(t, m); r["stopReason"] != stopCancelled || !cancelled {
+				t.Errorf("answered %v, dialog cancelled: %v", r, cancelled)
+			}
+			return
+		}
+	}
+	t.Fatal("the prompt was not answered")
+}
+
 func TestEditorMCPServersAreOptIn(t *testing.T) {
 	servers := []any{map[string]any{"name": "zed thing", "command": "npx", "args": []any{"-y", "pkg"}, "env": []any{map[string]any{"name": "TOKEN", "value": "s3cret"}}}}
 	for _, on := range []bool{false, true} {
