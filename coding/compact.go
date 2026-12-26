@@ -160,12 +160,42 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 			phases(phase)
 		}
 	}
-	messages := s.Harness.Messages()
-	keepFrom, err := compactBoundary(messages)
+	plan, err := planCompaction(s.Harness.Messages())
 	if err != nil {
 		return nil, err
 	}
-	prefix, tail := messages[:keepFrom], messages[keepFrom:]
+	written, err := s.writeSummary(ctx, plan, instructions, report)
+	if err != nil {
+		return nil, err
+	}
+	report("writing")
+	return s.applySummary(plan, written)
+}
+
+// compactionPlan is a conversation to compact, as it was when the plan was
+// made, and where the part kept verbatim begins.
+type compactionPlan struct {
+	messages []agent.Message
+	keepFrom int
+}
+
+func planCompaction(messages []agent.Message) (compactionPlan, error) {
+	keepFrom, err := compactBoundary(messages)
+	return compactionPlan{messages, keepFrom}, err
+}
+
+// writtenSummary is a summary that has not replaced anything yet.
+type writtenSummary struct {
+	text            string
+	usage           agent.Usage
+	warnings        []string
+	provider, model string // what wrote it
+}
+
+// writeSummary has the model summarize the plan's prefix. It changes nothing
+// in the session, so the conversation may go on meanwhile.
+func (s *Session) writeSummary(ctx context.Context, plan compactionPlan, instructions string, report func(string)) (*writtenSummary, error) {
+	messages, prefix := plan.messages, plan.messages[:plan.keepFrom]
 	// The one phase with a real denominator: the work is known before it
 	// starts, so say what is being folded rather than just naming the step.
 	report(fmt.Sprintf("reading %d messages", len(prefix)))
@@ -185,7 +215,6 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	// changed record, and is not repeated here.
 	reads := mergeFiles(withoutFiles(previousRead, files), withoutFiles(toolFiles(prefix, s.cwd, "read"), files))
 
-	stats := s.ctxSampler.get()
 	if g := s.Goal(); g.Exists() {
 		goalNote := "Active session goal (" + string(g.Status) + "): " + g.Objective
 		if instructions != "" {
@@ -222,6 +251,7 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	var summary string
 	var usage agent.Usage
 	var stop agent.StopReason
+	var err error
 	for _, limit := range summaryOutputLimits {
 		var attemptUsage agent.Usage
 		summary, attemptUsage, stop, err = s.summarizeOnce(ctx, runtime, model, body, instructions, previous != "", limit, progress)
@@ -250,14 +280,31 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 		return nil, err
 	}
 
-	report("writing")
+	return &writtenSummary{text: summary, usage: usage, warnings: warnings, provider: providerName, model: model}, nil
+}
+
+// errTranscriptChanged is why a summary is dropped: what it describes is no
+// longer how the conversation begins.
+var errTranscriptChanged = errors.New("compact: the conversation it summarizes has been replaced; nothing was changed")
+
+// applySummary puts a summary in place of the plan's prefix and persists it.
+// What was added to the conversation since the plan was made is kept. No
+// model call may be in progress: its request and its reply would describe
+// different transcripts.
+func (s *Session) applySummary(plan compactionPlan, w *writtenSummary) (*SummarizeResult, error) {
+	messages, summary := s.Harness.Messages(), w.text
+	// The first kept message is compared too: the tail begins with it.
+	if n := plan.keepFrom + 1; len(messages) < n || !slices.EqualFunc(messages[:n], plan.messages[:n], sameMessage) {
+		return nil, errTranscriptChanged
+	}
+	tail := messages[plan.keepFrom:]
 	result := &SummarizeResult{
 		Summary:      summary,
-		TokensBefore: int(stats.EffectivePrompt()),
-		Replaced:     len(prefix),
+		TokensBefore: int(s.ctxSampler.get().EffectivePrompt()),
+		Replaced:     plan.keepFrom,
 		Kept:         len(tail),
-		Usage:        usage,
-		Warnings:     warnings,
+		Usage:        w.usage,
+		Warnings:     w.warnings,
 	}
 	// The entry goes down before the in-memory transcript is replaced, so a
 	// crash between the two leaves a session that replays the full history
@@ -271,7 +318,7 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 			return nil, errors.New("compact: the retained messages are not in the session file yet; nothing was changed")
 		}
 		if !s.append(session.NewCompactionEntry(summary, result.FirstKeptID,
-			result.TokensBefore, usage, providerName, model)) {
+			result.TokensBefore, w.usage, w.provider, w.model)) {
 			return nil, errors.New("compact: could not write the compaction to the session file; nothing was changed")
 		}
 	}
@@ -290,7 +337,7 @@ func (s *Session) Summarize(ctx context.Context, instructions string, phases fun
 	s.ctxSampler.compacted()
 	s.estimateContext()
 	result.TokensAfter = int(s.ctxSampler.get().EffectivePrompt())
-	s.diag.LogCompaction(summary, result.Replaced, result.Kept, usage)
+	s.diag.LogCompaction(summary, result.Replaced, result.Kept, w.usage)
 	return result, nil
 }
 

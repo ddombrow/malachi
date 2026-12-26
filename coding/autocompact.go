@@ -123,6 +123,18 @@ func (s *Session) recoverOverflow(ctx context.Context, req agent.Request, failed
 		s.diag.LogOverflowRecoveryFailed(err)
 		return req, nil, false
 	}
+	// A summary already being written is waited for instead of starting over.
+	// It may not be enough: it was started some turns ago.
+	_, result := s.joinSummary(ctx)
+	if ctx.Err() != nil {
+		return req, nil, false
+	}
+	if result != nil {
+		if _, _, needed := s.NeedsCompaction(); !needed {
+			retry, history := s.retryCompacted(req, result)
+			return retry, history, true
+		}
+	}
 	result, aborted, err := s.compactDuring(ctx,
 		CompactionOverflow, "The conversation exceeded the model's context window and is being compacted so the request can be retried.", "")
 	if aborted {
@@ -132,12 +144,17 @@ func (s *Session) recoverOverflow(ctx context.Context, req agent.Request, failed
 		s.diag.LogOverflowRecoveryFailed(err)
 		return req, nil, false
 	}
-	// Continue from the compacted transcript, not the loop's copy, and rebuild
-	// the request through the same preparation every other request gets.
-	history := s.Harness.Messages()
-	retry := req
+	retry, history := s.retryCompacted(req, result)
+	return retry, history, true
+}
+
+// retryCompacted is req again, from the compacted transcript, not the loop's
+// copy, and through the same preparation every other request gets.
+func (s *Session) retryCompacted(req agent.Request, result *SummarizeResult) (retry agent.Request, history []agent.Message) {
+	history = s.Harness.Messages()
+	retry = req
 	retry.Messages = agent.ProviderContext(history)
 	retry = s.preparer.prepare(retry)
 	s.diag.LogOverflowRecovery(result.Replaced, result.Kept, result.Usage)
-	return retry, history, true
+	return retry, history
 }

@@ -37,6 +37,8 @@ type StreamRetryEvent struct {
 	MaxAttempts int
 	Delay       time.Duration
 	Error       string
+	// Background is set for the call of a summary written in the background.
+	Background bool
 }
 
 func (e StreamRetryEvent) MarshalJSON() ([]byte, error) {
@@ -45,7 +47,8 @@ func (e StreamRetryEvent) MarshalJSON() ([]byte, error) {
 		MaxAttempts  int    `json:"maxAttempts"`
 		DelayMs      int64  `json:"delayMs"`
 		ErrorMessage string `json:"errorMessage"`
-	}{e.Attempt, e.MaxAttempts, e.Delay.Milliseconds(), e.Error})
+		Background   bool   `json:"background,omitempty"`
+	}{e.Attempt, e.MaxAttempts, e.Delay.Milliseconds(), e.Error, e.Background})
 }
 
 // Notice is the event as one line, without the error.
@@ -73,7 +76,7 @@ func (s *Session) retryStream(ctx context.Context, failed []*agent.AssistantMess
 	if h := s.hooks; h != nil && h.retryDelay != nil {
 		delay = h.retryDelay(attempt)
 	}
-	s.emit(StreamRetryEvent{Attempt: attempt, MaxAttempts: attempt + left, Delay: delay, Error: failed[attempt-1].ErrorMessage})
+	s.emit(StreamRetryEvent{Attempt: attempt, MaxAttempts: attempt + left, Delay: delay, Error: failed[attempt-1].ErrorMessage, Background: inBackground(ctx)})
 	t := time.NewTimer(delay)
 	defer t.Stop()
 	select {

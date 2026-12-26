@@ -27,6 +27,9 @@ const (
 
 type CompactionStartEvent struct {
 	Reason CompactionReason `json:"reason"`
+	// Background is set when the conversation goes on while the summary is
+	// written, and may be run on meanwhile.
+	Background bool `json:"background,omitempty"`
 }
 
 type CompactionEndEvent struct {
@@ -36,6 +39,7 @@ type CompactionEndEvent struct {
 	Aborted      bool             `json:"aborted"`
 	WillRetry    bool             `json:"willRetry"`
 	ErrorMessage string           `json:"errorMessage,omitempty"`
+	Background   bool             `json:"background,omitempty"` // as in CompactionStartEvent
 	// HeldPrompt is a prompt that was waiting for this compaction and was not
 	// sent because it was aborted; a frontend gives it back to the user. Not
 	// part of the wire format: it is the user's own text, already shown.
@@ -45,8 +49,9 @@ type CompactionEndEvent struct {
 // CompactionProgressEvent reports a compaction moving between steps. It is a
 // malachi addition; Pi clients that switch on type ignore it.
 type CompactionProgressEvent struct {
-	Reason CompactionReason `json:"reason"`
-	Phase  string           `json:"phase"`
+	Reason     CompactionReason `json:"reason"`
+	Phase      string           `json:"phase"`
+	Background bool             `json:"background,omitempty"` // as in CompactionStartEvent
 }
 
 // QueueUpdateEvent reports the messages waiting to be injected into the run.
@@ -56,7 +61,8 @@ type QueueUpdateEvent struct {
 }
 
 // AgentSettledEvent marks the end of all work started by a prompt, including
-// automatic compaction after its response.
+// automatic compaction after its response, except a summary being written in
+// the background: its CompactionEndEvent comes later.
 type AgentSettledEvent struct{}
 
 type ThinkingLevelChangedEvent struct {

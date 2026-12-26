@@ -661,6 +661,9 @@ func compactionNotice(e any) string {
 	case coding.CompactionStartEvent:
 		switch ev.Reason {
 		case coding.CompactionThreshold:
+			if ev.Background {
+				return "malachi: compacting the conversation in the background"
+			}
 			return "malachi: compacting the conversation for the next turn"
 		case coding.CompactionOverflow:
 			return "malachi: the provider rejected the request for size; compacting to retry"

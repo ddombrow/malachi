@@ -418,6 +418,57 @@ func TestCompactAnswersWithTheResultAndReportsEvents(t *testing.T) {
 	c.close()
 }
 
+// A summary written in the background is reported as such, and one still being
+// written when stdin closes is stopped, with its end delivered.
+func TestBackgroundCompactionOverRPC(t *testing.T) {
+	summarizing := make(chan struct{})
+	p := fake.New(fake.Text("answer"), func(ctx context.Context, _ agent.Request, _ *ai.Builder) {
+		close(summarizing)
+		<-ctx.Done()
+	})
+	s, err := coding.Open(coding.Options{Cwd: t.TempDir(), Home: t.TempDir(), NoSession: true, Provider: p, Model: "test/m", Settings: &coding.Settings{
+		AutoCompactReserveTokens: 1_000_000, // capped at half the window
+		Providers:                map[string]coding.ProviderConfig{"test": {Name: "test", DefaultModel: "m", ContextWindow: 60_000}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	var history []agent.Message
+	for range 40 {
+		a := agent.NewAssistantMessage("m")
+		a.Content = []agent.Content{&agent.TextContent{Text: strings.Repeat("y", 2_000)}}
+		history = append(history, agent.NewUserText(strings.Repeat("x", 2_000)), a)
+	}
+	s.Harness.ReplaceMessages(history)
+	c := serve(t, s)
+	c.send(`{"id":"p","type":"prompt","message":"go"}`)
+	c.response("p")
+	select {
+	case <-summarizing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no summary was started")
+	}
+	for s.State().Running {
+		time.Sleep(time.Millisecond)
+	}
+	c.send(`{"id":"st","type":"get_state"}`)
+	state := c.response("st")["data"].(map[string]any)
+	if state["isCompacting"] != false || state["isStreaming"] != false || state["backgroundCompaction"] != true {
+		t.Fatalf("state: %v", state)
+	}
+	rest := c.close()
+	for _, r := range rest {
+		if r["type"] == "compaction_end" {
+			if r["background"] != true || r["aborted"] != true {
+				t.Fatalf("end: %v", r)
+			}
+			return
+		}
+	}
+	t.Fatalf("no compaction_end after stdin closed: %v", rest)
+}
+
 // drain reads everything left until the server closes its output, and
 // returns Run's result.
 func (c *conn) drain() ([]record, error) {

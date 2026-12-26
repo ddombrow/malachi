@@ -217,3 +217,56 @@ func TestCompactionLineFollowsEvents(t *testing.T) {
 		t.Fatalf("stray progress put the line back: %q", m.phase)
 	}
 }
+
+// A summary written in the background leaves the live area to the run, shows
+// in the status bar, and lets a prompt through; esc cancels it once nothing
+// else is going on.
+func TestBackgroundCompactionInTheTUI(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	p := fake.New(fake.Text("first answer"), func(ctx context.Context, _ agent.Request, b *ai.Builder) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}, fake.Text("second answer"))
+	s, err := coding.Open(coding.Options{Cwd: t.TempDir(), Home: t.TempDir(), NoSession: true, Provider: p, Model: "test/m", Settings: &coding.Settings{
+		AutoCompactReserveTokens: 1_000_000, // capped at half the window
+		Providers:                map[string]coding.ProviderConfig{"test": {Name: "test", DefaultModel: "m", ContextWindow: 60_000}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	var history []agent.Message
+	for range 40 {
+		a := agent.NewAssistantMessage("m")
+		a.Content = []agent.Content{&agent.TextContent{Text: strings.Repeat("y", 2_000)}}
+		history = append(history, agent.NewUserText(strings.Repeat("x", 2_000)), a)
+	}
+	s.Harness.ReplaceMessages(history)
+	m := newModel(s, "")
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 30})
+	text := func() string { return ansi.Strip(m.tr.text(m.r)) }
+
+	m.submit("one")
+	pump(t, m, "the background summary to be announced", func() bool { return strings.Contains(text(), "compacting in the background") })
+	waitUntil(t, "the run to settle", func() bool { return !s.State().Running })
+	if !s.State().Summarizing || m.busy() {
+		t.Fatalf("state: %+v", s.State())
+	}
+	if status := ansi.Strip(m.statusLine()); !strings.Contains(status, "compacting") {
+		t.Fatalf("status bar: %q", status)
+	}
+	waitUntil(t, "the summary's call", func() bool { return p.Calls() == 2 })
+	if out := shown(m, func() tea.Cmd { return m.submit("two") }); strings.Contains(out, "held") {
+		t.Fatalf("the prompt was held: %q", out)
+	}
+	pump(t, m, "the second answer", func() bool { return strings.Contains(text(), "second answer") })
+	waitUntil(t, "the run to settle", func() bool { return !s.State().Running })
+	if live := ansi.Strip(m.live()); strings.Contains(live, "compact") {
+		t.Fatalf("live area: %q", live)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	pump(t, m, "the cancellation", func() bool { return strings.Contains(text(), "background compaction cancelled") })
+}

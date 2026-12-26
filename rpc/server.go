@@ -164,12 +164,16 @@ func readRecord(r *bufio.Reader) (line []byte, tooLong bool, err error) {
 }
 
 // waitIdle waits for an aborted session to stop, so its last events exist
-// before they are flushed.
+// before they are flushed. Abort leaves a background summary going when it had
+// a run to stop, so that is stopped after it.
 func waitIdle(s *coding.Session) {
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if st := s.State(); !st.Running && !st.Compacting {
-			return
+			if !st.Summarizing {
+				return
+			}
+			s.Abort()
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

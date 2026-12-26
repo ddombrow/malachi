@@ -110,16 +110,19 @@ func trustOf(t coding.TrustState) trustWire {
 // codeMode, mcp, jobs, autoCompactReserve, autoCompactThreshold, tools and
 // role.
 type stateWire struct {
-	Model                 modelWire `json:"model"`
-	ThinkingLevel         string    `json:"thinkingLevel"`
-	IsStreaming           bool      `json:"isStreaming"`
-	IsCompacting          bool      `json:"isCompacting"`
-	SteeringMode          string    `json:"steeringMode"`
-	FollowUpMode          string    `json:"followUpMode"`
-	SessionFile           *string   `json:"sessionFile"`
-	SessionID             string    `json:"sessionId"`
-	SessionName           *string   `json:"sessionName"`
-	AutoCompactionEnabled bool      `json:"autoCompactionEnabled"`
+	Model         modelWire `json:"model"`
+	ThinkingLevel string    `json:"thinkingLevel"`
+	IsStreaming   bool      `json:"isStreaming"`
+	IsCompacting  bool      `json:"isCompacting"`
+	// BackgroundCompaction is a malachi addition: a summary is being written
+	// while the session takes prompts. IsCompacting stays false for it.
+	BackgroundCompaction  bool    `json:"backgroundCompaction,omitempty"`
+	SteeringMode          string  `json:"steeringMode"`
+	FollowUpMode          string  `json:"followUpMode"`
+	SessionFile           *string `json:"sessionFile"`
+	SessionID             string  `json:"sessionId"`
+	SessionName           *string `json:"sessionName"`
+	AutoCompactionEnabled bool    `json:"autoCompactionEnabled"`
 	autoCompactWire
 	MessageCount        int          `json:"messageCount"`
 	PendingMessageCount int          `json:"pendingMessageCount"`
@@ -323,6 +326,7 @@ func stateOf(s *coding.Session) stateWire {
 		ThinkingLevel:         s.ThinkingLevel(),
 		IsStreaming:           st.Running,
 		IsCompacting:          st.Compacting,
+		BackgroundCompaction:  st.Summarizing,
 		SteeringMode:          "one-at-a-time",
 		FollowUpMode:          "one-at-a-time",
 		SessionFile:           file,

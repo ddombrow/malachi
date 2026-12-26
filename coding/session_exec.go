@@ -57,6 +57,7 @@ func (s *Session) StartExec(ctx context.Context, command string, timeout time.Du
 			cancel()
 			s.runMu.Lock()
 			s.execCancel = nil
+			s.placeIfIdleLocked()
 			s.runMu.Unlock()
 		}()
 		return s.exec(ctx, runCtx, command)

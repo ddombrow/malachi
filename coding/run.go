@@ -33,7 +33,10 @@ const (
 // RunState is a snapshot of what the session is doing.
 type RunState struct {
 	Running    bool // a prompt is being worked on (including end-of-turn compaction)
-	Compacting bool // a summary is being written
+	Compacting bool // a summary is being written, and work waits for it
+	// Summarizing is set while a summary is written, or waits to be put in
+	// place, in the background. Work may start meanwhile.
+	Summarizing bool
 	// HeldPrompt is a prompt submitted during a manual compaction, sent when
 	// it finishes.
 	HeldPrompt string
@@ -44,7 +47,7 @@ type RunState struct {
 // State reports what the session is doing right now.
 func (s *Session) State() RunState {
 	s.runMu.Lock()
-	st := RunState{Running: s.running, Compacting: s.compacting, HeldPrompt: s.held}
+	st := RunState{Running: s.running, Compacting: s.compacting, Summarizing: s.summary != nil, HeldPrompt: s.held}
 	s.runMu.Unlock()
 	steer, follow := s.Harness.Queued()
 	st.Steering, st.FollowUp = len(steer), len(follow)
@@ -85,14 +88,19 @@ func (s *Session) releaseChange() {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	s.changing = false
+	s.placeIfIdleLocked()
 }
 
 // SetAutoCompaction turns automatic end-of-turn compaction on or off, as well
-// as recovery when the provider rejects a request for size. It is on by default.
+// as recovery when the provider rejects a request for size. It is on by
+// default. Turning it off drops a summary being written in the background.
 func (s *Session) SetAutoCompaction(enabled bool) {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	s.autoCompactOff = !enabled
+	if !enabled {
+		s.dropSummaryLocked()
+	}
 }
 
 // AutoCompactionEnabled reports whether automatic compaction is on.
@@ -117,9 +125,10 @@ var ErrAnswerNeedsRun = errors.New("an answer can be asked for only by a prompt 
 
 // Submit sends text to the agent and returns without waiting for it.
 //
-//   - Idle: a run starts and compacts after the response if the conversation
-//     crossed the threshold.
-//     AgentSettledEvent marks the end of all its work.
+//   - Idle: a run starts. If the conversation crosses the threshold, a
+//     summary is written in the background, during the run or after it.
+//     AgentSettledEvent marks the end of all its other work. A run with
+//     limits, or one that fills the window, compacts before it settles.
 //   - Running: behavior decides. BehaviorSteer or BehaviorFollowUp queues the
 //     text; an empty behavior returns ErrStreaming rather than guessing.
 //   - Compacting: the text is held and sent once the compaction finishes, or
@@ -230,6 +239,7 @@ func (s *Session) PromptRun(ctx context.Context, text string, opts RunOptions) e
 		return limitsErr
 	}
 	runCtx := s.startRunLocked(ctx)
+	s.runWaits = true
 	s.runMu.Unlock()
 	s.run(runCtx, text, ans, 0)
 	return nil
@@ -263,6 +273,9 @@ func (s *Session) startRunLocked(ctx context.Context) context.Context {
 	}
 	s.running, s.runCancel, s.runCtx = true, cancel, runCtx
 	s.runAborted, s.runStopTimer, s.runTimerDone = false, stopTimer, timerDone
+	// Limits cover what a summary costs and how long it takes, so it cannot
+	// outlive the run.
+	s.runWaits = !s.limits.IsZero()
 	if !s.limits.IsZero() {
 		s.budget.Store(newRunBudget(s.limits))
 	}
@@ -289,6 +302,9 @@ func (s *Session) limitsUsable() error {
 // goes out, the run settles without sending it.
 func (s *Session) run(ctx context.Context, text string, ans *answerState, goalRunGen uint64) {
 	budget := s.budget.Load()
+	s.runMu.Lock()
+	waits := s.runWaits
+	s.runMu.Unlock()
 	activeGoalGen := goalRunGen
 	if activeGoalGen == 0 {
 		if res, _ := s.stepGoal(goalEvAttachRun{}); res.applied {
@@ -306,6 +322,9 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState, goalRu
 		// queue for the next prompt. Pause an active goal before settling so
 		// frontends observe the paused state alongside AgentSettledEvent.
 		if !settled {
+			if waits {
+				s.cancelSummary()
+			}
 			s.afterWork() // reported before the run is said to be over
 			for {
 				if budget.stopped(ctx) {
@@ -356,7 +375,7 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState, goalRu
 	// /skill:<name> brings the skill's text in; a skill whose file cannot
 	// be read leaves the prompt as typed, which says so to the model.
 	text, _ = expandSkill(s.Skills().Skills, text)
-	goalProgress, goalLastMsg := s.goalProgressSnapshot(0)
+	goalProgress, goalLastMsg := s.goalProgressSnapshot(nil)
 	goalStalled := 0
 	if goalRunGen != 0 {
 		newGen, ok := s.promptForGoal(ctx, goalEvBeginInitialPrompt{gen: goalRunGen}, text)
@@ -401,18 +420,13 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState, goalRu
 				s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
 				return
 			}
-			if !compactedThisCycle && s.AutoCompactionEnabled() {
-				s.estimateContext()
-				if estimated, threshold, needed := s.NeedsCompaction(); needed {
-					compactedThisCycle = true
-					note := fmt.Sprintf(autoCompactNote, estimated, threshold)
-					_, aborted, _ := s.compactDuring(ctx, CompactionThreshold, note, "")
-					if aborted {
-						s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
-						return
-					}
-					// Snapshot message count after compaction replaced the transcript.
-					goalProgress, goalLastMsg = s.goalProgressSnapshot(0)
+			if !compactedThisCycle {
+				// Never waiting because the run's caller does: the run goes
+				// on, and waits for the summary at its end.
+				var aborted bool
+				if compactedThisCycle, aborted = s.makeRoom(ctx, false); aborted {
+					s.pauseGoalIfGen(activeGoalGen, "paused: run aborted")
+					return
 				}
 			}
 			// Recheck and hand off atomically under goalOpMu: PauseGoal or
@@ -442,17 +456,19 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState, goalRu
 		// Once the run has no queued work, compact an overgrown transcript
 		// before announcing it settled. Refresh the estimate first: the last
 		// provider measurement predates the assistant's final response.
-		if !compactedThisCycle && ctx.Err() == nil && s.AutoCompactionEnabled() {
-			s.estimateContext()
-			if estimated, threshold, needed := s.NeedsCompaction(); needed {
-				compactedThisCycle = true
-				note := fmt.Sprintf(autoCompactNote, estimated, threshold)
-				_, aborted, _ := s.compactDuring(ctx, CompactionThreshold, note, "")
-				if aborted {
-					return
-				}
-				// A steer or follow-up may have arrived during compaction.
-				continue
+		// Usually that only starts a summary, and the run settles.
+		if waits {
+			if joined, _ := s.joinSummary(ctx); joined {
+				continue // a steer or follow-up may have arrived meanwhile
+			}
+		}
+		if !compactedThisCycle && ctx.Err() == nil {
+			var aborted bool
+			if compactedThisCycle, aborted = s.makeRoom(ctx, waits); aborted {
+				return
+			}
+			if compactedThisCycle {
+				continue // as above
 			}
 		}
 		s.afterWork() // reported before the run is said to be over
@@ -532,6 +548,8 @@ func (s *Session) endRunIfIdle(ctx context.Context, force, deferAbortForGoal boo
 		}
 		return false
 	}
+	s.placeSummaryLocked()
+	s.summaryHeldTurns, s.summaryHeldRun = false, false
 	cancel := s.runCancel
 	s.running, s.runCancel, s.runCtx, s.runAborted = false, nil, nil, false
 	s.budget.Store(nil)
@@ -568,7 +586,8 @@ type runHooks struct {
 // Compact replaces the conversation's prefix with a summary the model writes,
 // reporting progress as session events. It refuses while a run or another
 // compaction is in progress; a prompt submitted while it runs is held and
-// sent when it finishes.
+// sent when it finishes. A summary being written in the background is dropped
+// for this one, which may have been given instructions.
 func (s *Session) Compact(ctx context.Context, instructions string) (*SummarizeResult, error) {
 	s.runMu.Lock()
 	if err := s.busyLocked(); err != nil {
@@ -582,7 +601,14 @@ func (s *Session) Compact(ctx context.Context, instructions string) (*SummarizeR
 		return nil, err
 	}
 	cctx := s.startCompactingLocked(ctx)
+	dropped := s.dropSummaryLocked()
 	s.runMu.Unlock()
+	if dropped != nil {
+		select { // its end is reported before this one's start
+		case <-dropped.done:
+		case <-cctx.Done():
+		}
+	}
 	res, _, err := s.finishCompaction(cctx, CompactionManual, instructions, "")
 	return res, err
 }
@@ -670,7 +696,9 @@ func (s *Session) isRunAborted(ctx context.Context) bool {
 	return aborted
 }
 
-// Abort stops whatever the session is doing: a compaction, a run, or both.
+// Abort stops whatever the session is doing: a compaction, a run, or both. A
+// summary being written in the background goes on when there was something
+// else to stop, and is cancelled when there was not.
 // Messages queued to steer or follow up the run are kept; ClearQueue drops
 // them.
 func (s *Session) Abort() {
@@ -679,6 +707,9 @@ func (s *Session) Abort() {
 		s.runAborted = true
 	}
 	runCancel, compactCancel, execCancel := s.runCancel, s.compactCancel, s.execCancel
+	if !s.running && !s.compacting && execCancel == nil {
+		s.dropSummaryLocked()
+	}
 	s.runMu.Unlock()
 	if execCancel != nil {
 		execCancel()

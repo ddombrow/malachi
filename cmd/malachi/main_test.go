@@ -21,6 +21,7 @@ func TestCompactionNotice(t *testing.T) {
 		want  []string // each must appear; none means silence
 	}{
 		{coding.CompactionStartEvent{Reason: coding.CompactionThreshold}, []string{"compacting the conversation for the next turn"}},
+		{coding.CompactionStartEvent{Reason: coding.CompactionThreshold, Background: true}, []string{"compacting the conversation in the background"}},
 		{coding.CompactionStartEvent{Reason: coding.CompactionOverflow}, []string{"rejected the request for size"}},
 		{coding.CompactionEndEvent{Reason: coding.CompactionThreshold, Result: done}, []string{"compacted 30 messages into a summary, kept 20", "warning: the summary may have dropped scan.go"}},
 		{coding.CompactionEndEvent{Reason: coding.CompactionThreshold, ErrorMessage: "the model returned an empty summary"}, []string{"compaction failed", "unchanged", "empty summary"}},

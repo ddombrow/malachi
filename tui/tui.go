@@ -584,6 +584,9 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 				m.s.Abort()
 				m.s.ClearQueue()
 				return nil
+			} else if st.Summarizing {
+				m.s.Abort() // nothing else is going on, so the summary it is
+				return nil
 			}
 		case keySidebar:
 			m.toggleSidebar()
@@ -723,6 +726,9 @@ func (m *model) handleEvent(e any) tea.Cmd {
 	case coding.QuestionClosedEvent:
 		return m.questionClosed(ev)
 	case coding.StreamRetryEvent:
+		if ev.Background {
+			return m.printDim("background summary: " + ev.Error + " — " + ev.Notice())
+		}
 		// Not the conversation's own call: a summary's, a goal review's, or
 		// one a running script made. No failed reply is on the screen.
 		if m.phase != "" || m.goalReviewing || len(m.tools) > 0 {
@@ -731,11 +737,14 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		m.lastReply = m.replyBefore    // the failed one is being replaced
 		return m.printDim(ev.Notice()) // the failed reply above shows the error
 	case coding.CompactionStartEvent:
+		if ev.Background { // the status bar shows it; the live area is the run's
+			return m.printDim("compacting in the background — keep working")
+		}
 		m.phaseReason, m.phaseStart = ev.Reason, time.Now()
 		m.phase = compactionHead(ev.Reason)
 		return tea.Batch(compactTick(), m.spin.Tick)
 	case coding.CompactionProgressEvent:
-		if m.phaseReason != "" {
+		if m.phaseReason != "" && !ev.Background {
 			m.phase = ev.Phase
 		}
 	case coding.CompactionEndEvent:
@@ -1054,6 +1063,9 @@ func (m *model) statusLine() string {
 	// so the bar is the only always-visible trace of it.
 	if c := m.s.Trim(); c.Seq > 0 {
 		parts = append(parts, "cmp "+tokens(int64(c.After)))
+	}
+	if m.s.State().Summarizing {
+		parts = append(parts, "compacting")
 	}
 	steer, follow := m.s.Harness.Queued()
 	if n := len(steer) + len(follow); n > 0 {

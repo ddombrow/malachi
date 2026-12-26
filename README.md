@@ -305,6 +305,14 @@ and how it ended. Compaction happens automatically near the context window:
 it starts once the conversation passes the window less a reserve for the
 reply, an eighth of the window and at least 16,000 tokens by default. Set
 `"autoCompactReserveTokens"` to change the reserve (capped at half the window).
+The summary is written in the background, between the steps of a long run or
+after a run ends, while you and the model keep working; it replaces the
+older messages once it is ready and no model call is in progress, and
+everything said meanwhile is kept. The status bar says `compacting` until
+then, and `esc` cancels it when nothing else is going on. You wait for it
+only when the conversation no longer fits the window, when you ask for it
+with `/compact`, and in print mode and runs with [limits](#run-limits), which
+end once it is in place.
 Trimming happens only when you ask: done on its own, it took output the
 model was still working from, and it went back for it. Set
 `"trimToolOutput": true` to trim old output whenever it passes 64 kB (less
@@ -336,7 +344,7 @@ which follows Pi's, so clients written for those should work here.
 | --- | --- |
 | `prompt` (`message`, `streamingBehavior?`, `answer?`), `steer`, `follow_up` | — |
 | `abort` | — |
-| `get_state` | model, thinking level, `isStreaming`, `isCompacting`, session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on`, `explore` or `strict`; scripts, calls and failures this session), `planMode`, `questions` (whether the client [answers questions](#questions)), `tools` (the tools offered to the model) and `role` (`-role`'s text, or `""`), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
+| `get_state` | model, thinking level, `isStreaming`, `isCompacting` (a compaction that prompts wait for), `backgroundCompaction` (`true` while a summary is written that they do not wait for, otherwise left out), session file and id, queue size, `autoCompactReserve`, `autoCompactThreshold`, `projectTrust`, `sandbox`, `codeMode` (whether the script tool is offered, and its `mode`: `off`, `on`, `explore` or `strict`; scripts, calls and failures this session), `planMode`, `questions` (whether the client [answers questions](#questions)), `tools` (the tools offered to the model) and `role` (`-role`'s text, or `""`), `mcp` (each configured server: status, error, tools, roots, whether deferred, `stale` and `staleReason`), `jobs` (each background job: id, command, status, exit code, start time, log file) |
 | `get_messages`, `get_last_assistant_text` | the transcript; the last reply's text |
 | `get_answer` | the latest run's [answer](#structured-answers) (`answer`, or `null`) and its `tool` |
 | `get_available_models`, `set_model` (`provider?`, `modelId`) | model descriptions: the current provider's models, then those of every other provider with a key set, each its live list (its built-in models when the endpoint does not answer). A malachi extension: `types` (`["chat", "embedding", "decision"]`, any of them) lists those types instead, in that order within each provider, and each entry then has a `type`; embedding and decision entries give the endpoint they are called at as `baseUrl`, `openai-embeddings` or `systemone` as `api`, and 0 as `contextWindow` and `maxTokens` |
@@ -384,14 +392,21 @@ that run outside the sandbox, such as `.envrc` or the `Makefile`; carries
 again; carries `attempt`, `maxAttempts`, `delayMs` and `errorMessage`),
 `question` and `question_closed` (see [Questions](#questions)),
 `answer` (the [answer](#structured-answers) of a run that asked for one, or
-why there is none) and `agent_settled` (all work for a prompt is done).
+why there is none) and `agent_settled` (all work for a prompt is done, except
+a summary being written in the background).
+
+The `compaction_*` events of a summary written in the background carry
+`"background": true`, as does a `stream_retry` of its model call. Prompts are
+taken meanwhile, and its `compaction_end` can come during a later run or
+between runs. `abort` stops the run if there is one, otherwise the summary. A
+client that closes stdin before `compaction_end` drops it.
 
 Differences from tau, checked by `rpc/golden_test.go`: `compact`,
 `get_available_models`, `embed`, `decide` and `exec` are answered from a goroutine, so their responses can
 come after later ones (correlate by `id`; this keeps `abort` working during a
 long compaction). `set_trust`, `projectTrust`, `set_network`, the roots,
 `mcp_restart`, code mode, plan mode, questions, `set_auto_compact_reserve`, `autoCompactReserve`,
-`autoCompactThreshold`, `tools`, `role`, a prompt's `answer`, `get_answer`, the `answer`
+`autoCompactThreshold`, `backgroundCompaction`, `tools`, `role`, a prompt's `answer`, `get_answer`, the `answer`
 event, `embed`, `decide`, `exec` and `get_available_models` `types` are Malachi extensions, covered by recordings of malachi in
 `rpc/testdata/malachi` (`go test ./rpc -run TestGoldenExtensions -update`
 rewrites them). Trust and instruction files

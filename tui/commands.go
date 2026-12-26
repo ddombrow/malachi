@@ -394,10 +394,16 @@ func compactionHead(reason coding.CompactionReason) string {
 // compactionEnded reports how a compaction finished. An aborted one hands
 // back any prompt that was waiting for it, rather than sending or dropping it.
 func (m *model) compactionEnded(ev coding.CompactionEndEvent) tea.Cmd {
-	m.clearPhase()
+	if !ev.Background {
+		m.clearPhase()
+	}
 	// The transcript the gauge measured has been replaced.
 	if st := m.s.ContextStats(); st.PromptEstimated() {
 		m.context, m.contextEstimated = st.EffectivePrompt(), true
+	}
+	cancelled, done := "compaction cancelled", "compacted automatically for the next turn"
+	if ev.Background {
+		cancelled, done = "background compaction cancelled", "compacted in the background"
 	}
 	var cmds []tea.Cmd
 	switch {
@@ -406,7 +412,7 @@ func (m *model) compactionEnded(ev coding.CompactionEndEvent) tea.Cmd {
 			m.input.SetValue(ev.HeldPrompt)
 			cmds = append(cmds, m.printDim("compaction cancelled — your prompt is back in the input"))
 		} else {
-			cmds = append(cmds, m.printDim("compaction cancelled"))
+			cmds = append(cmds, m.printDim(cancelled))
 		}
 	case ev.ErrorMessage != "":
 		cmds = append(cmds, m.printErr(errors.New(ev.ErrorMessage)))
@@ -414,7 +420,7 @@ func (m *model) compactionEnded(ev coding.CompactionEndEvent) tea.Cmd {
 		m.compactSummary(ev.Result)
 		switch ev.Reason {
 		case coding.CompactionThreshold:
-			cmds = append(cmds, m.printDim("compacted automatically for the next turn"))
+			cmds = append(cmds, m.printDim(done))
 		case coding.CompactionOverflow:
 			cmds = append(cmds, m.printDim("compacted after the provider rejected the request for size; retrying"))
 		}

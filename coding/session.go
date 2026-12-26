@@ -292,6 +292,16 @@ type Session struct {
 	budget         atomic.Pointer[runBudget]
 	compactCancel  context.CancelFunc
 	autoCompactOff bool
+	// summary is the summary being written in the background, or written and
+	// waiting for the run in progress to reach a point where it can be put
+	// in place; see background.go.
+	summary *backgroundSummary
+	// summaryHeldTurns keeps a run from starting one between its turns, and
+	// summaryHeldRun at its end too, after one failed or was cancelled.
+	summaryHeldTurns, summaryHeldRun bool
+	// runWaits is set for a run whose caller waits for all its work, a
+	// summary included.
+	runWaits bool
 	// autoCompactReserve is the reserve automatic compaction keeps below the
 	// window, from the settings or SetAutoCompactReserve. 0 is the default.
 	autoCompactReserve int
@@ -661,6 +671,7 @@ func Open(opts Options) (_ *Session, err error) {
 		PrepareRequest:  s.preparer.prepare,
 		RecoverOverflow: s.recoverOverflow,
 		RetryStream:     s.retryStream,
+		History:         s.betweenTurns,
 		Budget:          func() agent.BudgetDecision { return s.budget.Load().decide() },
 		BeforeToolCall: func(ctx context.Context, c *agent.ToolCall) (bool, string) {
 			return s.budget.Load().allowTool(ctx, c)
@@ -1096,12 +1107,18 @@ func (s *Session) observeContext(e agent.Event) {
 // estimateContext sizes the conversation without asking the provider. The
 // measurement replaces it as soon as there is one.
 func (s *Session) estimateContext() {
+	prompt, toolBytes := s.refreshEstimate()
+	s.diag.LogContextEstimate(prompt, toolBytes)
+}
+
+// refreshEstimate is estimateContext without the log line, for between turns.
+func (s *Session) refreshEstimate() (prompt, toolBytes int64) {
 	s.mu.Lock()
 	system := s.system
 	s.mu.Unlock()
-	prompt, toolBytes := s.sizes.estimate(system, s.currentTools(), s.Harness.Messages(), s.ctxSampler.get().Ratio)
+	prompt, toolBytes = s.sizes.estimate(system, s.currentTools(), s.Harness.Messages(), s.ctxSampler.get().Ratio)
 	s.ctxSampler.estimate(prompt, toolBytes)
-	s.diag.LogContextEstimate(prompt, toolBytes)
+	return prompt, toolBytes
 }
 
 // ContextWindow is the provider's context window in tokens, defaulting
@@ -1293,6 +1310,7 @@ func (s *Session) Close() {
 	if execCancel != nil {
 		execCancel() // a command Exec runs is stopped with the session
 	}
+	s.closeSummary()
 	s.lifeCancel()
 	if s.mcp != nil {
 		s.mcp.Close()

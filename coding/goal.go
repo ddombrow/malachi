@@ -311,6 +311,7 @@ func (s *Session) StartGoal(ctx context.Context, objective string, opts GoalOpti
 	s.runMu.Lock()
 	if !s.goalMatchesActive(res.gen) {
 		s.changing = false
+		s.placeIfIdleLocked()
 		s.runMu.Unlock()
 		return errors.New("goal was paused or cleared before starting")
 	}
@@ -356,6 +357,7 @@ func (s *Session) ResumeGoal(ctx context.Context) error {
 	s.runMu.Lock()
 	if !s.goalMatchesActive(res.gen) {
 		s.changing = false
+		s.placeIfIdleLocked()
 		s.runMu.Unlock()
 		return errors.New("goal was paused or cleared before resuming")
 	}
@@ -482,13 +484,25 @@ type goalVerdict struct {
 // goalProgress tracks observable tool activity across review cycles so a loop
 // that stops making progress pauses automatically instead of spinning.
 type goalProgress struct {
-	toolResults int
+	toolResults int // since the last review
 	digest      string
 }
 
-func (s *Session) goalProgressSnapshot(sinceIdx int) (goalProgress, int) {
+// goalProgressSnapshot is the tool activity after the message since, which is
+// everything if a compaction has folded it away, and the last message now. A
+// message rather than an index marks the place: a summary written in the
+// background can shorten the conversation at any turn.
+func (s *Session) goalProgressSnapshot(since agent.Message) (goalProgress, agent.Message) {
 	msgs := s.Harness.Messages()
-	totalTools := 0
+	sinceIdx := 0
+	if since != nil {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if sameMessage(msgs[i], since) {
+				sinceIdx = i + 1
+				break
+			}
+		}
+	}
 	newTools := 0
 	h := sha256.New()
 	calls := map[string]*agent.ToolCall{}
@@ -499,7 +513,6 @@ func (s *Session) goalProgressSnapshot(sinceIdx int) (goalProgress, int) {
 				calls[c.ID] = c
 			}
 		case *agent.ToolResultMessage:
-			totalTools++
 			if i >= sinceIdx {
 				newTools++
 				fmt.Fprintf(h, "%s|", v.ToolName)
@@ -525,17 +538,18 @@ func (s *Session) goalProgressSnapshot(sinceIdx int) (goalProgress, int) {
 	if newTools > 0 {
 		digest = hex.EncodeToString(h.Sum(nil))
 	}
-	return goalProgress{
-		toolResults: totalTools,
-		digest:      digest,
-	}, len(msgs)
+	var last agent.Message
+	if len(msgs) > 0 {
+		last = msgs[len(msgs)-1]
+	}
+	return goalProgress{toolResults: newTools, digest: digest}, last
 }
 
 // maybeContinueGoal runs at the end of a turn in Session.run while a goal is
 // active. It drives the FSM through working -> reviewing -> (completed |
 // blocked | paused | compacting) and returns (true, prompt, contGen) when a
 // continuation should be handed off via goalEvBeginContinuation.
-func (s *Session) maybeContinueGoal(ctx context.Context, budget *runBudget, activeGoalGen *uint64, prevProgress *goalProgress, lastReviewMsgIdx *int, stalledCycles *int) (cont bool, prompt string, contGen uint64) {
+func (s *Session) maybeContinueGoal(ctx context.Context, budget *runBudget, activeGoalGen *uint64, prevProgress *goalProgress, lastReviewMsg *agent.Message, stalledCycles *int) (cont bool, prompt string, contGen uint64) {
 	if *activeGoalGen == 0 || ctx.Err() != nil || budget.stopped(ctx) {
 		return false, "", 0
 	}
@@ -559,9 +573,9 @@ func (s *Session) maybeContinueGoal(ctx context.Context, budget *runBudget, acti
 
 	// Check for stalled progress (no new tool calls, or repeating identical tool
 	// activity across consecutive continuation cycles).
-	curr, msgCount := s.goalProgressSnapshot(*lastReviewMsgIdx)
+	curr, lastMsg := s.goalProgressSnapshot(*lastReviewMsg)
 	if g.Cycles > 0 {
-		noNewTools := curr.toolResults == prevProgress.toolResults
+		noNewTools := curr.toolResults == 0
 		sameActivity := curr.digest != "" && curr.digest == prevProgress.digest
 		if noNewTools || sameActivity {
 			*stalledCycles++
@@ -581,7 +595,7 @@ func (s *Session) maybeContinueGoal(ctx context.Context, budget *runBudget, acti
 		}
 	}
 	*prevProgress = curr
-	*lastReviewMsgIdx = msgCount
+	*lastReviewMsg = lastMsg
 
 	rev, _ := s.stepGoal(goalEvBeginReview{gen: *activeGoalGen})
 	if !rev.applied {

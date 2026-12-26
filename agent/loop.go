@@ -42,6 +42,12 @@ type LoopConfig struct {
 	// GetFollowUpMessages is polled when the agent would otherwise stop.
 	GetFollowUpMessages func() []Message
 
+	// History, when set, is asked before every turn's provider call for a
+	// transcript to continue from in place of the loop's own, such as one
+	// whose beginning a summary has replaced. It must hold every message
+	// announced so far that it does not stand in for. Nil keeps the loop's.
+	History func() []Message
+
 	BeforeToolCall BeforeToolCall
 	AfterToolCall  AfterToolCall
 	PrepareRequest RequestPreparer
@@ -168,6 +174,11 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 			}
 			if budget.Note != "" {
 				add(NewUserText(budget.Note))
+			}
+			if cfg.History != nil {
+				if history := cfg.History(); history != nil {
+					messages = history
+				}
 			}
 
 			req := Request{

@@ -31,7 +31,9 @@ type HarnessConfig struct {
 	AnswerOnLastTurn bool
 	MaxParallel      int
 	// Budget: see LoopConfig.Budget.
-	Budget         func() BudgetDecision
+	Budget func() BudgetDecision
+	// History: see LoopConfig.History.
+	History        func() []Message
 	QueueMode      QueueMode
 	SessionID      string
 	BeforeToolCall BeforeToolCall
@@ -211,6 +213,7 @@ func (h *Harness) run(parent context.Context, prompts []Message) error {
 		AnswerOnLastTurn:    cfg.AnswerOnLastTurn,
 		MaxParallel:         cfg.MaxParallel,
 		Budget:              cfg.Budget,
+		History:             cfg.History,
 		GetSteeringMessages: func() []Message { return h.drain(&h.steering, cfg.QueueMode) },
 		GetFollowUpMessages: func() []Message { return h.drain(&h.followUp, cfg.QueueMode) },
 		BeforeToolCall:      cfg.BeforeToolCall,
