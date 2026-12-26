@@ -23,15 +23,16 @@ var errPlanModeWritableRoot = errors.New("cannot add a writable root while plan 
 // normal policy. It is enforced even where the normal one is off. Its only
 // writable directory is tmp, the session's private temp directory: not the
 // project, its git directories, the shared temp directory, the caches or any
-// grant. Reads are what the normal policy allows, plus roots (the project and
-// its repository), which the normal policy reads through its writable roots
-// and plan mode must not lose. Hidden paths stay hidden. The
+// grant. Reads are what the normal policy allows, and so its writable roots
+// too: under the user's home it reads some only as those, such as go's module
+// cache, without which a verifier's go vet and go build fail. Added to them are
+// roots (the project and its repository). Hidden paths stay hidden. The
 // VM volumes are read-only, but for the home, which is not kept.
 func planPolicy(normal sandbox.Policy, tmp string, roots []string) sandbox.Policy {
 	p := normal
 	p.Enabled = true
 	p.Writable = []string{tmp}
-	p.Readable = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(normal.Readable), roots...))))
+	p.Readable = slices.Compact(slices.Sorted(slices.Values(slices.Concat(normal.Readable, normal.Writable, roots))))
 	// The VM's volumes outlive it: plan mode reads the project's
 	// (node_modules, a build's target) and does not write them. The home,
 	// which commands write as they start, is the VM's own for plan mode,
