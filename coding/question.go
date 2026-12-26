@@ -88,14 +88,7 @@ func (s *Session) SetQuestions(on bool) error {
 	if same {
 		return nil
 	}
-	tools := s.toolsFor(s.CodeMode().Mode)
-	s.mu.Lock()
-	s.baseTools = tools
-	s.system = s.buildPrompt(tools)
-	system := s.system
-	s.mu.Unlock()
-	s.Harness.Update(func(c *agent.HarnessConfig) { c.System = system })
-	s.syncMCPTools()
+	s.reofferClaimed()
 	return nil
 }
 

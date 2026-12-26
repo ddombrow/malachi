@@ -20,6 +20,7 @@ import (
 const helpText = `Commands:
   /model [ref]        pick a model, or switch (e.g. /model gemini-4-argon, /model openai/gpt-5.1)
   /scriptmodel [ref]  show or set the model scripts' llm and agent calls use, by name or part of it (session: the session's own)
+  /decisionmodel [ref]  show or set the decision model scripts' decide calls ask, by name or part of it (off: no decide tool)
   /provider [name]    pick a provider, then one of its models (e.g. /provider openrouter)
   /thinking [level]   pick or set the reasoning level
   /compact [note]    summarize the conversation with the agent
@@ -124,6 +125,8 @@ func (m *model) command(line string) tea.Cmd {
 		return m.modelCommand(arg)
 	case "scriptmodel":
 		return m.scriptModelCommand(arg)
+	case "decisionmodel":
+		return m.decisionModelCommand(arg)
 	case "provider":
 		return m.providerCommand(arg)
 	case "mcp":
@@ -634,6 +637,24 @@ func (m *model) scriptModelCommand(arg string) tea.Cmd {
 		return m.printErr(err)
 	}
 	return m.printDim(m.s.DescribeScriptModel() + ", from the next call, for this session")
+}
+
+// decisionModelCommand shows or sets the model scripts' decide calls ask.
+func (m *model) decisionModelCommand(arg string) tea.Cmd {
+	if arg == "" {
+		return m.printDim(m.s.DescribeDecisionModel() + " (/decisionmodel <ref>, or /decisionmodel off for none)")
+	}
+	if strings.EqualFold(arg, "off") {
+		arg = ""
+	}
+	if err := m.s.SetDecisionModel(arg); err != nil {
+		return m.printErr(err)
+	}
+	when := ", from the next call, for this session"
+	if arg == "" {
+		when = ", for this session"
+	}
+	return m.printDim(m.s.DescribeDecisionModel() + when)
 }
 
 func (m *model) setModel(ref string) tea.Cmd {

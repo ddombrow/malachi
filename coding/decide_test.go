@@ -11,8 +11,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai"
 	"github.com/ddombrow/malachi/ai/fake"
 	"github.com/ddombrow/malachi/codemode"
 )
@@ -292,7 +294,7 @@ func TestDecideIsOptIn(t *testing.T) {
 // have to be in what it does show.
 func TestDecideListingShowsTheQuestionTypes(t *testing.T) {
 	s, _ := openAsking(t, Options{})
-	s.settings.DecisionModel = "d/judge"
+	s.decisionModelSet = "d/judge"
 	for _, tool := range s.toolsFor(CodeModeOn) {
 		if tool.Name != "script" {
 			continue
@@ -331,5 +333,153 @@ func TestDecideSummary(t *testing.T) {
 		if got := SummarizeToolCall(decideToolName, args); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
+	}
+}
+
+// SetDecisionModel finds a model as SetScriptModel does, adds and removes the
+// tool with it, and lasts into the sessions this one opens.
+func TestSetDecisionModel(t *testing.T) {
+	settings := &Settings{DefaultProvider: "p", DefaultModel: "big", DecisionModel: "d/judge-1", Providers: map[string]ProviderConfig{
+		"p": {BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []string{"big"}, DecisionModels: []string{"umpire"}, DecisionsBaseURL: "http://127.0.0.1:1"},
+		"d": {BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []string{"chat"}, DecisionModels: []string{"judge-1", "judge-2"}, DecisionsBaseURL: "http://127.0.0.1:1"},
+	}}
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	for _, tc := range []struct{ ref, want, err string }{
+		{"JUDGE-2", "d/judge-2", ""},
+		{"judge", "d/judge-2", "matches several models: d/judge-2, d/judge-1"},
+		{"ump", "p/umpire", ""},
+		{"d/chat", "p/umpire", "a decision model is wanted"},
+		{"nosuch/judge-1", "p/umpire", "no model matches"},
+		{"d/", "p/umpire", "names no model"},
+		{"", "", ""},
+		{"2", "d/judge-2", ""}, // the provider in settings is searched even now
+	} {
+		err := s.SetDecisionModel(tc.ref)
+		if s.DecisionModel() != tc.want || (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%q: %q, %v; want %q, %q", tc.ref, s.DecisionModel(), err, tc.want, tc.err)
+		}
+		on := tc.want != ""
+		if strings.Contains(scriptDescription(s), "### tools.decide(") != on || strings.Contains(s.Harness.Config().System, decideGuideline) != on {
+			t.Errorf("%q: the tool does not follow", tc.ref)
+		}
+	}
+	next, err := s.Reopen("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(next.Close)
+	if next.DecisionModel() != "d/judge-2" {
+		t.Errorf("the next session has %q", next.DecisionModel())
+	}
+}
+
+// While the agent works the model may be switched, but its tools may not
+// change under it.
+func TestSetDecisionModelDuringARun(t *testing.T) {
+	var during []error
+	var s *Session
+	settings := &Settings{DefaultProvider: "d", DefaultModel: "chat", DecisionModel: "d/judge-1", Providers: map[string]ProviderConfig{
+		"d": {BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []string{"chat"}, DecisionModels: []string{"judge-1", "judge-2"}, DecisionsBaseURL: "http://127.0.0.1:1"},
+	}}
+	p := fake.New(func(_ context.Context, _ agent.Request, b *ai.Builder) {
+		during = append(during, s.SetDecisionModel("judge-2"), s.SetDecisionModel(""))
+		b.Text("ok")
+		b.Done(agent.StopStop)
+	})
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Provider: p, NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if during[0] != nil || during[1] == nil || s.DecisionModel() != "d/judge-2" {
+		t.Errorf("switching: %v; off: %v; now %q", during[0], during[1], s.DecisionModel())
+	}
+}
+
+// A model whose provider does not say what it costs is refused as it is set
+// under a cost limit, not at every call.
+func TestSetDecisionModelUnderACostLimit(t *testing.T) {
+	yes := true
+	settings := &Settings{DefaultProvider: "p", DefaultModel: "chat", Providers: map[string]ProviderConfig{
+		"p":      {BaseURL: "http://127.0.0.1:1", APIKey: "k", ReportsCost: &yes, Models: []string{"chat"}, DecisionModels: []string{"judge"}, DecisionsBaseURL: "http://127.0.0.1:1"},
+		"silent": {BaseURL: "http://127.0.0.1:1", APIKey: "k", DecisionModels: []string{"umpire"}, DecisionsBaseURL: "http://127.0.0.1:1"},
+	}}
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, NoSession: true, Limits: RunLimits{MaxCostUSD: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.SetDecisionModel("silent/umpire"); !errors.Is(err, ErrCostNotReported) || s.DecisionModel() != "" {
+		t.Errorf("silent: %v, set to %q", err, s.DecisionModel())
+	}
+	if err := s.SetDecisionModel("judge"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A setting that names no provider offers nothing to match.
+func TestSetDecisionModelIgnoresABadSetting(t *testing.T) {
+	for _, bad := range []string{"typo/judge", "p/chat", "p/"} {
+		settings := &Settings{DefaultProvider: "p", DefaultModel: "chat", DecisionModel: bad, Providers: map[string]ProviderConfig{
+			"p": {BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []string{"chat"}, DecisionModels: []string{"umpire"}, DecisionsBaseURL: "http://127.0.0.1:1"},
+		}}
+		s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, NoSession: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		for _, ref := range []string{"judge", "chat"} {
+			if err := s.SetDecisionModel(ref); err == nil || !strings.Contains(err.Error(), "no model matches") {
+				t.Errorf("%s: %q gave %v, set to %q", bad, ref, err, s.DecisionModel())
+			}
+		}
+		if err := s.SetDecisionModel("ump"); err != nil || s.DecisionModel() != "p/umpire" {
+			t.Errorf("%s: %v, set to %q", bad, err, s.DecisionModel())
+		}
+	}
+}
+
+// Setters that race take turns: the tool and the model agree afterwards, and a
+// switch that succeeded is not undone by an "off" that came first.
+func TestSetDecisionModelTakesTurns(t *testing.T) {
+	settings := &Settings{DefaultProvider: "d", DefaultModel: "chat", DecisionModel: "d/judge-1", Providers: map[string]ProviderConfig{
+		"d": {BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []string{"chat"}, DecisionModels: []string{"judge-1", "judge-2"}, DecisionsBaseURL: "http://127.0.0.1:1"},
+	}}
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, NoSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	// As while another setter is under way.
+	s.decisionMu.Lock()
+	switched := make(chan error, 1)
+	go func() { switched <- s.SetDecisionModel("judge-2") }()
+	select {
+	case err := <-switched:
+		t.Fatalf("did not wait: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.decisionMu.Unlock()
+	if err := <-switched; err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			if err := s.SetDecisionModel([]string{"", "judge-2"}[i%2]); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if on := s.DecisionModel() != ""; strings.Contains(scriptDescription(s), "### tools.decide(") != on {
+		t.Errorf("set to %q, but the tool does not follow", s.DecisionModel())
 	}
 }

@@ -312,15 +312,10 @@ func (s *Session) matchScriptModel(ref string) (string, error) {
 		return current.Name + "/" + ref, nil
 	}
 
-	var part, whole []string
+	var known []string
 	add := func(pc ProviderConfig, model string) {
-		full, id, want := pc.Name+"/"+model, strings.ToLower(model), strings.ToLower(ref)
-		if model == "" || !strings.Contains(id, want) || slices.Contains(part, full) || pc.checkChat(model) != nil {
-			return
-		}
-		part = append(part, full)
-		if id == want {
-			whole = append(whole, full)
+		if model != "" && pc.checkChat(model) == nil {
+			known = append(known, pc.Name+"/"+model)
 		}
 	}
 	for _, m := range s.settings.ScriptModels {
@@ -335,7 +330,25 @@ func (s *Session) matchScriptModel(ref string) (string, error) {
 	for _, m := range live {
 		add(current, m.ID)
 	}
+	return pickModel(ref, known)
+}
 
+// pickModel is the one of known, each "provider/model", whose model ref is
+// the name of or, failing that, part of the name of.
+func pickModel(ref string, known []string) (string, error) {
+	var part, whole []string
+	want := strings.ToLower(ref)
+	for _, full := range known {
+		_, model, _ := strings.Cut(full, "/")
+		id := strings.ToLower(model)
+		if !strings.Contains(id, want) || slices.Contains(part, full) {
+			continue
+		}
+		part = append(part, full)
+		if id == want {
+			whole = append(whole, full)
+		}
+	}
 	found := part
 	if len(whole) > 0 {
 		found = whole

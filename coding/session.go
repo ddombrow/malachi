@@ -120,9 +120,10 @@ type Options struct {
 	git *gitWatch
 	// trustFiles are what a yes carried by Reopen as Trust was for (see
 	// TrustState.bound), and trustSession says it was the session's own.
-	trustFiles   map[string]string
-	scriptModel  *string // SetScriptModel's, carried by Reopen
-	trustSession bool
+	trustFiles    map[string]string
+	scriptModel   *string // SetScriptModel's, carried by Reopen
+	decisionModel *string // SetDecisionModel's, likewise
+	trustSession  bool
 	// work is the replaced session's clone of the project, in VM mode.
 	work *workspace
 }
@@ -166,6 +167,12 @@ type Session struct {
 	// scriptModelSet is what scripts' model calls use, "" for the session's
 	// model: Settings.ScriptModel or the last SetScriptModel.
 	scriptModelSet string
+	// decisionModelSet is what scripts' decide calls ask, "" for no decide
+	// tool: Settings.DecisionModel or the last SetDecisionModel.
+	decisionModelSet string
+	// decisionMu is held by SetDecisionModel throughout, so one that switches
+	// models cannot slip into one turning them off. Taken before runMu and mu.
+	decisionMu sync.Mutex
 	// scriptProviders are the providers of Settings.ScriptModels used so
 	// far, by "provider/model"; see scriptProvider.
 	scriptProviders map[string]agent.Provider
@@ -619,6 +626,10 @@ func Open(opts Options) (_ *Session, err error) {
 	s.scriptModelSet = strings.TrimSpace(opts.Settings.ScriptModel)
 	if opts.scriptModel != nil {
 		s.scriptModelSet = *opts.scriptModel
+	}
+	s.decisionModelSet = strings.TrimSpace(opts.Settings.DecisionModel)
+	if opts.decisionModel != nil {
+		s.decisionModelSet = *opts.decisionModel
 	}
 	tools = s.toolsFor(mode)
 	s.trims = &trimLog{}
@@ -1342,6 +1353,8 @@ func (s *Session) Reopen(resume string) (*Session, error) {
 	opts.Limits = s.limits
 	scriptModel := s.ScriptModel()
 	opts.scriptModel = &scriptModel
+	decisionModel := s.DecisionModel()
+	opts.decisionModel = &decisionModel
 	if resume == "" {
 		opts.Model = s.Provider().Name + "/" + s.Model()
 		opts.ThinkingLevel = s.ThinkingLevel()

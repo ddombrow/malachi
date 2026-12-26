@@ -257,6 +257,7 @@ to cancel, and use `/help` for the full command list.
 | --- | --- |
 | `/model` | Switch model; bare `/model` opens a picker of what the current provider serves. `/model <id>` without a provider stays on the current provider when it lists the model (`/model openrouter/<id>` names another) |
 | `/scriptmodel [model]` | Show, or set for this session, the model scripts' [`llm` and `agent` calls](#code-mode) use: a name, or part of one if it fits a single model (`/scriptmodel haiku`); `session` goes back to the session's own |
+| `/decisionmodel [model]` | Show, or set for this session, the [decision model](#embeddings-and-decisions) scripts' [`decide` calls](#code-mode) ask, named likewise (`/decisionmodel jev`); `off` takes the `decide` tool away |
 | `/provider` | Switch provider: pick one (those missing an API key say which; local ones such as Ollama show their address, unchecked), then one of its models; `/provider openrouter` skips the first step |
 | `/thinking` | Set the thinking level; bare `/thinking` opens a picker |
 | `/new` (or `/clear`), `/resume`, `/session`, `/last` | Start, resume (bare `/resume` opens a picker), or inspect sessions |
@@ -556,7 +557,8 @@ saved and resumed like any other.
   session (the same report as in the TUI). `/allow-read <dir>` and
   `/allow-write <dir>` widen the sandbox for that session, with the same limits as in the TUI (not
   your whole home, nothing hidden). `/scriptmodel [model]` shows or sets the
-  model scripts' `llm` and `agent` calls use. `/codemode [off|on|explore|strict]` shows or
+  model scripts' `llm` and `agent` calls use, and `/decisionmodel [model]` the
+  one their `decide` calls ask. `/codemode [off|on|explore|strict]` shows or
   sets the code mode, which the Code mode option also picks. `/plan [on|off]`
   shows or sets [plan mode](#plan-mode), which the Plan mode option also
   picks. `/goal [objective]` sets and runs an autonomous [goal](#goal-mode)
@@ -867,8 +869,9 @@ outlive the script. A subagent's conversation is not saved. `-tools` can leave
 
 A script can also ask a [decision model](#embeddings-and-decisions), which
 answers typed questions with probabilities instead of text, for sorting,
-filtering or ranking many items. Name one in `settings.json` and scripts get
-a `decide` tool; without it there is none:
+filtering or ranking many items. Name one in `settings.json`, or for a session
+with `/decisionmodel` in the TUI and editors, and scripts get a `decide` tool;
+without one there is none:
 
 ```json
 "decisionModel": "opencode-go/jev-1.14"

@@ -102,7 +102,7 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 		if named(agentToolName) {
 			scriptOnly = append(slices.Clip(scriptOnly), s.newAgentTool(stops, named(llmToolName)))
 		}
-		if strings.TrimSpace(s.settings.DecisionModel) != "" && named(decideToolName) {
+		if s.DecisionModel() != "" && named(decideToolName) {
 			scriptOnly = append(slices.Clip(scriptOnly), s.newDecideTool(stops, named(llmToolName)))
 		}
 		if s.Questions() && named(questionToolName) {
@@ -152,6 +152,20 @@ func (s *Session) setCodeModeClaimed(mode string) {
 	s.codeMode.setMode(mode)
 	s.syncMCPTools()
 	s.emit(CodeModeChangedEvent{State: s.CodeMode()})
+}
+
+// reofferClaimed builds the tools and the prompt again in the same code mode,
+// after a change in which tools scripts get. The caller holds the setter
+// claim.
+func (s *Session) reofferClaimed() {
+	tools := s.toolsFor(s.CodeMode().Mode)
+	s.mu.Lock()
+	s.baseTools = tools
+	s.system = s.buildPrompt(tools)
+	system := s.system
+	s.mu.Unlock()
+	s.Harness.Update(func(c *agent.HarnessConfig) { c.System = system })
+	s.syncMCPTools()
 }
 
 // CycleCodeMode moves to the code mode after the current one, from off to

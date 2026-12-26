@@ -122,7 +122,8 @@ type Settings struct {
 	// choose.
 	ScriptModels []string `json:"scriptModels,omitempty"`
 	// DecisionModel is the decision model ("provider/model") scripts' decide
-	// calls ask. Empty means scripts have no decide tool.
+	// calls ask. Empty means scripts have no decide tool. See
+	// Session.SetDecisionModel.
 	DecisionModel string `json:"decisionModel,omitempty"`
 	// TrimToolOutput replaces old tool output in requests with a marker
 	// whenever it passes a ceiling. Off, it is trimmed only by /trim.

@@ -902,6 +902,23 @@ func TestScriptModelCommand(t *testing.T) {
 	}
 }
 
+func TestDecisionModelCommand(t *testing.T) {
+	t.Setenv("OPENCODE_API_KEY", "k")
+	m := newTestModel(t)
+	for _, tc := range []struct{ line, shown, set string }{
+		{"/decisionmodel", "no decision model is set", ""},
+		{"/decisionmodel gemini", "matches several models", ""},
+		{"/decisionmodel jev", "ask opencode-go/jev-1.14, from the next call", "opencode-go/jev-1.14"},
+		{"/decisionmodel opencode-go/grok-4.7", "a decision model is wanted", "opencode-go/jev-1.14"},
+		{"/decisionmodel off", "no decision model is set, for this session", ""},
+	} {
+		out := shown(m, func() tea.Cmd { return m.command(tc.line) })
+		if !strings.Contains(out, tc.shown) || m.s.DecisionModel() != tc.set {
+			t.Errorf("%s: set to %q, shown %q", tc.line, m.s.DecisionModel(), out)
+		}
+	}
+}
+
 // /clear starts the next task from an empty context without quitting: the
 // conversation so far is neither sent with the next request nor shown.
 func TestClearStartsWithAnEmptyContext(t *testing.T) {

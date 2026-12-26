@@ -795,6 +795,18 @@ func TestCodeModeIsAConfigOptionAndACommand(t *testing.T) {
 			t.Errorf("%s: set to %q, said %q", tc.line, as.s.ScriptModel(), text(us, "agent_message_chunk"))
 		}
 	}
+
+	t.Setenv("OPENCODE_API_KEY", "k")
+	for _, tc := range []struct{ line, says, set string }{
+		{"/decisionmodel", "no decision model is set", ""},
+		{"/decisionmodel nosuch", "Not changed: no model matches", ""},
+		{"/decisionmodel opencode-go/jev-1.14", "ask opencode-go/jev-1.14", "opencode-go/jev-1.14"},
+		{"/decisionmodel off", "For this session, scripts have no decide tool", ""},
+	} {
+		if _, us = c.prompt(id, tc.line); !strings.Contains(text(us, "agent_message_chunk"), tc.says) || as.s.DecisionModel() != tc.set {
+			t.Errorf("%s: set to %q, said %q", tc.line, as.s.DecisionModel(), text(us, "agent_message_chunk"))
+		}
+	}
 }
 
 // /autocompact shows the reserve in force, sets it for the session, and

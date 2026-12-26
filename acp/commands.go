@@ -17,6 +17,7 @@ var commands = []command{
 	{Name: "allow-read", Description: "Allow reading a directory in your home for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "scriptmodel", Description: "Show or set the model that scripts' llm and agent calls use, for this session", Input: &commandInput{Hint: "a model, part of its name, or session for the session's own"}},
+	{Name: "decisionmodel", Description: "Show or set the decision model that scripts' decide calls ask, for this session", Input: &commandInput{Hint: "a decision model, part of its name, or off for none"}},
 	{Name: "codemode", Description: "Show or set the code mode: off, on, explore (read, grep and glob only through scripts), or strict (only the script tool is offered)", Input: &commandInput{Hint: "off, on, explore or strict"}},
 	{Name: "plan", Description: "Show, or set, plan mode: a read-only workspace, and no write or edit tools", Input: &commandInput{Hint: "on or off"}},
 	{Name: "goal", Description: "Set and run an autonomous goal, or manage it: pause, resume, clear", Input: &commandInput{Hint: "objective, or pause | resume | clear"}},
@@ -99,6 +100,22 @@ func (as *acpSession) command(name, arg string) {
 			break
 		}
 		msg = "From the next call, " + as.s.DescribeScriptModel() + "."
+	case "decisionmodel":
+		if arg == "" {
+			msg = "Now " + as.s.DescribeDecisionModel() + ". Set one with /decisionmodel <model>, or /decisionmodel off for none."
+			break
+		}
+		if strings.EqualFold(arg, "off") {
+			arg = ""
+		}
+		if err := as.s.SetDecisionModel(arg); err != nil {
+			msg = "Not changed: " + err.Error()
+			break
+		}
+		msg = "From the next call, " + as.s.DescribeDecisionModel() + "."
+		if arg == "" {
+			msg = "For this session, " + as.s.DescribeDecisionModel() + "."
+		}
 	case "codemode":
 		if arg == "" {
 			msg = "Code mode is " + as.s.CodeMode().Mode + ". Set it with /codemode off, /codemode on, /codemode explore or /codemode strict, or with the Code mode option."

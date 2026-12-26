@@ -57,7 +57,7 @@ var decideOutputSchema = object(map[string]any{
 }, "answers", "model")
 
 // newDecideTool is the tool a script asks the user's decision model with
-// (Settings.DecisionModel). stops is shared with the other tools that call
+// (SetDecisionModel). stops is shared with the other tools that call
 // models; llm says whether scripts have that tool, to send them to it.
 func (s *Session) newDecideTool(stops *scriptStops, llm bool) *agent.Tool {
 	text := "It gives no reasons, quotes or other text."
@@ -110,6 +110,108 @@ func (s *Session) newDecideTool(stops *scriptStops, llm bool) *agent.Tool {
 	}
 }
 
+// DecisionModel is the model scripts' decide calls ask, as "provider/model",
+// or "" when there is none and scripts have no decide tool.
+func (s *Session) DecisionModel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.decisionModelSet
+}
+
+// DescribeDecisionModel is DecisionModel in words.
+func (s *Session) DescribeDecisionModel() string {
+	if ref := s.DecisionModel(); ref != "" {
+		return "scripts' decide calls ask " + ref
+	}
+	return "scripts have no decide tool, as no decision model is set"
+}
+
+// SetDecisionModel sets the model scripts' decide calls ask from the next one
+// on, for this session: "provider/model", or a decision model of the current
+// provider or the one set before, or part of the name of just one. "" takes
+// the decide tool away. That, and setting a model where there was none, which
+// adds it, changes the tools offered, so both are refused while the agent
+// works. It is for the user to call, never the model.
+func (s *Session) SetDecisionModel(ref string) error {
+	s.decisionMu.Lock()
+	defer s.decisionMu.Unlock()
+	ref = strings.TrimSpace(ref)
+	if ref != "" {
+		full, err := s.matchDecisionModel(ref)
+		if err != nil {
+			return err
+		}
+		if _, _, err := s.settings.NewDecider(full); err != nil {
+			return fmt.Errorf("model %q: %w", full, err)
+		}
+		if s.limits.MaxCostUSD > 0 {
+			if err := s.settings.typedReportsCost(context.Background(), full, openai.ModelDecision); err != nil {
+				return fmt.Errorf("model %q: %w", full, err)
+			}
+		}
+		ref = full
+	}
+	s.mu.Lock()
+	same := (s.decisionModelSet == "") == (ref == "")
+	if same {
+		s.decisionModelSet = ref
+	}
+	s.mu.Unlock()
+	if same {
+		return nil
+	}
+	if err := s.claimChange(); err != nil {
+		return err
+	}
+	defer s.releaseChange()
+	s.mu.Lock()
+	s.decisionModelSet = ref
+	s.mu.Unlock()
+	s.reofferClaimed()
+	return nil
+}
+
+// matchDecisionModel is ref as "provider/model", found as matchScriptModel
+// finds a chat model.
+func (s *Session) matchDecisionModel(ref string) (string, error) {
+	providers := s.settings.ProviderConfigs()
+	name, id, slash := strings.Cut(ref, "/")
+	if _, known := providers[name]; slash && known {
+		if strings.TrimSpace(id) == "" {
+			return "", fmt.Errorf("%q names no model: give it as provider/model", ref)
+		}
+		return ref, nil
+	}
+	var known []string
+	add := func(pc ProviderConfig) {
+		for _, id := range pc.DecisionModels {
+			known = append(known, pc.Name+"/"+id)
+		}
+		live, _ := cachedModelInfo(pc)
+		for _, m := range live {
+			if pc.ModelType(m.ID) == openai.ModelDecision {
+				known = append(known, pc.Name+"/"+m.ID)
+			}
+		}
+	}
+	add(s.Provider())
+	// Providers of chat models seldom serve decision models too.
+	for _, set := range []string{s.DecisionModel(), strings.TrimSpace(s.settings.DecisionModel)} {
+		pc, model, err := s.settings.ResolveModel(set)
+		if set == "" || err != nil {
+			continue
+		}
+		// One of unknown type counts only where set names its provider: with
+		// a misspelled one it would resolve to the default provider.
+		typ := pc.ModelType(model)
+		if typ == openai.ModelDecision || typ == "" && strings.HasPrefix(set, pc.Name+"/") {
+			known = append(known, pc.Name+"/"+model)
+			add(pc)
+		}
+	}
+	return pickModel(ref, known)
+}
+
 // parseDecideArgs reads a call's arguments. One it does not take is refused:
 // a script written as for llm would otherwise get answers that ignored it.
 func parseDecideArgs(args map[string]any) (state any, questions map[string]agent.Question, err error) {
@@ -148,7 +250,7 @@ func parseDecideArgs(args map[string]any) (state any, questions map[string]agent
 // calls outside a run.
 func (s *Session) callDecider(ctx context.Context, state any, questions map[string]agent.Question) (agent.ToolResult, error) {
 	none := agent.ToolResult{}
-	ref, run := strings.TrimSpace(s.settings.DecisionModel), s.budget.Load()
+	ref, run := s.DecisionModel(), s.budget.Load()
 	if run.overCost() {
 		return none, errors.New("not called: the run has reached its cost limit")
 	}
