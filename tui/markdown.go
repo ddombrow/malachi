@@ -479,7 +479,7 @@ func (r *renderer) seedListCache(c *mdStream, l *ast.List, src []byte, rest stri
 	if n < 2 || lastItem == nil {
 		return "", false
 	}
-	cut := itemLineStart(lastItem, rest)
+	cut := blockLineStart(lastItem, rest)
 	if cut <= 0 || cut >= len(rest) {
 		return "", false
 	}
@@ -543,10 +543,17 @@ func (r *renderer) streamListTail(c *mdStream, rest string, width int) (string, 
 	tb := []byte(tail)
 	doc := mdParser.Parse(text.NewReader(tb), parser.WithContext(parser.NewContext()))
 	l, ok := doc.FirstChild().(*ast.List)
-	if !ok || l.NextSibling() != nil {
+	if !ok {
 		return "", false
 	}
-	if l.IsOrdered() != lc.ordered || l.Marker != lc.marker || l.IsTight != lc.isTight {
+	// The next item's number is a paragraph until its dot arrives: show it,
+	// but keep the list open.
+	after := l.NextSibling()
+	if after != nil && (after.NextSibling() != nil || !undecidedLine(tail[blockLineStart(after, tail):])) {
+		return "", false
+	}
+	// The last item of a loose list looks tight by itself.
+	if l.IsOrdered() != lc.ordered || l.Marker != lc.marker || (lc.isTight && !l.IsTight) {
 		return "", false
 	}
 	tailCount := 0
@@ -569,8 +576,14 @@ func (r *renderer) streamListTail(c *mdStream, rest string, width int) (string, 
 		sep = "\n\n"
 	}
 	w := mdWriter{src: tb, srcStr: tail, st: &r.md}
+	withAfter := func(out string) string {
+		if after == nil {
+			return out
+		}
+		return joinBlocks(out, w.block(after, width))
+	}
 	if tailCount >= 2 {
-		if cut := itemLineStart(lastItem, tail); cut > 0 && cut < len(tail) {
+		if cut := blockLineStart(lastItem, tail); cut > 0 && cut < len(tail) {
 			var add strings.Builder
 			idx := lc.start + lc.count
 			for it := l.FirstChild(); it != lastItem; it = it.NextSibling() {
@@ -584,7 +597,7 @@ func (r *renderer) streamListTail(c *mdStream, rest string, width int) (string, 
 			lc.out += add.String()
 			lc.srcLen += cut
 			lastStr := w.renderListItem(lastItem, lc.ordered, idx, lc.markW, "•", sep, width)
-			return lc.out + sep + lastStr, true
+			return withAfter(lc.out + sep + lastStr), true
 		}
 	}
 	// Render all items in tail (typically 1 item).
@@ -599,15 +612,7 @@ func (r *renderer) streamListTail(c *mdStream, rest string, width int) (string, 
 			idx++
 		}
 	}
-	return b.String(), true
-}
-
-func itemLineStart(it ast.Node, src string) int {
-	off := firstSegment(it)
-	if off <= 0 {
-		return 0
-	}
-	return strings.LastIndexByte(src[:off], '\n') + 1
+	return withAfter(b.String()), true
 }
 
 // streamTable parses and renders only newly completed rows and the growing
@@ -832,33 +837,50 @@ func joinBlocks(a, b string) string {
 	return a + "\n\n" + b
 }
 
-// lastBlockStartOf is the byte offset where the last top-level block of doc
-// starts in src, or 0 when that cannot be told (one block, or a block such as
-// a thematic break that keeps no source positions).
+// lastBlockStartOf returns where in src the line that starts doc's last
+// top-level block begins, or 0 when the blocks before it are not settled: it
+// is the only block, or the line that starts it is still too short to tell
+// what it is.
 func lastBlockStartOf(doc ast.Node, src string) int {
 	last := doc.LastChild()
 	if last == nil || last == doc.FirstChild() {
 		return 0
 	}
-	start := -1
-	if fc, ok := last.(*ast.FencedCodeBlock); ok {
-		// Its lines start after the opening fence, so step back a line.
-		switch {
-		case fc.Info != nil:
-			start = fc.Info.Segment.Start
-		case fc.Lines().Len() > 0:
-			start = max(0, strings.LastIndexByte(src[:fc.Lines().At(0).Start], '\n'))
-			if start > 0 {
-				start = strings.LastIndexByte(src[:start], '\n') + 1
-			}
-		}
-	} else {
-		start = firstSegment(last)
-	}
-	if start <= 0 {
+	cut := blockLineStart(last, src)
+	if cut <= 0 || undecidedLine(src[cut:]) {
 		return 0
 	}
-	return strings.LastIndexByte(src[:start], '\n') + 1
+	return cut
+}
+
+// blockLineStart returns where the line that starts n begins. Text inside n
+// does not tell: that of a list item or quote that opens with a code fence
+// starts after the fence.
+func blockLineStart(n ast.Node, src string) int {
+	off := n.Pos()
+	if _, ok := n.(*east.Table); ok && n.HasChildren() {
+		// A table's own position is that of any text right above it.
+		off = n.FirstChild().Pos()
+	}
+	if off < 0 {
+		off = firstSegment(n)
+	}
+	if off <= 0 {
+		return 0
+	}
+	return strings.LastIndexByte(src[:min(off, len(src))], '\n') + 1
+}
+
+// undecidedLine reports whether s is an unfinished line that what comes next
+// can still turn into another kind of block, one that may belong to the block
+// before it: "1" into a list item, "***" into bold text, an opening fence
+// into inline code.
+func undecidedLine(s string) bool {
+	if strings.IndexByte(s, '\n') >= 0 {
+		return false
+	}
+	t := strings.TrimLeft(s, " ")
+	return strings.HasPrefix(t, "```") || strings.Trim(t, "0123456789.)-+*_=#>|:`~ \t") == ""
 }
 
 // firstSegment is the smallest source offset any part of n records, or -1.

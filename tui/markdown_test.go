@@ -319,3 +319,36 @@ func TestMarkdownStreamIndentedFence(t *testing.T) {
 		}
 	}
 }
+
+// Text already on screen is only settled once the block after it is known, and
+// a code fence opening a list item or quote belongs to that item or quote.
+// What is known depends on where the reply was split, so split it every way.
+func TestMarkdownStreamSettlesWholeBlocks(t *testing.T) {
+	for _, src := range []string{
+		"text\n- ```sh\n  echo hi\n  ```\n",
+		"text\n\n> ```go\n> x := 1\n> ```\n> after\n",
+		"- a\n- ```go\n  x := 1\n\n  y\n  ```\n- c\n",
+		"1. one\n\n   ```sh\n   ls\n   ```\n1. two\n",
+		"1. one\n\n2. two\n\n3. three\n\n4. four\n\nafter\n",
+		"- item\n***bold*** x\n",
+		"text\n```inline``` x\n",
+		"intro:\n| | |\n|---|---|\n| 1 | 2 |\n\nafter\n",
+	} {
+		whole := newRenderer(48, true, "", "")
+	splits:
+		for step := 1; step <= 8; step++ {
+			for first := 1; first <= step; first++ {
+				r := newRenderer(48, true, "", "")
+				for i := first; i < len(src)+step; i += step {
+					prefix := src[:min(i, len(src))]
+					got := strings.TrimSpace(ansi.Strip(r.markdownStream(prefix)))
+					want := strings.TrimSpace(ansi.Strip(whole.markdown(prefix)))
+					if got != want {
+						t.Errorf("%q in steps of %d streamed:\n%s\n\nwhole:\n%s", prefix, step, got, want)
+						break splits
+					}
+				}
+			}
+		}
+	}
+}
