@@ -127,14 +127,8 @@ func NewCompactionEntry(summary, firstKeptID string, tokensBefore int, u agent.U
 	if model != "" {
 		e.Set("model", model)
 	}
-	if u.TotalTokens > 0 || u.Input > 0 || u.CacheRead > 0 {
-		e.Set("usage", map[string]any{
-			"input":      u.Input,
-			"output":     u.Output,
-			"cacheRead":  u.CacheRead,
-			"cacheWrite": u.CacheWrite,
-			"total":      u.TotalTokens,
-		})
+	if u.TotalTokens > 0 || u.Input > 0 || u.CacheRead > 0 || u.Cost.Total > 0 {
+		e.Set("usage", u) // the shape a message's has, as tau requires
 	}
 	return e
 }

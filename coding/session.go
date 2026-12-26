@@ -278,6 +278,8 @@ type Session struct {
 	// typed is what embed and decide calls have cost, against limits'
 	// MaxCostUSD.
 	typed typedSpend
+	// cost is what the session's other model calls have cost.
+	cost costMeter
 	// budget tracks the run in progress against limits; nil when no run is
 	// in progress or no limit is set. Set and cleared under runMu.
 	budget         atomic.Pointer[runBudget]
@@ -417,6 +419,9 @@ func Open(opts Options) (_ *Session, err error) {
 		}
 	default:
 		s.file = session.NewFile(newSessionPath(dir))
+	}
+	if s.file != nil {
+		s.cost.add(costOf(s.file.Entries()))
 	}
 	// Trust is resolved before the prompt is built: untrusted project
 	// instructions must never reach the system prompt, not even briefly. A
@@ -691,11 +696,12 @@ func Open(opts Options) (_ *Session, err error) {
 	// preparer's byte count belongs to the request the usage describes.
 	s.ctxSampler = newCtxSampler()
 	s.Harness.Subscribe(s.observeContext)
-	// A run's budget counts what each reply reports it cost.
+	// The run's budget and the session count what each reply says it cost.
 	s.Harness.Subscribe(func(e agent.Event) {
 		if end, ok := e.(*agent.MessageEndEvent); ok {
 			if a, ok := end.Message.(*agent.AssistantMessage); ok {
 				s.budget.Load().addUsage(a.Usage)
+				s.cost.add(SessionCost{Main: a.Usage.Cost.Total})
 			}
 		}
 	})

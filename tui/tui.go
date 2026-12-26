@@ -1047,6 +1047,9 @@ func (m *model) statusLine() string {
 		}
 		parts = append(parts, "ctx "+sign+tokens(m.context)+m.contextGauge())
 	}
+	if c := m.s.Cost().Total(); c > 0 {
+		parts = append(parts, cost(c))
+	}
 	// Compaction trims what the provider sees without touching the transcript,
 	// so the bar is the only always-visible trace of it.
 	if c := m.s.Trim(); c.Seq > 0 {
@@ -1122,6 +1125,17 @@ func renderGauge(full float64) string {
 		filled = gaugeWidth
 	}
 	return strings.Repeat("▓", filled) + strings.Repeat("░", gaugeWidth-filled)
+}
+
+// cost formats dollars: to the cent from ten cents up, else to a tenth of one.
+func cost(usd float64) string {
+	switch {
+	case usd >= 0.0995:
+		return fmt.Sprintf("$%.2f", usd)
+	case usd >= 0.001:
+		return fmt.Sprintf("$%.3f", usd)
+	}
+	return "<$0.001"
 }
 
 func tokens(n int64) string {

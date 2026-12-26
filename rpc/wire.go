@@ -385,11 +385,19 @@ type statsWire struct {
 	// TypedCost is what embed and decide have cost in this session, which
 	// the cost limit also caps: a malachi extension, left out while 0.
 	TypedCost float64 `json:"typedCost,omitempty"`
+	// ScriptCost is what scripts' llm and agent calls have cost, and
+	// TotalCost everything the session has: Cost, which counts only the
+	// replies still in the transcript, those compaction replaced, scripts,
+	// summaries, goal reviews and TypedCost. Extensions too, left out while 0.
+	ScriptCost float64 `json:"scriptCost,omitempty"`
+	TotalCost  float64 `json:"totalCost,omitempty"`
 }
 
 func statsOf(s *coding.Session) statsWire {
 	msgs := s.Harness.Messages()
 	out := statsWire{SessionID: s.Harness.Config().SessionID, TotalMessages: len(msgs), TypedCost: s.TypedCost()}
+	spent := s.Cost()
+	out.ScriptCost, out.TotalCost = spent.Scripts, spent.Total()+out.TypedCost
 	if p := s.Path(); p != "" {
 		out.SessionFile = &p
 	}

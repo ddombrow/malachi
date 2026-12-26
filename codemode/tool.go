@@ -84,6 +84,8 @@ type Details struct {
 	OutputDropped int          `json:"outputDropped,omitempty"`
 	Error         string       `json:"error,omitempty"`
 	DurationMs    int64        `json:"durationMs"`
+	// CostUSD is what its calls cost together; see CallRecord.
+	CostUSD float64 `json:"costUSD,omitempty"`
 }
 
 // CallRecord is one call a script made.
@@ -94,6 +96,9 @@ type CallRecord struct {
 	Args       any    `json:"args,omitempty"`
 	Status     string `json:"status"` // "running", "done" or "error"
 	DurationMs int64  `json:"durationMs,omitempty"`
+	// CostUSD is what the call has cost so far, as its tool reports with
+	// AddCost: a call that failed may have cost something too.
+	CostUSD float64 `json:"costUSD,omitempty"`
 }
 
 const (
@@ -349,7 +354,8 @@ func (q *callQueue) startLocked() {
 func (r *runner) runCall(ctx context.Context, ts *toolset, parentID string, c Call, rec *recorder) Result {
 	start := time.Now()
 	call := &agent.ToolCall{ID: parentID + "/" + strconv.Itoa(c.ID), Name: c.Name}
-	result, isError := r.call(ctx, ts, call, c.Args)
+	callCtx := context.WithValue(ctx, inScriptKey{}, func(usd float64) { rec.cost(c.ID, usd) })
+	result, isError := r.call(callCtx, ts, call, c.Args)
 	if r.opts.AfterToolCall != nil {
 		result, isError = r.opts.AfterToolCall(ctx, call, result, isError)
 	}
@@ -394,7 +400,7 @@ func (r *runner) call(ctx context.Context, ts *toolset, call *agent.ToolCall, ra
 	if ctx.Err() != nil {
 		return agent.TextResult("Operation aborted"), true
 	}
-	return agent.ExecuteTool(context.WithValue(ctx, inScriptKey{}, true), tool, call, func(agent.ToolResult) {})
+	return agent.ExecuteTool(ctx, tool, call, func(agent.ToolResult) {})
 }
 
 type inScriptKey struct{}
@@ -404,8 +410,15 @@ type inScriptKey struct{}
 // model never sees: the script tool records only its calls, not their
 // results.
 func InScript(ctx context.Context) bool {
-	in, _ := ctx.Value(inScriptKey{}).(bool)
-	return in
+	return ctx.Value(inScriptKey{}) != nil
+}
+
+// AddCost puts what a tool has just spent, in USD, on the script's record of
+// the call ctx is for. Outside a script it does nothing.
+func AddCost(ctx context.Context, usd float64) {
+	if add, ok := ctx.Value(inScriptKey{}).(func(float64)); ok && usd > 0 {
+		add(usd)
+	}
 }
 
 // recorder keeps the call records and reports progress.
@@ -450,13 +463,27 @@ func (rec *recorder) ended(id int, isError bool, d time.Duration) {
 	rec.update()
 }
 
+func (rec *recorder) cost(id int, usd float64) {
+	rec.mu.Lock()
+	if i, ok := rec.index[id]; ok {
+		rec.calls[i].CostUSD += usd
+	}
+	rec.mu.Unlock()
+	rec.update()
+}
+
 func (rec *recorder) snapshot() Details {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
+	var cost float64
+	for _, c := range rec.calls {
+		cost += c.CostUSD
+	}
 	return Details{
 		Calls:      slices.Clone(rec.calls),
 		Batches:    rec.batches,
 		DurationMs: time.Since(rec.start).Milliseconds(),
+		CostUSD:    cost,
 	}
 }
 

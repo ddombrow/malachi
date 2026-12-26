@@ -338,7 +338,7 @@ which follows Pi's, so clients written for those should work here.
 | `compact` (`customInstructions?`), `set_auto_compaction` (`enabled`) | the summary, `firstKeptEntryId`, token estimates before and after |
 | `set_auto_compact_reserve` (`tokens`, or `restoreDefault: true`) | `autoCompactReserve` and `autoCompactThreshold` in force, for this session |
 | `new_session`, `switch_session` (`sessionPath` or `sessionId`) | `cancelled` |
-| `get_session_stats` | message and token counts, cost, context usage; `typedCost`, what `embed` and `decide` have cost (a malachi extension, left out while 0) |
+| `get_session_stats` | message and token counts, cost, context usage; `typedCost`, what `embed` and `decide` have cost; `scriptCost`, what scripts' `llm` and `agent` calls have; and `totalCost`, everything the session has cost, messages since compacted away included (malachi extensions, left out while 0) |
 | `set_trust` (`decision`: `trusted`/`untrusted`, `remember?`, `scope?: "parent"`) | the new `projectTrust`; while it is `pending`, `changed` lists the files changed or added since the project was trusted |
 
 Ordering: a `prompt`'s response comes before the events of the run it
@@ -829,7 +829,11 @@ list and no further, and cannot change your setting.
 
 What the calls cost counts toward a [run's cost limit](#run-limits), though
 they are not turns or tool calls, and each reports its own as
-`details.costUSD` where the provider says. In the TUI, where no limit applies,
+`details.costUSD` where the provider says. A script's record of its calls has
+the cost of each, failed ones included, as `costUSD`, and their total: `-mode
+json` prints it, the session file keeps it, and the TUI shows it beside the
+calls. The status bar shows what the whole session has cost, resumed or not,
+with compaction summaries and, until you close it, goal reviews. In the TUI, where no limit applies,
 only the 200 calls a script may make in all bound them. After a provider's rate or
 usage limit, the script's later calls are refused. `-tools` can leave `llm`
 out.

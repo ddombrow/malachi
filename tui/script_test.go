@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -8,7 +9,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai"
+	"github.com/ddombrow/malachi/ai/fake"
 	"github.com/ddombrow/malachi/codemode"
+	"github.com/ddombrow/malachi/coding"
 )
 
 func scriptRun() codemode.Details {
@@ -75,5 +79,60 @@ func TestSidebarShowsCodeMode(t *testing.T) {
 	m := newTestModel(t)
 	if text := sidebarText(m); !strings.Contains(text, "code mode") || !strings.Contains(text, "no scripts yet") {
 		t.Fatalf("sidebar:\n%s", text)
+	}
+}
+
+// What a script's calls cost shows beside them, and nothing where nothing
+// was reported.
+func TestScriptCosts(t *testing.T) {
+	d := codemode.Details{CostUSD: 0.0523, Calls: []codemode.CallRecord{
+		{ID: 1, Name: "agent", Args: map[string]any{"label": strings.Repeat("long ", 40)}, Status: codemode.StatusDone, CostUSD: 0.012},
+		{ID: 2, Name: "llm", Args: map[string]any{"label": "tiny"}, Status: codemode.StatusError, CostUSD: 0.0403},
+		{ID: 3, Name: "read", Args: map[string]any{"path": "go.mod"}, Status: codemode.StatusDone},
+	}}
+	if got := scriptTally(d); got != "3 calls: agent, llm, read · 1 failed · $0.052" {
+		t.Errorf("tally %q", got)
+	}
+	m := newTestModel(t)
+	lines := strings.Split(ansi.Strip(m.r.scriptCalls(d, "…", 8)), "\n")
+	if !strings.HasSuffix(lines[0], " · $0.012") || ansi.StringWidth(lines[0]) > m.r.width {
+		t.Errorf("line %q", lines[0])
+	}
+	if lines[1] != "✗ llm tiny · $0.040" || lines[2] != "✓ read go.mod" {
+		t.Errorf("lines %q", lines[1:])
+	}
+	for usd, want := range map[float64]string{0.0000004: "<$0.001", 0.001: "$0.001", 0.0994: "$0.099", 0.0999: "$0.10", 12.345: "$12.35"} {
+		if got := cost(usd); got != want {
+			t.Errorf("cost(%v) = %s, want %s", usd, got, want)
+		}
+	}
+}
+
+// The status bar shows what the session has cost, once it has cost anything.
+func TestStatusBarShowsTheCost(t *testing.T) {
+	m := newTestModelWith(t, &coding.Settings{})
+	requireSandboxInForce(t, m)
+	if strings.Contains(m.statusLine(), "$") {
+		t.Errorf("before any call: %s", m.statusLine())
+	}
+	s, err := coding.Open(coding.Options{
+		Cwd: t.TempDir(), Home: t.TempDir(), Settings: &coding.Settings{}, NoSession: true,
+		Provider: fake.New(func(_ context.Context, _ agent.Request, b *ai.Builder) {
+			b.Text("hi")
+			b.Message().Usage.Cost.Total = 0.034
+			b.Done(agent.StopStop)
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	m = newModel(s, "")
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	if !strings.Contains(ansi.Strip(m.statusLine()), "$0.034") {
+		t.Errorf("status: %s", m.statusLine())
 	}
 }

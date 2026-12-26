@@ -82,7 +82,7 @@ func (s *Session) retryStream(ctx context.Context, failed *agent.AssistantMessag
 // streamRetrying makes a model call outside the transcript, whose text goes
 // to onText. A call whose stream dies is retried as a run's are, after reset
 // drops what the dead one had written. Every attempt's cost counts toward
-// the run, if there is one, and the reply's usage is that of all of them.
+// the run, if there is one, and the session, and the reply's usage is that of all of them.
 func (s *Session) streamRetrying(ctx context.Context, provider agent.Provider, req agent.Request, onText func(delta string), reset func()) (*agent.AssistantMessage, error) {
 	var usage agent.Usage
 	for attempt := 1; ; attempt++ {
@@ -98,7 +98,7 @@ func (s *Session) streamRetrying(ctx context.Context, provider agent.Provider, r
 			}
 		}
 		if failed == nil && reply != nil {
-			s.budget.Load().addUsage(reply.Usage)
+			s.spent(ctx, s.budget.Load(), reply.Usage)
 			whole := *reply
 			whole.Usage = usage.Add(reply.Usage)
 			return &whole, nil
@@ -106,7 +106,7 @@ func (s *Session) streamRetrying(ctx context.Context, provider agent.Provider, r
 		if failed == nil { // a provider that ended without a message
 			failed = &agent.AssistantMessage{StopReason: agent.StopError}
 		}
-		s.budget.Load().addUsage(failed.Usage)
+		s.spent(ctx, s.budget.Load(), failed.Usage)
 		usage = usage.Add(failed.Usage)
 		if !s.retryStream(ctx, failed, attempt) {
 			msg := failed.ErrorMessage

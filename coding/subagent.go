@@ -205,7 +205,7 @@ func (s *Session) runSubagent(parent context.Context, r llmRequest) (agent.ToolR
 	h.Subscribe(func(e agent.Event) {
 		if end, ok := e.(*agent.MessageEndEvent); ok {
 			if a, ok := end.Message.(*agent.AssistantMessage); ok {
-				run.addUsage(a.Usage)
+				s.spent(parent, run, a.Usage)
 				own.addUsage(a.Usage)
 			}
 		}

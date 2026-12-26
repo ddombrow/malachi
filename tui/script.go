@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/ddombrow/malachi/codemode"
 )
 
@@ -67,6 +68,9 @@ func scriptTally(d codemode.Details) string {
 	if failed > 0 {
 		s += fmt.Sprintf(" · %d failed", failed)
 	}
+	if d.CostUSD > 0 {
+		s += " · " + cost(d.CostUSD)
+	}
 	return s
 }
 
@@ -81,7 +85,11 @@ func (r *renderer) scriptCalls(d codemode.Details, spin string, keep int) string
 	}
 	for _, c := range calls {
 		args, _ := c.Args.(map[string]any)
-		text := truncateWidth(r.summary(c.Name, args), r.width-8)
+		price := ""
+		if c.CostUSD > 0 {
+			price = " · " + cost(c.CostUSD)
+		}
+		text := truncateWidth(r.summary(c.Name, args), r.width-8-lipgloss.Width(price)) + price
 		switch c.Status {
 		case codemode.StatusRunning:
 			lines = append(lines, r.st.toolRun.Render(spin)+" "+text)

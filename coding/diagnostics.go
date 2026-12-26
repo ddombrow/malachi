@@ -211,6 +211,9 @@ func (d *Diagnostics) LogScript(det codemode.Details) {
 		"tools":      tools,
 		"durationMs": det.DurationMs,
 	}
+	if det.CostUSD > 0 {
+		fields["costUSD"] = det.CostUSD
+	}
 	if det.Error != "" {
 		fields["error"] = truncate(det.Error, 1000)
 	}
