@@ -149,23 +149,100 @@ type Config struct {
 // private even when the runtime's current home is elsewhere (for example a
 // host /Users mounted into a Linux VM whose HOME is /home/lima.guest).
 func privateHomeContainers(userHome, cwd string) []string {
+	return privateHomeContainersWith(userHome, cwd, newCanonicalizer())
+}
+
+func privateHomeContainersWith(userHome, cwd string, cc *canonicalizer) []string {
 	var out []string
+	canonHome := cc.canonical(userHome)
+	canonCwd := cc.canonical(cwd)
 	for _, root := range []string{"/Users", "/home"} {
 		// Canonical, as the paths compared with it are: /home is a link on
 		// some systems (to /var/home, for one), and the container would
 		// otherwise never be found to hold the home directory inside it.
-		root = Canonical(root)
+		root = cc.canonical(root)
 		if info, err := os.Stat(root); err == nil && info.IsDir() &&
-			(within(Canonical(userHome), root) || within(Canonical(cwd), root)) {
+			(within(canonHome, root) || within(canonCwd, root)) {
 			out = append(out, root)
 		}
 	}
 	return out
 }
 
+// canonicalizer memoizes Canonical lookups within a single Build call. Most
+// default roots share common ancestors (userHome, ~/Library/Caches, /var/...)
+// and do not exist on disk; resolving each parent once and short-circuiting
+// descendants of missing directories avoids redundant Lstat syscalls without
+// keeping any global cache across calls.
+type canonicalizer struct {
+	cache   map[string]string
+	missing map[string]bool
+}
+
+func newCanonicalizer() *canonicalizer {
+	return &canonicalizer{
+		cache:   make(map[string]string, 128),
+		missing: make(map[string]bool, 64),
+	}
+}
+
+func (cc *canonicalizer) canonical(p string) string {
+	if p == "" {
+		return ""
+	}
+	p = filepath.Clean(p)
+	if r, ok := cc.cache[p]; ok {
+		return r
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		cc.cache[p] = p
+		return p
+	}
+	cp := cc.canonical(parent)
+	joined := filepath.Join(cp, filepath.Base(p))
+	if cc.missing[parent] {
+		cc.missing[p] = true
+		cc.cache[p] = joined
+		return joined
+	}
+	info, err := os.Lstat(joined)
+	if err != nil {
+		// Path does not exist: canonical parent + leaf is exact.
+		cc.missing[p] = true
+		cc.cache[p] = joined
+		return joined
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		// Existing non-symlink under an already-canonical parent.
+		cc.cache[p] = joined
+		return joined
+	}
+	// Symlink: resolve fully via EvalSymlinks (falling back to joined).
+	if r, err := filepath.EvalSymlinks(joined); err == nil {
+		cc.cache[p] = r
+		return r
+	}
+	cc.cache[p] = joined
+	return joined
+}
+
+func (cc *canonicalizer) all(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p == "" || !filepath.IsAbs(p) {
+			continue
+		}
+		out = append(out, cc.canonical(p))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // Build turns c into a Policy with the default writable roots and hidden
 // paths for this user and platform.
 func Build(c Config) Policy {
+	cc := newCanonicalizer()
 	p := Policy{Enabled: !c.Disabled, Network: !c.NoNet, Loopback: c.Loopback, LoopbackAsked: c.Loopback && c.LoopbackAsked, UnixSockets: c.UnixSockets, GPU: c.GPU, PTY: c.PTY}
 	if c.VM && !c.Disabled {
 		p.VM, p.VMImage, p.VMInPlace = true, c.VMImage, c.VMInPlace
@@ -174,23 +251,35 @@ func Build(c Config) Policy {
 		}
 	}
 	userHome, _ := os.UserHomeDir()
+	canonHome := cc.canonical(userHome)
 	inHome := func(rel string) string {
 		if userHome == "" {
 			return ""
 		}
 		return filepath.Join(userHome, rel)
 	}
+	safeDerived := func(path string) string {
+		if path == "" || !filepath.IsAbs(path) {
+			return ""
+		}
+		root := cc.canonical(path)
+		volumeRoot := filepath.Clean(filepath.VolumeName(root) + string(filepath.Separator))
+		if root == volumeRoot || canonHome != "" && within(canonHome, root) {
+			return ""
+		}
+		return root
+	}
 
 	// /tmp is checked like the derived roots: with HOME under it, as in some
 	// containers, it would make the whole home directory writable.
-	writable := []string{c.Cwd, safeDerivedRoot("/tmp", userHome), safeDerivedRoot(os.TempDir(), userHome)}
+	writable := []string{c.Cwd, safeDerived("/tmp"), safeDerived(os.TempDir())}
 	if dir, err := os.UserCacheDir(); err == nil {
 		names := toolCaches
 		if runtime.GOOS == "darwin" {
 			names = slices.Concat(names, darwinCaches)
 		}
 		for _, name := range names {
-			writable = append(writable, safeDerivedRoot(filepath.Join(dir, name), userHome))
+			writable = append(writable, safeDerived(filepath.Join(dir, name)))
 		}
 	}
 	if runtime.GOOS == "linux" {
@@ -199,8 +288,8 @@ func Build(c Config) Policy {
 		// a lock, and headless browsers cannot start.
 		writable = append(writable, "/dev/shm")
 	}
-	writable = append(writable, safeDerivedRoot(os.Getenv("GOCACHE"), userHome), safeDerivedRoot(goModCache(userHome), userHome),
-		safeDerivedRoot(goSumDB(userHome), userHome),
+	writable = append(writable, safeDerived(os.Getenv("GOCACHE")), safeDerived(goModCache(userHome)),
+		safeDerived(goSumDB(userHome)),
 		// Not ~/.rustup, whose toolchains are the cargo and rustc you run
 		// yourself, nor npm's _npx, the packages npx installed and runs
 		// again without checking them (MCP servers are often started so):
@@ -211,7 +300,7 @@ func Build(c Config) Policy {
 		inHome(".cache/clang"),                        // Swift's module cache
 		inHome("Library/Developer/Xcode/DerivedData")) // xcodebuild's build directory
 	for _, dir := range darwinClangCaches(os.TempDir()) {
-		writable = append(writable, safeDerivedRoot(dir, userHome))
+		writable = append(writable, safeDerived(dir))
 	}
 	// Maven's and Gradle's caches and working state, by name: their
 	// settings beside them (settings.xml, gradle.properties, init.d) run or
@@ -232,7 +321,7 @@ func Build(c Config) Policy {
 	// containers private prevents a policy that happens to use the VM's home
 	// (for example /home/lima.guest) from exposing sibling users or mounted
 	// host homes.
-	private := privateHomeContainers(userHome, c.Cwd)
+	private := privateHomeContainersWith(userHome, c.Cwd, cc)
 	var readable []string
 	if c.ReadAnywhere {
 		// ReadAnywhere applies to this user's home, not to sibling homes.
@@ -241,25 +330,25 @@ func Build(c Config) Policy {
 		}
 	} else if userHome != "" {
 		private = append(private, userHome)
-		readable = append(defaultReadable(userHome), c.Cwd)
+		readable = append(defaultReadableWith(userHome, canonHome, cc), c.Cwd)
 		readable = append(readable, c.Readable...)
 	}
 
 	// Unhidden removes defaults only. malachi's home holds the API keys and
 	// the settings that decide this policy, and stays hidden whatever is
 	// listed; so does a path the user hid themselves.
-	var defaults []string
+	defaults := make([]string, 0, len(defaultHidden)+4)
 	for _, rel := range defaultHidden {
 		defaults = append(defaults, inHome(rel))
 	}
 	if runtime.GOOS == "linux" {
 		defaults = append(defaults, linuxHidden(os.Getenv("XDG_RUNTIME_DIR"), os.Getuid())...)
 	}
-	unhidden := canonicalAll(c.Unhidden)
-	defaults = slices.DeleteFunc(canonicalAll(defaults), func(h string) bool {
+	unhidden := cc.all(c.Unhidden)
+	defaults = slices.DeleteFunc(cc.all(defaults), func(h string) bool {
 		return slices.ContainsFunc(unhidden, func(u string) bool { return within(h, u) })
 	})
-	hidden := slices.Concat(canonicalAll([]string{c.Home}), defaults, canonicalAll(c.Hidden))
+	hidden := slices.Concat(cc.all([]string{c.Home}), defaults, cc.all(c.Hidden))
 	if runtime.GOOS == "linux" {
 		// The user's other terminals: a command could read what is typed
 		// in them. (On macOS the profile closes them; see Policy.PTY.)
@@ -271,8 +360,8 @@ func Build(c Config) Policy {
 			p.Services = append(p.Services, s)
 		}
 	}
-	p.Writable, p.Hidden = canonicalAll(writable), hidden
-	p.Private, p.Readable = canonicalAll(private), canonicalAll(readable)
+	p.Writable, p.Hidden = cc.all(writable), hidden
+	p.Private, p.Readable = cc.all(private), cc.all(readable)
 	return p
 }
 
@@ -354,6 +443,11 @@ func darwinClangCaches(tmp string) []string {
 // configuration and the malachi binary itself (on Linux the sandbox helper
 // is malachi). Writable roots are readable anyway.
 func defaultReadable(userHome string) []string {
+	cc := newCanonicalizer()
+	return defaultReadableWith(userHome, cc.canonical(userHome), cc)
+}
+
+func defaultReadableWith(userHome, canonHome string, cc *canonicalizer) []string {
 	var out []string
 	for _, rel := range []string{
 		".cargo", ".rustup", ".nvm", ".pyenv", ".rbenv", ".asdf", ".volta", ".bun", ".deno",
@@ -373,11 +467,22 @@ func defaultReadable(userHome string) []string {
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		// A PATH entry naming the home directory itself would make the
 		// confinement pointless; relative entries such as "." are skipped.
-		if filepath.IsAbs(dir) && Canonical(dir) != Canonical(userHome) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		c := cc.canonical(dir)
+		if c == canonHome {
+			continue
+		}
+		inHomeDir := userHome != "" && within(filepath.Clean(dir), userHome)
+		if !within(c, canonHome) && !inHomeDir {
+			continue
+		}
+		if within(c, canonHome) {
 			out = append(out, dir)
-			if root := goRootOf(dir); root != "" {
-				out = append(out, root)
-			}
+		}
+		if root := goRootOf(dir); root != "" {
+			out = append(out, root)
 		}
 	}
 	if goroot := os.Getenv("GOROOT"); filepath.IsAbs(goroot) {
@@ -388,10 +493,9 @@ func defaultReadable(userHome string) []string {
 	}
 	// Anything not under the home directory is readable already; keeping
 	// those out keeps the list short enough to show.
-	home := Canonical(userHome)
 	return slices.DeleteFunc(out, func(p string) bool {
-		c := Canonical(p)
-		return c == home || !within(c, home)
+		c := cc.canonical(p)
+		return c == canonHome || !within(c, canonHome)
 	})
 }
 
@@ -405,21 +509,6 @@ func goRootOf(dir string) string {
 	}
 	root := filepath.Dir(dir)
 	if st, err := os.Stat(filepath.Join(root, "src", "runtime")); err != nil || !st.IsDir() {
-		return ""
-	}
-	return root
-}
-
-// safeDerivedRoot validates writable roots inferred from process environment
-// and platform defaults. A typo such as GOCACHE=/ or TMPDIR=$HOME must not
-// silently turn a cache convenience into broad filesystem write access.
-func safeDerivedRoot(path, userHome string) string {
-	if path == "" || !filepath.IsAbs(path) {
-		return ""
-	}
-	root := Canonical(path)
-	volumeRoot := filepath.Clean(filepath.VolumeName(root) + string(filepath.Separator))
-	if root == volumeRoot || userHome != "" && within(Canonical(userHome), root) {
 		return ""
 	}
 	return root
@@ -463,20 +552,6 @@ func goPathDir(userHome string, elem ...string) string {
 		return ""
 	}
 	return filepath.Join(append([]string{filepath.SplitList(gopath)[0]}, elem...)...)
-}
-
-// canonicalAll canonicalizes paths, dropping empty and relative ones and
-// duplicates, and keeps them sorted.
-func canonicalAll(paths []string) []string {
-	var out []string
-	for _, p := range paths {
-		if p == "" || !filepath.IsAbs(p) {
-			continue
-		}
-		out = append(out, Canonical(p))
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
 }
 
 // Canonical resolves symlinks in the longest existing prefix of the absolute

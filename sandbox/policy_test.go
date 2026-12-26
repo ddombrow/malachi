@@ -459,3 +459,49 @@ func TestDefaultsKeepProgramsReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// A hidden folder with an accented Unicode name (NFC vs NFD on macOS) that is
+// a symlink to another folder must still follow the link and block reads.
+func TestHiddenAccentedSymlinkBlocked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need elevated privileges on Windows")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	proj := filepath.Join(home, "proj")
+	target := filepath.Join(root, "secrets")
+	for _, d := range []string{proj, target} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := filepath.Join(target, "token.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nfc := "Caf\u00e9"
+	nfd := "Cafe\u0301"
+	linkPath := filepath.Join(home, nfc)
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	// Hide using the NFD spelling on macOS (or NFC on platforms whose FS does
+	// not normalize Unicode) so the kernel resolves the symlink accurately.
+	hiddenPath := filepath.Join(home, nfc)
+	if runtime.GOOS == "darwin" {
+		hiddenPath = filepath.Join(home, nfd)
+	}
+	p := Build(Config{
+		Cwd:          proj,
+		Home:         filepath.Join(root, "malachi"),
+		ReadAnywhere: true,
+		Hidden:       []string{hiddenPath},
+	})
+	if err := p.CheckRead(secret); err == nil {
+		t.Fatalf("CheckRead(%s) = nil, want denied through hidden symlink %s", secret, hiddenPath)
+	}
+	if err := p.CheckRead(filepath.Join(linkPath, "token.txt")); err == nil {
+		t.Fatalf("CheckRead via link = nil, want denied")
+	}
+}
