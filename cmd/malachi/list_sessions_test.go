@@ -28,7 +28,8 @@ var listSessBuild struct {
 func listSessBinary(t *testing.T) string {
 	t.Helper()
 	listSessBuild.once.Do(func() {
-		dir, err := os.MkdirTemp("", "malachi-list-sessions-")
+		// In the tests' own MALACHI_HOME, which TestMain removes.
+		dir, err := os.MkdirTemp(os.Getenv("MALACHI_HOME"), "bin-")
 		if err != nil {
 			listSessBuild.err = err
 			return
