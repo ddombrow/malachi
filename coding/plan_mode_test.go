@@ -670,3 +670,25 @@ func TestPlanModeNoticeUnderARole(t *testing.T) {
 		t.Fatal("a role without plan mode is told the workspace is read-only")
 	}
 }
+
+// What the normal policy reads only because it may write there, such as go's
+// module cache, plan mode reads too: a verifier's go vet and go build need it.
+func TestPlanModeReadsTheCaches(t *testing.T) {
+	home := sandbox.Canonical(t.TempDir())
+	cache := filepath.Join(home, "go", "pkg", "mod")
+	file := filepath.Join(cache, "v1.ziphash")
+	normal := sandbox.Policy{Enabled: true, Private: []string{home}, Writable: []string{cache}, Hidden: []string{filepath.Join(home, ".ssh")}}
+	if !normal.ReadableCanonical(file) {
+		t.Fatal("the normal policy does not read the module cache")
+	}
+	plan := planPolicy(normal, "/tmp/plan", nil)
+	if !plan.ReadableCanonical(file) {
+		t.Error("plan mode cannot read go's module cache")
+	}
+	if plan.CheckWrite(file) == nil {
+		t.Error("plan mode can write to go's module cache")
+	}
+	if plan.ReadableCanonical(filepath.Join(home, "notes.txt")) || plan.ReadableCanonical(filepath.Join(home, ".ssh", "id")) {
+		t.Error("plan mode reads more than the normal policy does")
+	}
+}
