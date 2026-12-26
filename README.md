@@ -313,7 +313,13 @@ everything said meanwhile is kept. The status bar says `compacting` until
 then, and `esc` cancels it when nothing else is going on. You wait for it
 only when the conversation no longer fits the window, when you ask for it
 with `/compact`, and in print mode and runs with [limits](#run-limits), which
-end once it is in place.
+end once it is in place. A long run prepares its summary early, up to 60,000
+tokens before that point (or a third of the way, on a small window), so that a
+burst of large tool results does not leave you waiting; nothing is shown or
+replaced until the point is reached, and a session that never gets there has
+paid for a summary it did not use. If the conversation is too long even for
+the summary's own request, its older messages are shortened or left out, and
+the result says so. A summary ends with the background jobs still running.
 Trimming happens only when you ask: done on its own, it took output the
 model was still working from, and it went back for it. Set
 `"trimToolOutput": true` to trim old output whenever it passes 64 kB (less

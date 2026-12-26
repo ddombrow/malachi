@@ -35,7 +35,8 @@ type RunState struct {
 	Running    bool // a prompt is being worked on (including end-of-turn compaction)
 	Compacting bool // a summary is being written, and work waits for it
 	// Summarizing is set while a summary is written, or waits to be put in
-	// place, in the background. Work may start meanwhile.
+	// place, in the background. Work may start meanwhile. One prepared
+	// before it is needed does not show.
 	Summarizing bool
 	// HeldPrompt is a prompt submitted during a manual compaction, sent when
 	// it finishes.
@@ -47,7 +48,7 @@ type RunState struct {
 // State reports what the session is doing right now.
 func (s *Session) State() RunState {
 	s.runMu.Lock()
-	st := RunState{Running: s.running, Compacting: s.compacting, Summarizing: s.summary != nil, HeldPrompt: s.held}
+	st := RunState{Running: s.running, Compacting: s.compacting, Summarizing: s.summary != nil && s.summary.due, HeldPrompt: s.held}
 	s.runMu.Unlock()
 	steer, follow := s.Harness.Queued()
 	st.Steering, st.FollowUp = len(steer), len(follow)
@@ -709,7 +710,10 @@ func (s *Session) Abort() {
 		s.runAborted = true
 	}
 	runCancel, compactCancel, execCancel := s.runCancel, s.compactCancel, s.execCancel
-	if !s.running && !s.compacting && execCancel == nil && s.dropSummaryLocked() != nil {
+	// One prepared and written costs nothing more to keep.
+	stoppable := s.summary != nil && (s.summary.due || s.summary.written == nil)
+	if !s.running && !s.compacting && execCancel == nil && stoppable {
+		s.dropSummaryLocked()
 		s.holdSummariesLocked()
 	}
 	s.runMu.Unlock()

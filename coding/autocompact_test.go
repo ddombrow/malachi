@@ -8,6 +8,8 @@ import (
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/agent/session"
+	"github.com/ddombrow/malachi/ai"
+	"github.com/ddombrow/malachi/ai/fake"
 )
 
 // contextLimitError is what a provider returns when the prompt is too large.
@@ -151,15 +153,24 @@ func TestRecoverOverflowDeclinesNonContextErrors(t *testing.T) {
 func TestRecoverOverflowIsNotAttemptedTwice(t *testing.T) {
 	// Every request fails on context: recovery must still happen only once,
 	// or a session whose window is genuinely too small loops forever.
-	fp := &rejectProvider{err: contextLimitError}
-	s := newTestSession(t, 100_000, fp)
+	var replies, summaries []fake.Script
+	for range 10 {
+		reject := func(_ context.Context, _ agent.Request, b *ai.Builder) { b.Error(agent.StopError, contextLimitError) }
+		replies, summaries = append(replies, reject), append(summaries, reject)
+	}
+	p := splitProvider{fake.New(replies...), fake.New(summaries...)}
+	s := newTestSession(t, 100_000, p)
 	seedHistory(t, s, longTranscript(40))
 
 	if err := s.Prompt(context.Background(), "go on"); err != nil {
 		t.Fatal(err)
 	}
-	if fp.calls > 2 {
-		t.Fatalf("recovery retried more than once: %d provider calls", fp.calls)
+	if n := len(p.main.Requests); n != 1 {
+		t.Fatalf("%d requests, though nothing was compacted", n)
+	}
+	// One compaction, which shortens its own request before giving up.
+	if n, want := len(p.summary.Requests), 1+len(summaryShrinkShares); n != want {
+		t.Fatalf("%d summary requests, want the %d of one compaction", n, want)
 	}
 }
 

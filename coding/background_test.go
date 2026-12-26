@@ -569,7 +569,7 @@ func TestFullWindowWaitsOnlyUntilTheConversationFits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.releaseChange()
-	s.startSummary(plan, "")
+	s.startSummary(plan, "", true)
 	compacted, aborted := s.makeRoom(context.Background(), false)
 	if !compacted || aborted {
 		t.Fatalf("compacted %v, aborted %v", compacted, aborted)

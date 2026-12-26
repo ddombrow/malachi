@@ -80,7 +80,9 @@ func (s *Session) retryStream(ctx context.Context, failed []*agent.AssistantMess
 	if h := s.hooks; h != nil && h.retryDelay != nil {
 		delay = h.retryDelay(attempt)
 	}
-	s.emit(StreamRetryEvent{Attempt: attempt, MaxAttempts: attempt + left, Delay: delay, Error: failed[attempt-1].ErrorMessage, Background: inBackground(ctx)})
+	if !s.preparing(ctx) {
+		s.emit(StreamRetryEvent{Attempt: attempt, MaxAttempts: attempt + left, Delay: delay, Error: failed[attempt-1].ErrorMessage, Background: inBackground(ctx)})
+	}
 	t := time.NewTimer(delay)
 	defer t.Stop()
 	select {

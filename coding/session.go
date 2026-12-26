@@ -303,6 +303,9 @@ type Session struct {
 	// summaryHeldTurns keeps a run from starting one between its turns, and
 	// summaryHeldRun at its end too, after one failed or was cancelled.
 	summaryHeldTurns, summaryHeldRun bool
+	// summaryHeldAhead keeps a run from preparing another ahead of the
+	// threshold after one it prepared failed.
+	summaryHeldAhead bool
 	// runWaits is set for a run whose caller waits for all its work, a
 	// summary included.
 	runWaits bool

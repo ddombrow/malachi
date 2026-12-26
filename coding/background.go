@@ -13,6 +13,11 @@ import (
 // conversation only grows. What waits is putting the summary in place, which
 // must not happen under a model call. That is done between the turns of a
 // run, as a run settles, or at once when the session is idle.
+//
+// During a run it is started ahead of the threshold, because a burst of large
+// tool results can fill what is left of the window while it is written. Until
+// the threshold is passed it is only prepared: nothing is reported, and it is
+// not put in place, since the conversation still fits as it is.
 
 // backgroundSummary is a summary being written, or written and waiting to be
 // put in place. runMu guards its fields, except those set when it is made.
@@ -21,7 +26,16 @@ type backgroundSummary struct {
 	cancel  context.CancelFunc
 	done    chan struct{}   // closed once its goroutine is finished with the session
 	written *writtenSummary // set once it is written
+	// due is set, and the start reported, once the conversation needs it.
+	due bool
 }
+
+// summaryLead is how many tokens ahead of the threshold a run starts on a
+// summary. What a conversation grows by meanwhile does not depend on the
+// window, but on a small one a lead that long would summarize all the time.
+const summaryLead = 60_000
+
+func summaryStart(threshold int) int { return threshold - min(summaryLead, threshold/3) }
 
 // closeSummaryWait bounds how long Close waits for a cancelled summary to stop.
 const closeSummaryWait = 2 * time.Second
@@ -31,20 +45,50 @@ type backgroundKey struct{}
 // inBackground reports that ctx is a background summary's.
 func inBackground(ctx context.Context) bool { return ctx.Value(backgroundKey{}) != nil }
 
-// startSummary starts writing a summary in the background, unless one is
-// under way or one has failed in this run: see summaryHeldRun.
-func (s *Session) startSummary(plan compactionPlan, instructions string) {
+// preparing reports that ctx is that of a background summary whose start has
+// not been reported.
+func (s *Session) preparing(ctx context.Context) bool {
+	if !inBackground(ctx) {
+		return false
+	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
-	if s.summary != nil || s.compacting || s.autoCompactOff || s.summaryHeldRun {
+	return s.summary == nil || !s.summary.due
+}
+
+// startSummary starts writing a summary in the background, unless one is
+// under way or one has failed in this run: see summaryHeldRun. due says the
+// conversation needs it now; one that was prepared is then put in place, if
+// it is written.
+func (s *Session) startSummary(plan compactionPlan, instructions string, due bool) {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if s.compacting || s.autoCompactOff || s.summaryHeldRun || !due && s.summaryHeldAhead {
+		return
+	}
+	if s.summary != nil {
+		if due {
+			s.dueSummaryLocked()
+		}
 		return
 	}
 	// The session's lifetime, not the run's, which it may outlive.
 	ctx, cancel := context.WithCancel(context.WithValue(s.life, backgroundKey{}, true))
 	bg := &backgroundSummary{plan: plan, cancel: cancel, done: make(chan struct{})}
 	s.summary = bg
-	s.emit(CompactionStartEvent{Reason: CompactionThreshold, Background: true})
+	if due {
+		s.dueSummaryLocked()
+	}
 	go s.writeInBackground(ctx, bg, instructions)
+}
+
+// dueSummaryLocked reports that the background summary has started, if that
+// was not done, and lets it be put in place. Callers hold runMu.
+func (s *Session) dueSummaryLocked() {
+	if !s.summary.due {
+		s.summary.due = true
+		s.emit(CompactionStartEvent{Reason: CompactionThreshold, Background: true})
+	}
 }
 
 func (s *Session) writeInBackground(ctx context.Context, bg *backgroundSummary, instructions string) {
@@ -53,7 +97,7 @@ func (s *Session) writeInBackground(ctx context.Context, bg *backgroundSummary, 
 	written, err := s.writeSummary(ctx, bg.plan, instructions, func(phase string) {
 		s.runMu.Lock()
 		defer s.runMu.Unlock()
-		if s.summary == bg { // nothing follows the end
+		if s.summary == bg && bg.due { // nothing follows the end
 			s.emit(CompactionProgressEvent{Reason: CompactionThreshold, Phase: phase, Background: true})
 		}
 	})
@@ -71,10 +115,16 @@ func (s *Session) writeInBackground(ctx context.Context, bg *backgroundSummary, 
 	}
 }
 
-// endSummaryLocked reports how the background summary ended and forgets it.
-// Callers hold runMu.
+// endSummaryLocked forgets the background summary and reports how it ended,
+// if its start was. Callers hold runMu.
 func (s *Session) endSummaryLocked(end CompactionEndEvent) {
+	due := s.summary.due
 	s.summary = nil
+	if !due {
+		// The next is written when it is needed, and says why it fails.
+		s.summaryHeldAhead = s.summaryHeldAhead || end.ErrorMessage != ""
+		return
+	}
 	if end.ErrorMessage != "" {
 		s.holdSummariesLocked()
 	}
@@ -92,16 +142,17 @@ func (s *Session) holdSummariesLocked() {
 
 // resumeSummariesLocked ends that. Callers hold runMu.
 func (s *Session) resumeSummariesLocked() {
-	s.summaryHeldTurns, s.summaryHeldRun = false, false
+	s.summaryHeldTurns, s.summaryHeldRun, s.summaryHeldAhead = false, false, false
 }
 
 // placeSummaryLocked puts a summary that has been written in place, and
-// returns the result; nil if there is none or it no longer fits. Callers hold
+// returns the result; nil if there is none, it is not due or it no longer
+// fits. Callers hold
 // runMu, so no run starts meanwhile, and know that no model call is in
 // progress for the conversation.
 func (s *Session) placeSummaryLocked() *SummarizeResult {
 	bg := s.summary
-	if bg == nil || bg.written == nil {
+	if bg == nil || bg.written == nil || !bg.due {
 		return nil
 	}
 	res, err := s.applySummary(bg.plan, bg.written)
@@ -158,12 +209,16 @@ func (s *Session) closeSummary() {
 	}
 }
 
-// joinSummary waits for the background summary and puts it in place. joined
+// joinSummary waits for the background summary and puts it in place, due or
+// not. joined
 // is false when there is none, and res is nil when it failed or ctx ended
 // first. Only a run calls it, between its model calls.
 func (s *Session) joinSummary(ctx context.Context) (joined bool, res *SummarizeResult) {
 	s.runMu.Lock()
 	bg := s.summary
+	if bg != nil {
+		s.dueSummaryLocked()
+	}
 	s.runMu.Unlock()
 	if bg == nil {
 		return false, nil
@@ -180,14 +235,17 @@ func (s *Session) joinSummary(ctx context.Context) (joined bool, res *SummarizeR
 
 // betweenTurns is the harness's History, asked before each model call of a
 // run. It puts a finished summary in place, returning the transcript to go on
-// from, and starts one when the conversation has passed the threshold.
+// from, and starts one when the conversation has come near the threshold.
 func (s *Session) betweenTurns() []agent.Message {
 	s.runMu.Lock()
 	placed := s.placeSummaryLocked()
-	idle := s.summary == nil && !s.autoCompactOff && !s.summaryHeldTurns
+	off := s.autoCompactOff || s.summaryHeldTurns
 	s.runMu.Unlock()
-	if idle {
+	if placed == nil && !off {
 		s.summarizeBetweenTurns()
+		s.runMu.Lock()
+		placed = s.placeSummaryLocked() // one that was ready, and is due now
+		s.runMu.Unlock()
 	}
 	if placed == nil {
 		return nil
@@ -196,6 +254,19 @@ func (s *Session) betweenTurns() []agent.Message {
 }
 
 func (s *Session) summarizeBetweenTurns() {
+	s.refreshEstimate()
+	estimated, threshold, due := s.NeedsCompaction()
+	s.runMu.Lock()
+	started, waits := s.summary != nil, s.runWaits
+	if started && due {
+		s.dueSummaryLocked()
+	}
+	s.runMu.Unlock()
+	// A run that waits for its summary gains nothing from one prepared, and
+	// might pay for one it never needs.
+	if started || !due && (waits || estimated <= summaryStart(threshold)) {
+		return
+	}
 	messages := s.Harness.Messages()
 	if len(messages) == 0 {
 		return
@@ -214,10 +285,7 @@ func (s *Session) summarizeBetweenTurns() {
 	if _, again := messages[0].(*agent.CompactionSummaryMessage); again && plan.keepFrom < compactKeepMessages {
 		return
 	}
-	s.refreshEstimate()
-	if estimated, threshold, needed := s.NeedsCompaction(); needed {
-		s.startSummary(plan, fmt.Sprintf(autoCompactNote, estimated, threshold))
-	}
+	s.startSummary(plan, fmt.Sprintf(autoCompactNote, estimated, threshold), due)
 }
 
 // makeRoom compacts a conversation past the threshold between a run's
@@ -243,7 +311,7 @@ func (s *Session) makeRoom(ctx context.Context, wait bool) (compacted, aborted b
 		note := fmt.Sprintf(autoCompactNote, estimated, threshold)
 		if !wait && estimated < s.ContextWindow() {
 			if plan, err := planCompaction(s.Harness.Messages()); err == nil {
-				s.startSummary(plan, note)
+				s.startSummary(plan, note, true)
 			}
 			return compacted, false
 		}
