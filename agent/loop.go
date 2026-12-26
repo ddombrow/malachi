@@ -249,8 +249,22 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 // retried: those directly followed by another reply. What such a reply had
 // written when it died, the next one replaces.
 func WithoutRetried(messages []Message) []Message {
-	out := make([]Message, 0, len(messages))
+	drop := -1
 	for i, m := range messages {
+		if a, ok := m.(*AssistantMessage); ok && a.StopReason == StopError && i+1 < len(messages) {
+			if _, retried := messages[i+1].(*AssistantMessage); retried {
+				drop = i
+				break
+			}
+		}
+	}
+	if drop < 0 {
+		return messages
+	}
+	out := make([]Message, 0, len(messages)-1)
+	out = append(out, messages[:drop]...)
+	for i := drop + 1; i < len(messages); i++ {
+		m := messages[i]
 		if a, ok := m.(*AssistantMessage); ok && a.StopReason == StopError && i+1 < len(messages) {
 			if _, retried := messages[i+1].(*AssistantMessage); retried {
 				continue
@@ -266,11 +280,37 @@ func WithoutRetried(messages []Message) []Message {
 // (providers reject empty assistant messages) and tool call/result pairing
 // is repaired.
 func ProviderContext(messages []Message) []Message {
-	out := make([]Message, 0, len(messages))
-	for _, m := range WithoutRetried(messages) {
-		if a, ok := m.(*AssistantMessage); ok && len(a.Content) == 0 &&
-			(a.StopReason == StopError || a.StopReason == StopAborted) {
-			continue
+	drop := -1
+	for i, m := range messages {
+		if a, ok := m.(*AssistantMessage); ok {
+			if a.StopReason == StopError && i+1 < len(messages) {
+				if _, retried := messages[i+1].(*AssistantMessage); retried {
+					drop = i
+					break
+				}
+			}
+			if len(a.Content) == 0 && (a.StopReason == StopError || a.StopReason == StopAborted) {
+				drop = i
+				break
+			}
+		}
+	}
+	if drop < 0 {
+		return RepairToolHistory(messages)
+	}
+	out := make([]Message, 0, len(messages)-1)
+	out = append(out, messages[:drop]...)
+	for i := drop + 1; i < len(messages); i++ {
+		m := messages[i]
+		if a, ok := m.(*AssistantMessage); ok {
+			if a.StopReason == StopError && i+1 < len(messages) {
+				if _, retried := messages[i+1].(*AssistantMessage); retried {
+					continue
+				}
+			}
+			if len(a.Content) == 0 && (a.StopReason == StopError || a.StopReason == StopAborted) {
+				continue
+			}
 		}
 		out = append(out, m)
 	}

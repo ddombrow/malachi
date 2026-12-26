@@ -19,13 +19,45 @@ func Tip(entries []*Entry) *Entry {
 // BranchPath returns the entries from the root to tipID by following
 // parent_id links.
 func BranchPath(entries []*Entry, tipID string) []*Entry {
+	if tipID == "" || len(entries) == 0 {
+		return nil
+	}
+	// Fast path: in an append-only session file, every parent precedes its
+	// child, so scanning backwards from the tip builds the path without
+	// allocating any maps.
+	tipIdx := -1
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].ID == tipID {
+			tipIdx = i
+			break
+		}
+	}
+	if tipIdx < 0 {
+		return nil
+	}
+	path := make([]*Entry, 0, tipIdx+1)
+	id := tipID
+	for i := tipIdx; i >= 0 && id != ""; i-- {
+		if entries[i].ID == id {
+			path = append(path, entries[i])
+			id = entries[i].ParentID
+		}
+	}
+	if id == "" {
+		for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+			path[i], path[j] = path[j], path[i]
+		}
+		return path
+	}
+
+	// General path for out-of-order parent links or missing ancestors.
 	byID := make(map[string]*Entry, len(entries))
 	for _, e := range entries {
 		byID[e.ID] = e
 	}
-	var path []*Entry
-	seen := map[string]bool{}
-	for id := tipID; id != "" && !seen[id]; {
+	path = path[:0]
+	seen := make(map[string]bool, len(entries))
+	for id = tipID; id != "" && !seen[id]; {
 		e, ok := byID[id]
 		if !ok {
 			break
@@ -81,6 +113,14 @@ func replay(path []*Entry, honorCompaction bool) State {
 				compaction, start = e, i
 			}
 		}
+	}
+	if n := len(path) - start; n > 0 {
+		capN := n
+		if compaction != nil {
+			capN++
+		}
+		st.Messages = make([]agent.Message, 0, capN)
+		st.EntryIDs = make([]string, 0, capN)
 	}
 	if compaction != nil {
 		// Keep entries from first_kept_entry_id (if on the path) onward.

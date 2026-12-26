@@ -218,6 +218,23 @@ func (m *AssistantMessage) ToolCalls() []*ToolCall {
 // Clone returns a deep-enough copy for handing partial snapshots to
 // subscribers: the content slice and each block are copied.
 func (m *AssistantMessage) Clone() *AssistantMessage {
+	// Fast path for the common streaming snapshot: a single text block and no
+	// diagnostics, packed into one heap allocation instead of three.
+	if len(m.Content) == 1 && len(m.Diagnostics) == 0 {
+		if tc, ok := m.Content[0].(*TextContent); ok {
+			snap := struct {
+				msg     AssistantMessage
+				content [1]Content
+				text    TextContent
+			}{
+				msg:  *m,
+				text: *tc,
+			}
+			snap.content[0] = &snap.text
+			snap.msg.Content = snap.content[:]
+			return &snap.msg
+		}
+	}
 	c := *m
 	c.Content = make([]Content, len(m.Content))
 	for i, b := range m.Content {
@@ -238,7 +255,9 @@ func (m *AssistantMessage) Clone() *AssistantMessage {
 			c.Content[i] = b
 		}
 	}
-	c.Diagnostics = append([]Diagnostic(nil), m.Diagnostics...)
+	if len(m.Diagnostics) > 0 {
+		c.Diagnostics = append([]Diagnostic(nil), m.Diagnostics...)
+	}
 	return &c
 }
 

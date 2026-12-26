@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/tetratelabs/wazero"
@@ -29,6 +30,24 @@ var quickjsWasm []byte
 
 //go:embed prelude.js
 var prelude string
+
+// compactPrelude strips full-line comments and blank lines from prelude.js at
+// init time so QuickJS parses less text on every script run while keeping the
+// source file documented.
+var compactPrelude = func() string {
+	var b strings.Builder
+	for line := range strings.SplitSeq(prelude, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		b.WriteString(trimmed)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}()
+
+var preludeEmpty = compactPrelude + "([]);"
 
 // Call is one tool call a script made.
 type Call struct {
@@ -141,6 +160,7 @@ const maxMemoryPages = 8192
 func NewEngine(ctx context.Context, cacheDir string) (*Engine, error) {
 	cfg := wazero.NewRuntimeConfig().
 		WithMemoryLimitPages(maxMemoryPages).
+		WithDebugInfoEnabled(false).
 		WithCloseOnContextDone(true)
 	if cacheDir != "" {
 		cache, err := wazero.NewCompilationCacheWithDir(cacheDir)
@@ -175,13 +195,13 @@ func (e *Engine) Close(ctx context.Context) error { return e.rt.Close(ctx) }
 // it made is done, those it did not wait for too.
 func (e *Engine) Run(ctx context.Context, sc Script, start Start) (Outcome, error) {
 	lim := sc.Limits.withDefaults()
-	tools := sc.Tools
-	if tools == nil {
-		tools = []ToolInfo{}
-	}
-	catalog, err := json.Marshal(tools)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("codemode: tool catalog: %w", err)
+	preSrc := preludeEmpty
+	if len(sc.Tools) > 0 {
+		catalog, err := json.Marshal(sc.Tools)
+		if err != nil {
+			return Outcome{}, fmt.Errorf("codemode: tool catalog: %w", err)
+		}
+		preSrc = compactPrelude + "(" + string(catalog) + ");"
 	}
 	st := newRunState(ctx, lim, start)
 	cfg := wazero.NewModuleConfig().
@@ -194,14 +214,14 @@ func (e *Engine) Run(ctx context.Context, sc Script, start Start) (Outcome, erro
 		WithStderr(io.Discard)
 	// No WithFS, WithEnv or WithArgs: the guest sees no files, variables or
 	// arguments.
-	mod, err := e.rt.InstantiateModule(withRun(ctx, st), e.compiled, cfg)
+	rctx := withRun(ctx, st)
+	mod, err := e.rt.InstantiateModule(rctx, e.compiled, cfg)
 	if err != nil {
 		return Outcome{}, stopped(ctx, fmt.Errorf("codemode: instantiate: %w", err))
 	}
 	defer mod.Close(context.WithoutCancel(ctx))
 
-	rctx := withRun(ctx, st)
-	pre, err := putString(rctx, mod, prelude+"("+string(catalog)+");")
+	pre, err := putString(rctx, mod, preSrc)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -266,7 +286,7 @@ type runState struct {
 	pending  []byte // the last batch response, until the guest takes it
 	running  int    // calls started and not done
 	finished []finishedCall
-	ended    *sync.Cond // on mu: a call was done
+	notify   chan struct{} // buffered(1): signals finished became non-empty or running reached 0
 }
 
 // finishedCall is a call's result as the prelude takes it.
@@ -276,39 +296,51 @@ type finishedCall struct {
 }
 
 func newRunState(ctx context.Context, lim Limits, start Start) *runState {
-	st := &runState{ctx: ctx, lim: lim, start: start}
-	st.ended = sync.NewCond(&st.mu)
-	return st
+	return &runState{ctx: ctx, lim: lim, start: start, notify: make(chan struct{}, 1)}
 }
 
 // done takes a call's result.
 func (st *runState) done(id int, r Result) {
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	st.running--
+	wasEmpty := len(st.finished) == 0
+	allDone := st.running == 0
 	st.finished = append(st.finished, finishedCall{ID: id, Result: r})
-	st.ended.Broadcast()
+	st.mu.Unlock()
+	if wasEmpty || allDone {
+		select {
+		case st.notify <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // next is the results that have come since it was last called, waiting for
 // one if there are none.
 func (st *runState) next() []finishedCall {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	for len(st.finished) == 0 && st.running > 0 {
-		st.ended.Wait()
+	for {
+		st.mu.Lock()
+		if len(st.finished) > 0 || st.running == 0 {
+			got := st.finished
+			st.finished = nil
+			st.mu.Unlock()
+			return got
+		}
+		st.mu.Unlock()
+		<-st.notify
 	}
-	got := st.finished
-	st.finished = nil
-	return got
 }
 
 // wait returns once no call is running.
 func (st *runState) wait() {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	for st.running > 0 {
-		st.ended.Wait()
+	for {
+		st.mu.Lock()
+		if st.running == 0 {
+			st.mu.Unlock()
+			return
+		}
+		st.mu.Unlock()
+		<-st.notify
 	}
 }
 
@@ -363,8 +395,10 @@ func hostBatch(ctx context.Context, mod api.Module, ptr, n uint32) int32 {
 		return refuse("batch request out of range")
 	}
 	var calls []Call
-	if err := json.Unmarshal(req, &calls); err != nil {
-		return refuse("malformed batch: " + err.Error())
+	if !(n == 2 && req[0] == '[' && req[1] == ']') {
+		if err := json.Unmarshal(req, &calls); err != nil {
+			return refuse("malformed batch: " + err.Error())
+		}
 	}
 	st.mu.Lock()
 	if st.out.Calls+len(calls) > st.lim.Calls {

@@ -300,3 +300,106 @@ func TestGoalChangeReplayAndCompaction(t *testing.T) {
 		t.Fatalf("cleared goal = %+v, want nil", st2.Goal)
 	}
 }
+
+func TestUnmarshalRejectsCorruptJSON(t *testing.T) {
+	cases := []string{
+		`{"id":"1","type":"custom","timestamp":1,"data":{bad json}}`,
+		`{"id":"1","type":"custom","timestamp":1,"data":notjson}`,
+		`{"id":"1","type":"custom","timestamp":NaN}`,
+		`{"id":"1","type":"custom","timestamp":+1}`,
+		`{"id":"1","type":"custom","timestamp":01}`,
+		`{"id":"1","type":"custom","timestamp":1,"message":{bad}}`,
+		`{"id":"1","type":"message","timestamp":1,"message":{bad},"message":{"role":"user","content":"hi","timestamp":1}}`,
+	}
+	for _, line := range cases {
+		var e Entry
+		if err := e.UnmarshalJSON([]byte(line)); err == nil {
+			t.Errorf("UnmarshalJSON(%s) = nil, want error", line)
+		}
+	}
+
+	// Verify Load also rejects a corrupt middle line.
+	p := filepath.Join(t.TempDir(), "corrupt.jsonl")
+	good := `{"id":"1","type":"custom","timestamp":1,"data":{"ok":true}}`
+	bad := `{"id":"2","parent_id":"1","type":"custom","timestamp":2,"data":{bad json}}`
+	content := good + "\n" + bad + "\n" + good + "\n"
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err == nil {
+		t.Fatal("Load accepted corrupt middle line")
+	}
+}
+
+func TestAppendRecreatesDeletedDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sessions")
+	path := filepath.Join(dir, "s.jsonl")
+	f := NewFile(path)
+	if err := f.Append(NewMessageEntry(&agent.UserMessage{Content: agent.UserContent{Text: "first"}})); err != nil {
+		t.Fatalf("first append: %v", err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Append(NewMessageEntry(&agent.UserMessage{Content: agent.UserContent{Text: "second"}})); err != nil {
+		t.Fatalf("append after dir removed: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("session file missing after recreate: %v", err)
+	}
+}
+
+func TestTimestampFormatMatchesEncodingJSON(t *testing.T) {
+	vals := []float64{0, 1, -1.5, 1766700000, 1766700000.123, 1766700000.123456, 1e-7, 1e-6, 1e20, 1e21, 1e22}
+	for _, v := range vals {
+		e := &Entry{ID: "1", Type: TypeCustom, Timestamp: v}
+		got, err := e.MarshalJSON()
+		if err != nil {
+			t.Fatalf("MarshalJSON(%v): %v", v, err)
+		}
+		wantNum, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSub := `"timestamp":` + string(wantNum)
+		if !strings.Contains(string(got), wantSub) {
+			t.Errorf("MarshalJSON(%v) = %s, want %s", v, got, wantSub)
+		}
+	}
+}
+
+// TestEntryJSONCoversEveryStructField guards Entry's hand-written MarshalJSON
+// and UnmarshalJSON against silently dropping newly added struct fields.
+func TestEntryJSONCoversEveryStructField(t *testing.T) {
+	wantFields := []string{"ID", "ParentID", "Timestamp", "Type", "Message", "Fields"}
+	typ := reflect.TypeOf(Entry{})
+	var gotFields []string
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if f.IsExported() {
+			gotFields = append(gotFields, f.Name)
+		}
+	}
+	if !reflect.DeepEqual(gotFields, wantFields) {
+		t.Fatalf("Entry struct fields changed (%v vs %v): update Entry.MarshalJSON/UnmarshalJSON and this test", gotFields, wantFields)
+	}
+	e := &Entry{
+		ID:        "id-1",
+		ParentID:  "parent-1",
+		Timestamp: 1766700000.25,
+		Type:      TypeMessage,
+		Message:   &agent.UserMessage{Content: agent.UserContent{Text: "hi"}, Timestamp: 123},
+		Fields:    map[string]json.RawMessage{"extra": json.RawMessage(`{"k":1}`)},
+	}
+	raw, err := e.MarshalJSON()
+	if err != nil {
+		t.Fatalf("MarshalJSON: %v", err)
+	}
+	var got Entry
+	if err := got.UnmarshalJSON(raw); err != nil {
+		t.Fatalf("UnmarshalJSON: %v", err)
+	}
+	if !reflect.DeepEqual(&got, e) {
+		t.Fatalf("Entry round-trip mismatch:\ngot:  %#v\nwant: %#v", &got, e)
+	}
+}

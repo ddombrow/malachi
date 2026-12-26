@@ -12,6 +12,13 @@ const InterruptedToolResult = "Tool call interrupted by user"
 // When duplicates exist, a real result is preferred over a synthetic one.
 // Port of tau_agent/tool_history.py.
 func RepairToolHistory(messages []Message) []Message {
+	// Fast path: verify in one zero-allocation pass whether every tool call is
+	// already immediately followed by its matching non-interruption result and
+	// no orphan tool results exist.
+	if toolHistoryClean(messages) {
+		return messages
+	}
+
 	type occ struct {
 		msgIdx, offset int
 		call           *ToolCall
@@ -123,4 +130,36 @@ func RepairToolHistory(messages []Message) []Message {
 
 func isInterruption(m *ToolResultMessage) bool {
 	return m.IsError && m.Text() == InterruptedToolResult
+}
+
+// toolHistoryClean reports whether every tool call in messages is already
+// immediately followed by its matching non-interruption result and no orphan
+// tool results exist.
+func toolHistoryClean(messages []Message) bool {
+	n := len(messages)
+	for i := 0; i < n; {
+		switch v := messages[i].(type) {
+		case *AssistantMessage:
+			i++
+			for _, blk := range v.Content {
+				c, ok := blk.(*ToolCall)
+				if !ok {
+					continue
+				}
+				if i >= n {
+					return false
+				}
+				r, ok := messages[i].(*ToolResultMessage)
+				if !ok || r.ToolCallID != c.ID || isInterruption(r) {
+					return false
+				}
+				i++
+			}
+		case *ToolResultMessage:
+			return false // orphan result not immediately following its call
+		default:
+			i++
+		}
+	}
+	return true
 }

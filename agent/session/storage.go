@@ -1,12 +1,9 @@
 package session
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -32,7 +29,8 @@ type File struct {
 	validLen int64
 	// noNewline is set when the file's last entry is whole but not
 	// newline-terminated, so the next Append starts a new line first.
-	noNewline bool
+	noNewline  bool
+	dirCreated bool
 }
 
 // NewFile returns an empty, not-yet-created session at path.
@@ -43,28 +41,32 @@ func NewFile(path string) *File { return &File{path: path} }
 // reports it, and the next Append repairs the file. Load itself never writes.
 // A bad line anywhere else is corruption, and an error.
 func Load(path string) (*File, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	sf := &File{path: path}
-	r := bufio.NewReaderSize(f, 1024*1024)
+	nLines := bytes.Count(data, []byte{'\n'}) + 1
+	sf := &File{
+		path:       path,
+		entries:    make([]*Entry, 0, nLines),
+		dirCreated: true,
+	}
 	var offset int64
-	for n := 1; ; n++ {
-		line, err := r.ReadBytes('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
+	for n, pos := 1, 0; pos < len(data); n++ {
+		nl := bytes.IndexByte(data[pos:], '\n')
+		var line []byte
+		var last bool
+		if nl < 0 {
+			line = data[pos:]
+			last = true
+		} else {
+			line = data[pos : pos+nl+1]
 		}
-		if len(line) == 0 {
-			break
-		}
-		last := errors.Is(err, io.EOF) // no newline: the file ends here
 		if len(bytes.TrimSpace(line)) > 0 {
 			var e Entry
-			if jerr := json.Unmarshal(line, &e); jerr != nil {
+			if jerr := e.UnmarshalJSON(line); jerr != nil {
 				if last {
-					sf.torn, sf.validLen = line, offset
+					sf.torn, sf.validLen = bytes.Clone(line), offset
 					break
 				}
 				return nil, fmt.Errorf("%s: invalid session entry on line %d: %w", path, n, jerr)
@@ -73,9 +75,7 @@ func Load(path string) (*File, error) {
 			sf.noNewline = last
 		}
 		offset += int64(len(line))
-		if last {
-			break
-		}
+		pos += len(line)
 	}
 	return sf, nil
 }
@@ -149,7 +149,7 @@ func (f *File) Append(e *Entry) error {
 			e.ParentID = t.ID
 		}
 	}
-	line, err := json.Marshal(e)
+	line, err := e.MarshalJSON()
 	if err != nil {
 		return err
 	}
@@ -159,10 +159,19 @@ func (f *File) Append(e *Entry) error {
 	if f.noNewline {
 		line = append([]byte{'\n'}, line...)
 	}
-	if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
-		return err
+	if !f.dirCreated {
+		if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
+			return err
+		}
+		f.dirCreated = true
 	}
 	fh, err := os.OpenFile(f.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(filepath.Dir(f.path), 0o755); mkErr != nil {
+			return mkErr
+		}
+		fh, err = os.OpenFile(f.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	}
 	if err != nil {
 		return err
 	}

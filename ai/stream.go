@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"unsafe"
 
 	"github.com/ddombrow/malachi/agent"
 )
@@ -20,13 +21,36 @@ import (
 // If the consumer stops iterating, Stopped reports true and further calls are
 // no-ops, so providers can bail out of their read loops.
 type Builder struct {
-	msg     *agent.AssistantMessage
-	yield   func(agent.AssistantEvent) bool
-	active  int // index of the open text/thinking block, or -1
-	tools   map[int]*toolAcc
-	started bool
-	stopped bool
-	done    bool
+	msg      *agent.AssistantMessage
+	yield    func(agent.AssistantEvent) bool
+	active   int // index of the open text/thinking block, or -1
+	tools    map[int]*toolAcc
+	textBuf  []byte // append-only backing buffer for the active TextContent
+	thinkBuf []byte // append-only backing buffer for the active ThinkingContent
+	started  bool
+	stopped  bool
+	done     bool
+}
+
+// appendString appends delta to an append-only byte buffer and returns a
+// string view of the accumulated prefix. Previously returned strings remain
+// valid and immutable because bytes in [:oldLen] are never modified, and
+// reallocation copies into a new backing array.
+func appendString(buf *[]byte, delta string) string {
+	b := *buf
+	n := len(b)
+	if n+len(delta) > cap(b) {
+		newCap := max(cap(b)*2, n+len(delta), 256)
+		nb := make([]byte, n, newCap)
+		copy(nb, b)
+		b = nb
+	}
+	b = append(b, delta...)
+	*buf = b
+	if len(b) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(b), len(b))
 }
 
 type toolAcc struct {
@@ -85,12 +109,13 @@ func (b *Builder) Text(delta string) {
 	b.Start()
 	if b.active < 0 || !isText(b.msg.Content[b.active]) {
 		b.endActive()
+		b.textBuf = nil
 		b.msg.Content = append(b.msg.Content, &agent.TextContent{})
 		b.active = len(b.msg.Content) - 1
 		b.emit(&agent.TextStart{ContentIndex: b.active, Partial: b.msg.Clone()})
 	}
 	blk := b.msg.Content[b.active].(*agent.TextContent)
-	blk.Text += delta
+	blk.Text = appendString(&b.textBuf, delta)
 	b.emit(&agent.TextDelta{ContentIndex: b.active, Delta: delta, Partial: b.msg.Clone()})
 }
 
@@ -107,6 +132,7 @@ func (b *Builder) OpenThinking() {
 func (b *Builder) openThinking() {
 	if b.active < 0 || !isThinking(b.msg.Content[b.active]) {
 		b.endActive()
+		b.thinkBuf = nil
 		b.msg.Content = append(b.msg.Content, &agent.ThinkingContent{})
 		b.active = len(b.msg.Content) - 1
 		b.emit(&agent.ThinkingStart{ContentIndex: b.active, Partial: b.msg.Clone()})
@@ -121,7 +147,7 @@ func (b *Builder) Thinking(delta string) {
 	b.Start()
 	b.openThinking()
 	blk := b.msg.Content[b.active].(*agent.ThinkingContent)
-	blk.Thinking += delta
+	blk.Thinking = appendString(&b.thinkBuf, delta)
 	b.emit(&agent.ThinkingDelta{ContentIndex: b.active, Delta: delta, Partial: b.msg.Clone()})
 }
 
