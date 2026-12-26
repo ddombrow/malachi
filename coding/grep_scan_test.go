@@ -65,9 +65,16 @@ func TestMatchingLinesAgreeWithTheRegexp(t *testing.T) {
 		if got := s.matchingLines([]byte(text)); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("%q: lines %v, want %v (literal %q)", expr, got, want, s.lit.text)
 		}
+		if got := s.countMatches([]byte(text)); got != len(want) {
+			t.Errorf("%q: countMatches=%d, want %d", expr, got, len(want))
+		}
 		s.cap = 1
 		if got := s.matchingLines([]byte(text)); len(want) > 0 && (len(got) != 1 || got[0] != want[0]) {
 			t.Errorf("%q with a cap of 1: lines %v, want [%d]", expr, got, want[0])
+		}
+		wantCap := min(len(want), 1)
+		if got := s.countMatches([]byte(text)); got != wantCap {
+			t.Errorf("%q with cap=1: countMatches=%d, want %d", expr, got, wantCap)
 		}
 	}
 }

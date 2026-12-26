@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -180,7 +181,14 @@ func executeGrep(cwd string, opts ToolOptions, args map[string]any, structured b
 		// count, as the output mode lists them.
 		results []map[string]any
 	)
-	scanner := &grepScanner{re: re, lit: requiredLiteral(expr), pol: pol, root: root}
+	scanner := &grepScanner{
+		re:        re,
+		lit:       requiredLiteral(expr),
+		pol:       pol,
+		root:      root,
+		noData:    mode != grepLines,
+		countOnly: mode != grepLines,
+	}
 	switch mode {
 	case grepFiles:
 		scanner.cap = 1 // one match is enough to list the file
@@ -205,8 +213,38 @@ func executeGrep(cwd string, opts ToolOptions, args map[string]any, structured b
 		case grepUnreadable:
 			return nil
 		}
-		name, data, matching := scriptPath(cwd, root, file.rel), file.data, file.matches
 		searched++
+		if file.count == 0 {
+			return nil
+		}
+		name := scriptPath(cwd, root, file.rel)
+		if mode != grepLines {
+			found := file.count
+			if mode == grepFiles {
+				found = 1
+			}
+			matches += found
+			files++
+			switch mode {
+			case grepFiles:
+				lines = append(lines, name)
+				if structured {
+					results = append(results, map[string]any{"path": name})
+				}
+			case grepCount:
+				lines = append(lines, name+": "+strconv.Itoa(found))
+				if structured {
+					results = append(results, map[string]any{"path": name, "count": found})
+				}
+			}
+			if files >= limit {
+				hitLimit = true
+				return errStopWalk
+			}
+			return nil
+		}
+		matching := file.matches
+		data := file.data
 		found := 0
 		// Context state for this file: the lines held back in case a match
 		// follows, how many lines after the last match are still owed, and
@@ -218,7 +256,17 @@ func executeGrep(cwd string, opts ToolOptions, args map[string]any, structured b
 		var before []held
 		after, printed := 0, 0
 		emit := func(n int, sep byte, text string) {
-			lines = append(lines, fmt.Sprintf("%s%c%d%c %s", name, sep, n, sep, clipLine(text, MaxGrepLineWidth)))
+			clipped := clipLine(text, MaxGrepLineWidth)
+			num := strconv.Itoa(n)
+			var lb strings.Builder
+			lb.Grow(len(name) + len(num) + len(clipped) + 3)
+			lb.WriteString(name)
+			lb.WriteByte(sep)
+			lb.WriteString(num)
+			lb.WriteByte(sep)
+			lb.WriteByte(' ')
+			lb.WriteString(clipped)
+			lines = append(lines, lb.String())
 			printed = n
 		}
 		for n := 1; len(data) > 0; n++ {
@@ -422,8 +470,9 @@ func searchRoot(cwd string, pol sandbox.Policy, args map[string]any) (dir, singl
 // in a large tree, and ignore rules would silently skip a file the caller
 // asked for by name; an explicit path is not subject to .gitignore.
 func searchEach(dir, single, filter string, pol sandbox.Policy, fn func(rel string, d fs.DirEntry) error) (st walkStats, err error) {
+	matcher := compileFilter(filter)
 	if single != "" {
-		if !matchFilter(filter, single) {
+		if !matcher.match(single, baseName(single)) {
 			return st, nil
 		}
 		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(single)))
@@ -436,7 +485,7 @@ func searchEach(dir, single, filter string, pol sandbox.Policy, fn func(rel stri
 		return st, nil
 	}
 	return walkSearch(dir, pol, func(rel string, d fs.DirEntry) error {
-		if !matchFilter(filter, rel) {
+		if !matcher.match(rel, d.Name()) {
 			return nil
 		}
 		return fn(rel, d)

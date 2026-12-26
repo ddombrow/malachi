@@ -50,19 +50,31 @@ func walkSearch(root string, pol sandbox.Policy, fn func(rel string, d fs.DirEnt
 	if pol.Enabled {
 		canonRoot = sandbox.Canonical(root)
 	}
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	cleanRoot := filepath.Clean(root)
+	prefix := cleanRoot
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	hasIgnores := len(ign.rules) > 0
+	err = filepath.WalkDir(cleanRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if d != nil && d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		rel, rerr := filepath.Rel(root, p)
-		if rerr != nil {
+		if p == cleanRoot {
 			return nil
 		}
-		if rel == "." {
-			return nil
+		var rel string
+		if strings.HasPrefix(p, prefix) {
+			rel = p[len(prefix):]
+		} else {
+			var rerr error
+			rel, rerr = filepath.Rel(cleanRoot, p)
+			if rerr != nil || rel == "." {
+				return nil
+			}
 		}
 		if canonRoot != "" && !pol.ReadableCanonical(filepath.Join(canonRoot, rel)) {
 			st.hidden++
@@ -71,14 +83,16 @@ func walkSearch(root string, pol sandbox.Policy, fn func(rel string, d fs.DirEnt
 			}
 			return nil
 		}
-		rel = filepath.ToSlash(rel)
+		if filepath.Separator != '/' {
+			rel = filepath.ToSlash(rel)
+		}
 		if d.IsDir() {
-			if skipDirs[d.Name()] || ign.match(rel, true) {
+			if skipDirs[d.Name()] || (hasIgnores && ign.matchWithBase(rel, d.Name(), true)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || ign.match(rel, false) {
+		if !d.Type().IsRegular() || (hasIgnores && ign.matchWithBase(rel, d.Name(), false)) {
 			return nil
 		}
 		return fn(rel, d)
@@ -134,6 +148,154 @@ func checkPattern(pattern string) error {
 	return nil
 }
 
+// compiledGlob is a pre-parsed glob pattern for fast repeated matching with
+// zero per-file allocations on common shapes.
+type compiledGlob struct {
+	raw       string
+	pat       []string
+	hasSlash  bool
+	matchAny  bool   // empty pattern
+	baseOnly  bool   // no slash, or "**/singleSegment": match base name only
+	basePat   string // segment pattern when baseOnly is true
+	baseExact bool   // basePat has no glob metacharacters
+	baseExt   string // when basePat is "*.ext" (no other metachars)
+	prefixDir string // when pattern is "literal/**" (no metachars in literal)
+	exactPath bool   // no glob metachars at all (and no "**")
+	fixedSegs bool   // no "**" segments, fixed segment count
+}
+
+func compileFilter(pattern string) compiledGlob {
+	if pattern == "" {
+		return compiledGlob{matchAny: true}
+	}
+	g := compileGlob(pattern)
+	if !g.hasSlash {
+		g.baseOnly = true
+		g.basePat = pattern
+		g.initBaseFastPath()
+	}
+	return g
+}
+
+func compileGlob(pattern string) compiledGlob {
+	g := compiledGlob{
+		raw:      pattern,
+		hasSlash: strings.IndexByte(pattern, '/') >= 0,
+	}
+	if !g.hasSlash {
+		g.pat = []string{pattern}
+		g.fixedSegs = pattern != "**"
+		g.exactPath = !hasGlobMeta(pattern)
+		return g
+	}
+	g.pat = strings.Split(pattern, "/")
+	// Shape "**/seg": matches any path whose base name matches seg.
+	if len(g.pat) == 2 && g.pat[0] == "**" && g.pat[1] != "**" {
+		g.baseOnly = true
+		g.basePat = g.pat[1]
+		g.initBaseFastPath()
+		return g
+	}
+	// Shape "dir/**" where dir has no metachars: matches "dir" or "dir/...".
+	if len(g.pat) == 2 && g.pat[1] == "**" && !hasGlobMeta(g.pat[0]) {
+		g.prefixDir = g.pat[0]
+		return g
+	}
+	hasDouble := false
+	hasMeta := false
+	for _, s := range g.pat {
+		if s == "**" {
+			hasDouble = true
+		} else if hasGlobMeta(s) {
+			hasMeta = true
+		}
+	}
+	if !hasDouble {
+		g.fixedSegs = true
+		g.exactPath = !hasMeta
+	}
+	return g
+}
+
+func (g *compiledGlob) initBaseFastPath() {
+	p := g.basePat
+	if !hasGlobMeta(p) {
+		g.baseExact = true
+		return
+	}
+	if len(p) > 1 && p[0] == '*' && !hasGlobMeta(p[1:]) {
+		g.baseExt = p[1:]
+	}
+}
+
+func hasGlobMeta(s string) bool {
+	return strings.ContainsAny(s, "*?[\\")
+}
+
+func baseName(rel string) string {
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		return rel[i+1:]
+	}
+	return rel
+}
+
+func (g *compiledGlob) matchBase(base string) bool {
+	switch {
+	case g.baseExact:
+		return base == g.basePat
+	case g.baseExt != "":
+		return strings.HasSuffix(base, g.baseExt)
+	default:
+		ok, err := path.Match(g.basePat, base)
+		return err == nil && ok
+	}
+}
+
+func (g *compiledGlob) match(rel, base string) bool {
+	if g.matchAny {
+		return true
+	}
+	if g.baseOnly {
+		return g.matchBase(base)
+	}
+	if g.prefixDir != "" {
+		if len(rel) < len(g.prefixDir) || !strings.HasPrefix(rel, g.prefixDir) {
+			return false
+		}
+		return len(rel) == len(g.prefixDir) || rel[len(g.prefixDir)] == '/'
+	}
+	if g.exactPath {
+		return rel == g.raw
+	}
+	if g.fixedSegs {
+		return matchFixedSegments(g.pat, rel)
+	}
+	return matchGlobSegments(g.pat, rel)
+}
+
+func matchFixedSegments(pat []string, name string) bool {
+	rest := name
+	for i, p := range pat {
+		slash := strings.IndexByte(rest, '/')
+		if i == len(pat)-1 {
+			if slash >= 0 {
+				return false
+			}
+			ok, err := path.Match(p, rest)
+			return err == nil && ok
+		}
+		if slash < 0 {
+			return false
+		}
+		ok, err := path.Match(p, rest[:slash])
+		if err != nil || !ok {
+			return false
+		}
+		rest = rest[slash+1:]
+	}
+	return false
+}
+
 // matchGlob matches a slash-separated path against a glob supporting "**",
 // which matches any number of path segments including none. Every other
 // segment follows path.Match, so "*.go" does not cross a "/".
@@ -142,9 +304,32 @@ func checkPattern(pattern string) error {
 // most their product. Without that, each "**" retried every split and a
 // pattern like "**/**/**/…/x" took exponential time against a deep path.
 func matchGlob(pattern, name string) bool {
-	pat, segs := strings.Split(pattern, "/"), strings.Split(name, "/")
+	g := compileGlob(pattern)
+	return g.match(name, baseName(name))
+}
+
+func matchGlobSegments(pat []string, name string) bool {
+	// Split name into a stack-backed slice for typical path depths.
+	var segBuf [16]string
+	segs := segBuf[:0]
+	for rest := name; ; {
+		slash := strings.IndexByte(rest, '/')
+		if slash < 0 {
+			segs = append(segs, rest)
+			break
+		}
+		segs = append(segs, rest[:slash])
+		rest = rest[slash+1:]
+	}
 	width := len(segs) + 1
-	memo := make([]int8, (len(pat)+1)*width) // 0 unknown, 1 match, 2 no match
+	need := (len(pat) + 1) * width
+	var memoBuf [256]int8
+	var memo []int8
+	if need <= len(memoBuf) {
+		memo = memoBuf[:need]
+	} else {
+		memo = make([]int8, need)
+	}
 	var match func(i, j int) bool
 	match = func(i, j int) bool {
 		k := i*width + j
@@ -180,16 +365,14 @@ func matchFilter(pattern, rel string) bool {
 	if pattern == "" {
 		return true
 	}
-	if !strings.Contains(pattern, "/") {
-		ok, err := path.Match(pattern, path.Base(rel))
-		return err == nil && ok
-	}
-	return matchGlob(pattern, rel)
+	g := compileFilter(pattern)
+	return g.match(rel, baseName(rel))
 }
 
 // ignoreRule is one parsed .gitignore line.
 type ignoreRule struct {
 	pattern  string
+	glob     compiledGlob
 	negate   bool // "!pattern": re-include a previously ignored path
 	dirOnly  bool // "pattern/": match directories only
 	anchored bool // matches from the search root, not by base name
@@ -246,28 +429,31 @@ func parseIgnoreRule(line string) (ignoreRule, bool) {
 		r.anchored = true
 	}
 	r.pattern = line
+	if r.anchored {
+		r.glob = compileGlob(r.pattern)
+	} else {
+		r.glob = compileFilter(r.pattern)
+	}
 	return r, true
 }
 
 // match reports whether rel is ignored. Later rules win, so a negation can
 // re-include something an earlier rule excluded.
 func (ig *ignores) match(rel string, isDir bool) bool {
+	return ig.matchWithBase(rel, baseName(rel), isDir)
+}
+
+func (ig *ignores) matchWithBase(rel, base string, isDir bool) bool {
 	if ig == nil {
 		return false
 	}
 	ignored := false
-	for _, r := range ig.rules {
+	for i := range ig.rules {
+		r := &ig.rules[i]
 		if r.dirOnly && !isDir {
 			continue
 		}
-		var hit bool
-		if r.anchored {
-			hit = matchGlob(r.pattern, rel)
-		} else {
-			ok, err := path.Match(r.pattern, path.Base(rel))
-			hit = err == nil && ok
-		}
-		if hit {
+		if r.glob.match(rel, base) {
 			ignored = !r.negate
 		}
 	}

@@ -81,20 +81,102 @@ func lcsDiff(a, b []string) []diffOp {
 	return ops
 }
 
-func splitForDiff(s string) []string {
-	if s == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-}
-
 // UnifiedDiff returns a unified patch between old and new (3 lines of
 // context) and the 1-based first changed line in new, or 0 if identical.
 func UnifiedDiff(path, oldText, newText string) (patch string, firstChanged int) {
-	ops := diffLines(splitForDiff(oldText), splitForDiff(newText))
+	if oldText == newText {
+		return "", 0
+	}
 	const ctx = 3
+
+	// Trim unchanged prefix and suffix lines on raw strings before splitting,
+	// leaving ctx lines of context on each side so editing a small region of a
+	// huge file does not allocate a slice of every line in the file.
+	oldTrim := strings.TrimSuffix(oldText, "\n")
+	newTrim := strings.TrimSuffix(newText, "\n")
+	if oldTrim == newTrim && (oldText == "") == (newText == "") {
+		return "", 0
+	}
+
+	// Only use the byte-window fast path when both sides are non-empty.
+	baseLine := 1
+	oldSub, newSub := oldTrim, newTrim
+	if oldTrim != "" && newTrim != "" {
+		// Find first differing byte.
+		minLen := min(len(oldTrim), len(newTrim))
+		p := 0
+		for p+8 <= minLen && oldTrim[p:p+8] == newTrim[p:p+8] {
+			p += 8
+		}
+		for p < minLen && oldTrim[p] == newTrim[p] {
+			p++
+		}
+		// Step back to the start of the line containing p, then back ctx more
+		// lines so leading context is preserved.
+		lineStart := strings.LastIndexByte(oldTrim[:p], '\n') + 1
+		winStart := lineStart
+		for range ctx {
+			if winStart == 0 {
+				break
+			}
+			winStart = strings.LastIndexByte(oldTrim[:winStart-1], '\n') + 1
+		}
+		if winStart > 0 {
+			baseLine = strings.Count(oldTrim[:winStart], "\n") + 1
+		}
+
+		// Find common byte suffix after p (never overlapping the prefix so
+		// repeated lines cannot shrink trailing context).
+		oldRem := oldTrim[winStart:]
+		newRem := newTrim[winStart:]
+		preRem := p - winStart
+		maxSuf := max(min(len(oldRem), len(newRem))-preRem, 0)
+		s := 0
+		for s+8 <= maxSuf && oldRem[len(oldRem)-s-8:len(oldRem)-s] == newRem[len(newRem)-s-8:len(newRem)-s] {
+			s += 8
+		}
+		for s < maxSuf && oldRem[len(oldRem)-1-s] == newRem[len(newRem)-1-s] {
+			s++
+		}
+		// Advance past the end of the line containing the last differing byte,
+		// then forward ctx more lines for trailing context. Since
+		// oldRem[oldDiffEnd:] == newRem[newDiffEnd:], advance both by the same
+		// offset into the shared suffix.
+		oldDiffEnd := len(oldRem) - s
+		newDiffEnd := len(newRem) - s
+		suf := oldRem[oldDiffEnd:]
+		adv := 0
+		if adv < len(suf) {
+			if nl := strings.IndexByte(suf[adv:], '\n'); nl >= 0 {
+				adv += nl
+			} else {
+				adv = len(suf)
+			}
+		}
+		for range ctx {
+			if adv < len(suf) && suf[adv] == '\n' {
+				next := strings.IndexByte(suf[adv+1:], '\n')
+				if next < 0 {
+					adv = len(suf)
+				} else {
+					adv += 1 + next
+				}
+			}
+		}
+		oldSub = oldRem[:oldDiffEnd+adv]
+		newSub = newRem[:newDiffEnd+adv]
+	}
+
+	var oldLines, newLines []string
+	if oldSub != "" || (oldText != "" && baseLine == 1 && oldTrim == "") {
+		oldLines = strings.Split(oldSub, "\n")
+	}
+	if newSub != "" || (newText != "" && baseLine == 1 && newTrim == "") {
+		newLines = strings.Split(newSub, "\n")
+	}
+	ops := diffLines(oldLines, newLines)
 	var b strings.Builder
-	oldLine, newLine := 1, 1
+	oldLine, newLine := baseLine, baseLine
 	// Positions (old, new line numbers) of every op.
 	type pos struct{ o, n int }
 	at := make([]pos, len(ops))

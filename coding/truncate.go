@@ -38,35 +38,69 @@ func splitLinesForCounting(s string) []string {
 
 // TruncateHead keeps the beginning of s within the line and byte limits.
 func TruncateHead(s string, maxLines, maxBytes int) Truncation {
-	lines := splitLinesForCounting(s)
-	t := Truncation{TotalLines: len(lines), TotalBytes: len(s)}
-	if len(lines) <= maxLines && len(s) <= maxBytes {
-		t.Content, t.OutputLines, t.OutputBytes = s, len(lines), len(s)
+	totalLines := countLines(s)
+	t := Truncation{TotalLines: totalLines, TotalBytes: len(s)}
+	if totalLines <= maxLines && len(s) <= maxBytes {
+		t.Content, t.OutputLines, t.OutputBytes = s, totalLines, len(s)
 		return t
 	}
 	t.Truncated = true
-	if len(lines) > 0 && len(lines[0]) > maxBytes {
+	if totalLines == 0 {
+		t.TruncatedBy = "lines"
+		return t
+	}
+	// Measure the first line without allocating a slice.
+	firstEnd := strings.IndexByte(s, '\n')
+	if firstEnd < 0 {
+		firstEnd = len(s)
+	}
+	if firstEnd > maxBytes {
 		t.TruncatedBy, t.FirstLineTooBig = "bytes", true
 		return t
 	}
 	t.TruncatedBy = "lines"
-	var out []string
-	n := 0
-	for i, line := range lines[:min(len(lines), maxLines)] {
-		size := len(line)
+	limitLines := min(totalLines, maxLines)
+	pos := 0
+	outLines := 0
+	cut := 0
+	for i := range limitLines {
+		nl := strings.IndexByte(s[pos:], '\n')
+		var lineEnd int
+		if nl < 0 {
+			lineEnd = len(s)
+		} else {
+			lineEnd = pos + nl
+		}
+		lineLen := lineEnd - pos
+		size := lineLen
 		if i > 0 {
 			size++
 		}
-		if n+size > maxBytes {
+		if cut+size > maxBytes {
 			t.TruncatedBy = "bytes"
 			break
 		}
-		out = append(out, line)
-		n += size
+		cut = lineEnd
+		outLines++
+		if nl < 0 {
+			break
+		}
+		pos = lineEnd + 1
 	}
-	t.Content = strings.Join(out, "\n")
-	t.OutputLines, t.OutputBytes = len(out), len(t.Content)
+	t.Content = s[:cut]
+	t.OutputLines, t.OutputBytes = outLines, len(t.Content)
 	return t
+}
+
+func countLines(s string) int {
+	if s == "" {
+		return 0
+	}
+	n := strings.Count(s, "\n") + 1
+	if s[len(s)-1] == '\n' {
+		n--
+	}
+	return n
 }
 
 // TruncateTail keeps the end of s within the line and byte limits.

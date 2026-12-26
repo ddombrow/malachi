@@ -84,10 +84,11 @@ func executeGlob(cwd string, opts ToolOptions, args map[string]any, structured b
 			"Path is not a directory: %s. This tool lists names inside a directory.", resolvePath(cwd, single))
 	}
 
-	var paths []string
+	paths := make([]string, 0, min(limit, 64))
 	hitLimit := false
-	stats, err := walkSearch(root, pol, func(rel string, _ fs.DirEntry) error {
-		if !matchFilter(pattern, rel) {
+	matcher := compileFilter(pattern)
+	stats, err := walkSearch(root, pol, func(rel string, d fs.DirEntry) error {
+		if !matcher.match(rel, d.Name()) {
 			return nil
 		}
 		if len(paths) >= limit {

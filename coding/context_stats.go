@@ -384,8 +384,11 @@ func estimatePromptTokens(system string, tools []*agent.Tool, messages []agent.M
 // added since. The cache follows the transcript: a message no longer passed in
 // (a compaction replaced it) is forgotten.
 type messageSizes struct {
-	mu    sync.Mutex
-	sizes map[agent.Message]messageSize
+	mu         sync.Mutex
+	sizes      map[agent.Message]messageSize
+	lastPrefix []agent.Message
+	lastTotal  int
+	lastTool   int
 }
 
 // messageSizesSlack is how far the cache may run ahead of the transcript before
@@ -409,14 +412,50 @@ func (c *messageSizes) estimate(system string, tools []*agent.Tool, messages []a
 }
 
 // measure totals the JSON bytes of messages, and of the tool results among
-// them, marshalling only those not already measured. The cache is rebuilt
-// from the live messages only once it holds well more than they need, so a
-// normal turn allocates nothing.
+// them, marshalling only those not already measured. For the usual append-only
+// transcript, a linear prefix check avoids per-message map lookups. The map is
+// rebuilt from the live messages only once it holds well more than they need,
+// so a normal turn allocates nothing.
 func (c *messageSizes) measure(messages []agent.Message) (total, tool int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.sizes == nil {
 		c.sizes = make(map[agent.Message]messageSize, len(messages))
+	}
+	// Fast path: when messages extends the previous prefix (or matches it
+	// exactly), reuse the running totals and only measure the new tail.
+	if len(c.lastPrefix) > 0 && len(messages) >= len(c.lastPrefix) {
+		same := true
+		for i, prev := range c.lastPrefix {
+			if !sameMessage(prev, messages[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			total, tool = c.lastTotal, c.lastTool
+			if len(messages) > len(c.lastPrefix) {
+				for _, m := range messages[len(c.lastPrefix):] {
+					sz, ok := c.sizes[m]
+					if !ok {
+						raw, err := json.Marshal(m)
+						if err != nil {
+							continue
+						}
+						_, isTool := m.(*agent.ToolResultMessage)
+						sz = messageSize{bytes: len(raw), tool: isTool}
+						c.sizes[m] = sz
+					}
+					total += sz.bytes
+					if sz.tool {
+						tool += sz.bytes
+					}
+				}
+				c.lastPrefix = append(c.lastPrefix, messages[len(c.lastPrefix):]...)
+				c.lastTotal, c.lastTool = total, tool
+			}
+			return total, tool
+		}
 	}
 	for _, m := range messages {
 		sz, ok := c.sizes[m]
@@ -443,5 +482,7 @@ func (c *messageSizes) measure(messages []agent.Message) (total, tool int) {
 		}
 		c.sizes = live
 	}
+	c.lastPrefix = append(c.lastPrefix[:0], messages...)
+	c.lastTotal, c.lastTool = total, tool
 	return total, tool
 }

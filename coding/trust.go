@@ -340,18 +340,34 @@ func underHome(home, path string) bool {
 	if home == "" {
 		return false
 	}
-	home = canonicalPath(home)
-	rel, err := filepath.Rel(home, canonicalPath(path))
-	if err != nil {
+	return underCanonHome(canonicalPath(home), canonicalPath(path))
+}
+
+func underCanonHome(canonHome, canonPath string) bool {
+	if canonHome == "" {
 		return false
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	if canonPath == canonHome {
+		return true
+	}
+	return strings.HasPrefix(canonPath, canonHome+string(filepath.Separator))
 }
 
 // DetectProjectResources reports the instruction files between the root and
 // cwd, excluding the user's own home directory, and the project's skills. It is what a decision would
 // gate, summarized without reading any of it.
 func DetectProjectResources(home, cwd string) ProjectResources {
+	canonHome := canonicalPath(home)
+	canonCache := make(map[string]string, 16)
+	canonOf := func(dir string) string {
+		if c, ok := canonCache[dir]; ok {
+			return c
+		}
+		c := canonicalPath(dir)
+		canonCache[dir] = c
+		return c
+	}
+
 	var all []string
 	add := func(dir string) {
 		for _, name := range contextFileNames {
@@ -364,11 +380,16 @@ func DetectProjectResources(home, cwd string) ProjectResources {
 	}
 	// cwd first, then each parent up to the root: a checkout can carry an
 	// AGENTS.md of its own as well as inherit one from a parent directory.
-	if !underHome(home, cwd) {
+	if !underCanonHome(canonHome, canonOf(cwd)) {
 		add(cwd)
 	}
-	for dir, ok := nextProjectDir(home, cwd); ok; dir, ok = nextProjectDir(home, dir) {
-		add(dir)
+	for dir := cwd; dir != "" && dir != "/"; {
+		parent := filepath.Dir(dir)
+		if parent == dir || underCanonHome(canonHome, canonOf(parent)) {
+			break
+		}
+		add(parent)
+		dir = parent
 	}
 	// Its skills too: a skill is instructions the model is told to follow.
 	all = append(all, projectSkillFiles(cwd)...)
@@ -377,7 +398,7 @@ func DetectProjectResources(home, cwd string) ProjectResources {
 	for _, p := range all {
 		// By the directory's real path, not the file's: a link to a
 		// trusted file is a file added.
-		out.Digests[filepath.Join(canonicalPath(filepath.Dir(p)), filepath.Base(p))] = fileDigest(p)
+		out.Digests[filepath.Join(canonOf(filepath.Dir(p)), filepath.Base(p))] = fileDigest(p)
 	}
 	if len(all) > maxListedResources {
 		out.Files = append([]string(nil), all[:maxListedResources]...)

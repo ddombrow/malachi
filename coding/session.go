@@ -490,7 +490,7 @@ func Open(opts Options) (_ *Session, err error) {
 	// Spill files belong to this Session value, not the conversation: a
 	// reopened conversation gets its own directory, so closing the old value
 	// never deletes files the new one points at.
-	sweepSpill(spillRoot(), time.Now())
+	sweepSpillMaybe(spillRoot(), time.Now())
 	s.spillDir = filepath.Join(spillRoot(), sessionID+"-"+session.NewID()[:8])
 	s.skillFilter = opts.Skills
 	s.contextFiles = LoadContextFiles(s.home, s.cwd, s.trust.Trusted())

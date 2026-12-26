@@ -211,6 +211,12 @@ func newScriptTool(tools []*agent.Tool, opts ToolOptions, diag *Diagnostics, onS
 // get it: relative to the working directory when it is inside it, not to
 // root, so it can go to read or edit as is, else absolute.
 func scriptPath(cwd, root, rel string) string {
+	if root == cwd && rel != "" && rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+		if filepath.Separator == '/' {
+			return rel
+		}
+		return filepath.FromSlash(rel)
+	}
 	abs := filepath.Join(root, rel)
 	if r, err := filepath.Rel(cwd, abs); err == nil && r != ".." && !strings.HasPrefix(r, "../") {
 		return r

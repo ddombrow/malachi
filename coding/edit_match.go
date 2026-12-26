@@ -18,6 +18,68 @@ import (
 //
 // Indentation is kept exactly here; uniform indentation shifts are handled
 // separately by indentIndex so newText can be shifted to match.
+// looseNormalizeText normalizes s into loose form without building the byte
+// offset map, so misses skip allocating an int per byte of the file.
+func looseNormalizeText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	lineStart := true
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == '\n' {
+			b.WriteByte('\n')
+			i++
+			lineStart = true
+			continue
+		}
+		if c == ' ' || c == '\t' {
+			j := i
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+				j++
+			}
+			switch {
+			case j == len(s) || s[j] == '\n':
+				// Trailing whitespace: dropped.
+			case lineStart:
+				b.WriteString(s[i:j])
+			default:
+				b.WriteByte(' ')
+			}
+			i = j
+			continue
+		}
+		lineStart = false
+		if c < utf8.RuneSelf {
+			start := i
+			i++
+			for i < len(s) {
+				b2 := s[i]
+				if b2 >= utf8.RuneSelf || b2 == '\n' || b2 == ' ' || b2 == '\t' {
+					break
+				}
+				i++
+			}
+			b.WriteString(s[start:i])
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch r {
+		case '‘', '’', '‚', '‛':
+			b.WriteByte('\'')
+		case '“', '”', '„', '‟':
+			b.WriteByte('"')
+		case '‐', '‑', '‒', '–', '—', '−':
+			b.WriteByte('-')
+		case ' ', ' ', ' ':
+			b.WriteByte(' ')
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
 func looseNormalize(s string) (out string, pos []int) {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -54,6 +116,22 @@ func looseNormalize(s string) (out string, pos []int) {
 			continue
 		}
 		lineStart = false
+		if c < utf8.RuneSelf {
+			start := i
+			i++
+			for i < len(s) {
+				b2 := s[i]
+				if b2 >= utf8.RuneSelf || b2 == '\n' || b2 == ' ' || b2 == '\t' {
+					break
+				}
+				i++
+			}
+			b.WriteString(s[start:i])
+			for k := start; k < i; k++ {
+				pos = append(pos, k)
+			}
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		switch r {
 		case '‘', '’', '‚', '‛':
@@ -79,55 +157,31 @@ func looseNormalize(s string) (out string, pos []int) {
 // looseNormalize. It returns the span of the first match in content, how
 // many non-overlapping matches there are, and the byte offset of each match.
 func looseIndex(content, old string) (start, end, count int, offsets []int) {
-	nc, pos := looseNormalize(content)
-	no, _ := looseNormalize(old)
-	if no == "" || no == old && nc == content {
+	no := looseNormalizeText(old)
+	if no == "" {
+		return 0, 0, 0, nil
+	}
+	nc := looseNormalizeText(content)
+	if no == old && nc == content {
 		return 0, 0, 0, nil // nothing differs, so the exact search already answered
 	}
-	first := -1
-	for at := 0; ; {
+	first := strings.Index(nc, no)
+	if first < 0 {
+		return 0, 0, 0, nil
+	}
+	// Match found: compute the exact source byte positions.
+	_, pos := looseNormalize(content)
+	for at := first; ; {
+		offsets = append(offsets, pos[at])
+		count++
+		at += len(no)
 		k := strings.Index(nc[at:], no)
 		if k < 0 {
 			break
 		}
-		if first < 0 {
-			first = at + k
-		}
-		offsets = append(offsets, pos[at+k])
-		count++
-		at += k + len(no)
-	}
-	if count == 0 {
-		return 0, 0, 0, nil
+		at += k
 	}
 	return pos[first], pos[first+len(no)], count, offsets
-}
-
-type lineSpan struct {
-	start, end int // byte offsets in content, excluding '\n'
-	hasNL      bool
-	text       string
-}
-
-func splitLineSpans(s string) []lineSpan {
-	if s == "" {
-		return nil
-	}
-	n := strings.Count(s, "\n") + 1
-	out := make([]lineSpan, 0, n)
-	for i := 0; i <= len(s); {
-		if i == len(s) {
-			break
-		}
-		nl := strings.IndexByte(s[i:], '\n')
-		if nl < 0 {
-			out = append(out, lineSpan{start: i, end: len(s), text: s[i:]})
-			break
-		}
-		out = append(out, lineSpan{start: i, end: i + nl, hasNL: true, text: s[i : i+nl]})
-		i += nl + 1
-	}
-	return out
 }
 
 func leadingIndent(s string) string {
@@ -170,30 +224,98 @@ func indentIndex(content, old string) (start, end, count int, add bool, pad stri
 	oLead := make([]string, k)
 	oCore := make([]string, k)
 	nonBlank := 0
+	anchorIdx := -1
 	for j, l := range oldLines {
 		oLead[j] = leadingIndent(l)
 		oCore[j] = strings.TrimRight(l[len(oLead[j]):], " \t")
 		if oCore[j] != "" {
 			nonBlank++
+			if anchorIdx < 0 || len(oCore[j]) > len(oCore[anchorIdx]) {
+				anchorIdx = j
+			}
 		}
 	}
 	if nonBlank == 0 {
 		return 0, 0, 0, false, "", nil
 	}
-	lines := splitLineSpans(content)
-	if len(lines) < k {
+	// Fast pre-check: every match must contain the longest non-blank core line
+	// verbatim inside content. If it is absent, no line-by-line scan is needed.
+	anchor := oCore[anchorIdx]
+	if strings.Index(content, anchor) < 0 {
 		return 0, 0, 0, false, "", nil
 	}
-	for i := 0; i <= len(lines)-k; i++ {
-		if trailingNL && !lines[i+k-1].hasNL {
+	// Scan candidate occurrences of anchor directly in content without
+	// splitting the entire file into lineSpans.
+	lastLineStart := -1
+	for searchFrom := 0; searchFrom < len(content); {
+		rel := strings.Index(content[searchFrom:], anchor)
+		if rel < 0 {
+			break
+		}
+		at := searchFrom + rel
+		searchFrom = at + 1
+		// Find the line containing at.
+		ls := strings.LastIndexByte(content[:at], '\n') + 1
+		if ls == lastLineStart {
 			continue
 		}
+		lastLineStart = ls
+		le := strings.IndexByte(content[ls:], '\n')
+		if le < 0 {
+			le = len(content)
+		} else {
+			le += ls
+		}
+		// Verify that anchor is the full trimmed core of this line.
+		ct := content[ls:le]
+		cl := leadingIndent(ct)
+		if strings.TrimRight(ct[len(cl):], " \t") != anchor {
+			continue
+		}
+		// Walk backward anchorIdx lines to locate the candidate block's line 0.
+		blockStart := ls
+		okBack := true
+		for b := 0; b < anchorIdx; b++ {
+			if blockStart == 0 {
+				okBack = false
+				break
+			}
+			blockStart = strings.LastIndexByte(content[:blockStart-1], '\n') + 1
+		}
+		if !okBack {
+			continue
+		}
+		// Check all k lines starting from blockStart.
 		matched := true
 		haveDelta := false
 		var curAdd bool
 		var curPad string
+		pos := blockStart
+		blockEnd := blockStart
+		lastHasNL := false
 		for j := range k {
-			ct := lines[i+j].text
+			if pos > len(content) || (pos == len(content) && j > 0) {
+				matched = false
+				break
+			}
+			nl := strings.IndexByte(content[pos:], '\n')
+			var lineEnd int
+			var hasNL bool
+			if nl < 0 {
+				lineEnd = len(content)
+				hasNL = false
+			} else {
+				lineEnd = pos + nl
+				hasNL = true
+			}
+			ct := content[pos:lineEnd]
+			blockEnd = lineEnd
+			lastHasNL = hasNL
+			if hasNL {
+				pos = lineEnd + 1
+			} else {
+				pos = len(content) + 1
+			}
 			cl := leadingIndent(ct)
 			cc := strings.TrimRight(ct[len(cl):], " \t")
 			if oCore[j] == "" {
@@ -230,18 +352,17 @@ func indentIndex(content, old string) (start, end, count int, add bool, pad stri
 				break
 			}
 		}
-		if !matched || !haveDelta {
+		if !matched || !haveDelta || (trailingNL && !lastHasNL) {
 			continue
 		}
-		s := lines[i].start
-		e := lines[i+k-1].end
+		e := blockEnd
 		if trailingNL {
 			e++
 		}
 		if count == 0 {
-			start, end, add, pad = s, e, curAdd, curPad
+			start, end, add, pad = blockStart, e, curAdd, curPad
 		}
-		offsets = append(offsets, s)
+		offsets = append(offsets, blockStart)
 		count++
 	}
 	return start, end, count, add, pad, offsets
@@ -387,21 +508,42 @@ func nearestText(content, old string) (note, snippet string) {
 	var cands []int
 	anchorHits := make([]int, len(anchors))
 	active := len(anchors)
+	type anchorMeta struct {
+		anchor  lineAnchor
+		clipped string
+		hist    [128]uint8
+		ascii   bool
+	}
+	metas := make([]anchorMeta, len(anchors))
+	for ai, a := range anchors {
+		s := a.text[:min(len(a.text), nearestCompareBytes)]
+		m := anchorMeta{anchor: a, clipped: s, ascii: true}
+		for i := 0; i < len(s); i++ {
+			if s[i] >= 128 {
+				m.ascii = false
+				break
+			}
+			m.hist[s[i]]++
+		}
+		metas[ai] = m
+	}
+	var dpBuf [2 * (nearestCompareBytes + 1)]int
 	for i, l := range lines {
 		t := strings.TrimSpace(l)
 		if t == "" {
 			continue
 		}
-		for ai, a := range anchors {
+		for ai := range metas {
 			if anchorHits[ai] >= nearestMaxCands {
 				continue
 			}
-			if similarity(a.text, t) >= 0.6 {
+			m := &metas[ai]
+			if similarityAtLeast(m.clipped, t, 0.6, &m.hist, m.ascii, &dpBuf) {
 				anchorHits[ai]++
 				if anchorHits[ai] >= nearestMaxCands {
 					active--
 				}
-				start := max(i-a.offset, 0)
+				start := max(i-m.anchor.offset, 0)
 				if _, ok := seen[start]; !ok {
 					seen[start] = struct{}{}
 					cands = append(cands, start)
@@ -430,7 +572,7 @@ func nearestText(content, old string) (note, snippet string) {
 			if idx >= len(lines) {
 				continue
 			}
-			sum += similarity(s.text, strings.TrimSpace(lines[idx]))
+			sum += similarityWithBuf(s.text, strings.TrimSpace(lines[idx]), &dpBuf)
 		}
 		score := sum / float64(len(samples))
 		if score > bestScore {
@@ -481,25 +623,35 @@ func nearestText(content, old string) (note, snippet string) {
 // similarity is 1 minus the edit distance between a and b over the longer
 // length, comparing at most nearestCompareBytes of each.
 func similarity(a, b string) float64 {
+	var dpBuf [2 * (nearestCompareBytes + 1)]int
+	return similarityWithBuf(a, b, &dpBuf)
+}
+
+func similarityWithBuf(a, b string, dpBuf *[2 * (nearestCompareBytes + 1)]int) float64 {
 	a, b = a[:min(len(a), nearestCompareBytes)], b[:min(len(b), nearestCompareBytes)]
 	longest := max(len(a), len(b))
 	if longest == 0 {
+		return 1
+	}
+	if a == b {
 		return 1
 	}
 	// Lengths far apart cannot be similar; skip the quadratic work.
 	if float64(min(len(a), len(b)))/float64(longest) < 0.5 {
 		return 0
 	}
-	prev := make([]int, len(b)+1)
-	cur := make([]int, len(b)+1)
+	n := len(b) + 1
+	prev := dpBuf[:n]
+	cur := dpBuf[n : 2*n]
 	for j := range prev {
 		prev[j] = j
 	}
 	for i := 1; i <= len(a); i++ {
 		cur[0] = i
+		ai := a[i-1]
 		for j := 1; j <= len(b); j++ {
 			cost := 1
-			if a[i-1] == b[j-1] {
+			if ai == b[j-1] {
 				cost = 0
 			}
 			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
@@ -507,4 +659,97 @@ func similarity(a, b string) float64 {
 		prev, cur = cur, prev
 	}
 	return 1 - float64(prev[len(b)])/float64(longest)
+}
+
+// similarityAtLeast reports whether similarity(a, b) >= threshold, using a
+// byte-frequency lower bound and early-exit banded Levenshtein DP.
+func similarityAtLeast(a, b string, threshold float64, histA *[128]uint8, asciiA bool, dpBuf *[2 * (nearestCompareBytes + 1)]int) bool {
+	b = b[:min(len(b), nearestCompareBytes)]
+	longest := max(len(a), len(b))
+	if longest == 0 {
+		return true
+	}
+	if a == b {
+		return true
+	}
+	// Maximum integer edit distance for 1 - dist/longest >= threshold.
+	maxDist := int(float64(longest)*(1-threshold) + 1e-9)
+	diff := len(a) - len(b)
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff > maxDist {
+		return false
+	}
+	// Exact lower bound on Levenshtein distance for ASCII strings:
+	// the count of characters in b exceeding a's multiset cannot exceed maxDist.
+	if asciiA {
+		rem := *histA
+		excessB := 0
+		allASCII := true
+		for i := 0; i < len(b); i++ {
+			c := b[i]
+			if c >= 128 {
+				allASCII = false
+				break
+			}
+			if rem[c] > 0 {
+				rem[c]--
+			} else {
+				excessB++
+				if excessB > maxDist {
+					return false
+				}
+			}
+		}
+		if allASCII {
+			// Also check excess of a over b: len(a) - matched = len(a) - (len(b) - excessB).
+			excessA := len(a) - (len(b) - excessB)
+			if excessA > maxDist {
+				return false
+			}
+		}
+	}
+	// Banded Levenshtein DP with early row-minimum exit.
+	n := len(b) + 1
+	prev := dpBuf[:n]
+	cur := dpBuf[n : 2*n]
+	const inf = nearestCompareBytes + 10
+	for j := range prev {
+		if j <= maxDist {
+			prev[j] = j
+		} else {
+			prev[j] = inf
+		}
+	}
+	for i := 1; i <= len(a); i++ {
+		lo := max(1, i-maxDist)
+		hi := min(len(b), i+maxDist)
+		if lo == 1 {
+			cur[0] = i
+		} else {
+			cur[lo-1] = inf
+		}
+		if hi < len(b) {
+			cur[hi+1] = inf
+		}
+		ai := a[i-1]
+		rowMin := inf
+		for j := lo; j <= hi; j++ {
+			cost := 1
+			if ai == b[j-1] {
+				cost = 0
+			}
+			v := min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			cur[j] = v
+			if v < rowMin {
+				rowMin = v
+			}
+		}
+		if rowMin > maxDist {
+			return false
+		}
+		prev, cur = cur, prev
+	}
+	return 1-float64(prev[len(b)])/float64(longest) >= threshold
 }

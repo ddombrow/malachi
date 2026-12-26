@@ -36,8 +36,11 @@ type grepFile struct {
 	rel  string
 	skip grepSkip
 	// matches are the numbers of the lines that match, in order, up to the
-	// scanner's cap. data is the file's text, kept only when there are any.
+	// scanner's cap. When countOnly is set, count holds the number of matching
+	// lines instead of allocating matches. data is the file's text, kept only
+	// when there are any and the caller needs the line text.
 	matches []int
+	count   int
 	data    []byte
 	buf     *[]byte // data's buffer, to give back with release
 }
@@ -49,8 +52,10 @@ type grepScanner struct {
 	pol  sandbox.Policy
 	root string
 	// cap is the most matching lines wanted from one file; 0 is all of them.
-	cap  int
-	pool sync.Pool
+	cap       int
+	noData    bool // caller only needs match counts, not file bytes
+	countOnly bool // caller only needs match count, not line numbers
+	pool      sync.Pool
 }
 
 func (s *grepScanner) release(f *grepFile) {
@@ -61,14 +66,16 @@ func (s *grepScanner) release(f *grepFile) {
 }
 
 // scan reads rel and finds its matching lines.
-func (s *grepScanner) scan(rel string, d fs.DirEntry) *grepFile {
+func (s *grepScanner) scan(rel string, _ fs.DirEntry, ioSem chan struct{}) *grepFile {
 	out := &grepFile{rel: rel}
-	if info, err := d.Info(); err == nil && info.Size() > MaxGrepFileBytes {
-		out.skip = grepTooBig
-		return out
+	if ioSem != nil {
+		ioSem <- struct{}{}
 	}
 	f, err := s.pol.OpenRead(filepath.Join(s.root, rel))
 	if err != nil {
+		if ioSem != nil {
+			<-ioSem
+		}
 		out.skip = grepUnreadable
 		return out
 	}
@@ -78,22 +85,90 @@ func (s *grepScanner) scan(rel string, d fs.DirEntry) *grepFile {
 	}
 	data, err := readInto(buf, f, MaxGrepFileBytes+1)
 	f.Close()
+	if ioSem != nil {
+		<-ioSem
+	}
 	switch {
 	case err != nil:
 		out.skip = grepUnreadable
-	case len(data) > MaxGrepFileBytes: // grew since it was listed
+	case len(data) > MaxGrepFileBytes:
 		out.skip = grepTooBig
 	case bytes.IndexByte(data[:min(len(data), binarySniffBytes)], 0) >= 0:
 		out.skip = grepBinary
 	default:
-		out.matches = s.matchingLines(data)
+		if s.countOnly {
+			out.count = s.countMatches(data)
+		} else {
+			out.matches = s.matchingLines(data)
+			out.count = len(out.matches)
+		}
 	}
-	if len(out.matches) == 0 {
+	if out.count == 0 || s.noData {
 		s.pool.Put(buf)
 		return out
 	}
 	out.data, out.buf = data, buf
 	return out
+}
+
+// countMatches counts matching lines in data up to s.cap without allocating a
+// slice of line numbers or computing line indices.
+func (s *grepScanner) countMatches(data []byte) int {
+	count := 0
+	if !s.lit.usable(data) {
+		if s.lit.noAnchor && !s.re.Match(data) {
+			return 0
+		}
+		for len(data) > 0 {
+			var line []byte
+			if line, data = nextLine(data); s.re.Match(line) {
+				count++
+				if count == s.cap {
+					break
+				}
+			}
+		}
+		return count
+	}
+	if s.lit.exact {
+		litLen := len(s.lit.text)
+		for start := 0; start < len(data); {
+			at := s.lit.index(data[start:])
+			if at < 0 {
+				break
+			}
+			count++
+			if count == s.cap {
+				break
+			}
+			after := start + at + litLen
+			nl := bytes.IndexByte(data[after:], '\n')
+			if nl < 0 {
+				break
+			}
+			start = after + nl + 1
+		}
+		return count
+	}
+	for start := 0; start < len(data); {
+		at := s.lit.index(data[start:])
+		if at < 0 {
+			break
+		}
+		at += start
+		if nl := bytes.LastIndexByte(data[start:at], '\n'); nl >= 0 {
+			start += nl + 1
+		}
+		line, rest := nextLine(data[start:])
+		if s.re.Match(line) {
+			count++
+			if count == s.cap {
+				break
+			}
+		}
+		start = len(data) - len(rest)
+	}
+	return count
 }
 
 // matchingLines returns the numbers of data's lines that match, split as
@@ -106,6 +181,11 @@ func (s *grepScanner) scan(rel string, d fs.DirEntry) *grepFile {
 func (s *grepScanner) matchingLines(data []byte) []int {
 	var matches []int
 	if !s.lit.usable(data) {
+		// When the pattern has no line/text anchors, a single whole-buffer
+		// match returning false proves no line in data can match.
+		if s.lit.noAnchor && !s.re.Match(data) {
+			return nil
+		}
 		for n := 1; len(data) > 0; n++ {
 			var line []byte
 			if line, data = nextLine(data); s.re.Match(line) {
@@ -129,7 +209,7 @@ func (s *grepScanner) matchingLines(data []byte) []int {
 			start += nl + 1
 		}
 		line, rest := nextLine(data[start:])
-		if s.re.Match(line) {
+		if s.lit.exact || s.re.Match(line) {
 			if matches = append(matches, n); len(matches) == s.cap {
 				break
 			}
@@ -149,12 +229,30 @@ func (s *grepScanner) matchingLines(data []byte) []int {
 // has read little it did not need.
 func (s *grepScanner) each(walk func(visit func(rel string, d fs.DirEntry) error) error, consume func(*grepFile) error) error {
 	workers := min(runtime.GOMAXPROCS(0), 16)
+	var ioSem chan struct{}
+	if runtime.GOOS == "darwin" {
+		// On macOS, more than ~4 concurrent open/read/close syscalls contend on
+		// Darwin's VFS/APFS locks. Cap concurrent I/O to 4 while allowing all
+		// cores to run CPU-bound regex matching (e.g. patterns with no literal).
+		if len(s.lit.text) > 0 {
+			workers = min(workers, 4)
+		} else if workers > 4 {
+			ioSem = make(chan struct{}, 4)
+		}
+	}
 	type job struct {
 		rel  string
 		d    fs.DirEntry
 		done chan *grepFile
 	}
-	jobs := make(chan job)
+	winCap := 4 * workers
+	jobs := make(chan job, winCap)
+	// Reuse a fixed ring of result channels so scanning a large tree does not
+	// allocate a channel per file.
+	ring := make([]chan *grepFile, winCap)
+	for i := range ring {
+		ring[i] = make(chan *grepFile, 1)
+	}
 	var stopped atomic.Bool
 	var wg sync.WaitGroup
 	for range workers {
@@ -164,45 +262,56 @@ func (s *grepScanner) each(walk func(visit func(rel string, d fs.DirEntry) error
 					j.done <- &grepFile{rel: j.rel, skip: grepUnreadable}
 					continue
 				}
-				j.done <- s.scan(j.rel, j.d)
+				j.done <- s.scan(j.rel, j.d, ioSem)
 			}
 		})
 	}
-	var window []chan *grepFile
-	// take consumes the oldest result still waiting.
+	head, count := 0, 0
 	take := func() error {
-		f := <-window[0]
-		window = window[1:]
+		f := <-ring[head]
+		head = (head + 1) % winCap
+		count--
 		err := consume(f)
 		s.release(f)
 		return err
 	}
 	err := walk(func(rel string, d fs.DirEntry) error {
-		done := make(chan *grepFile, 1)
-		jobs <- job{rel, d, done}
-		if window = append(window, done); len(window) < 4*workers {
+		slot := (head + count) % winCap
+		count++
+		jobs <- job{rel, d, ring[slot]}
+		if count < winCap {
 			return nil
 		}
 		return take()
 	})
-	for err == nil && len(window) > 0 {
+	for err == nil && count > 0 {
 		err = take()
 	}
 	// Whatever is still in flight is finished and dropped.
 	stopped.Store(true)
 	close(jobs)
 	wg.Wait()
-	for _, done := range window {
-		s.release(<-done)
+	for count > 0 {
+		s.release(<-ring[head])
+		head = (head + 1) % winCap
+		count--
 	}
 	return err
 }
 
 // literal is text that every match of a pattern contains.
 type literal struct {
-	text []byte // lower case when fold is set
+	text    []byte // lower case when fold is set
+	firstLo byte
+	firstHi byte
 	// fold says the text matches whatever its letters' case.
 	fold bool
+	// noAnchor says the parsed pattern has no line/text anchors (^, $, \A, \z),
+	// so a whole-buffer negative regexp match rules out every line.
+	noAnchor bool
+	// exact says the entire pattern is this single-line literal (no '\n' or
+	// '\r'), so finding it proves the line matches without running s.re.
+	exact bool
 }
 
 // The two characters outside ASCII that match an ASCII letter when case is
@@ -230,21 +339,35 @@ func (l literal) index(data []byte) int {
 	if !l.fold {
 		return bytes.Index(data, l.text)
 	}
-	// Candidates are found by the literal's first byte in either case, and
-	// the rest compared letter by letter.
-	first := l.text[0]
-	either := string([]byte{first, upperASCII(first)})
-	for off := 0; ; {
-		i := bytes.IndexAny(data[off:], either)
-		if i < 0 || off+i+len(l.text) > len(data) {
-			return -1
-		}
-		i += off
-		if equalFoldASCII(data[i:i+len(l.text)], l.text) {
-			return i
-		}
-		off = i + 1
+	n := len(l.text)
+	if n > len(data) {
+		return -1
 	}
+	lo, hi := l.firstLo, l.firstHi
+	if lo == hi {
+		for off := 0; off+n <= len(data); {
+			i := bytes.IndexByte(data[off:], lo)
+			if i < 0 || off+i+n > len(data) {
+				return -1
+			}
+			i += off
+			if equalFoldASCII(data[i:i+n], l.text) {
+				return i
+			}
+			off = i + 1
+		}
+		return -1
+	}
+	limit := len(data) - n + 1
+	for i := 0; i < limit; i++ {
+		b := data[i]
+		if b == lo || b == hi {
+			if equalFoldASCII(data[i:i+n], l.text) {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func upperASCII(b byte) byte {
@@ -269,13 +392,7 @@ func equalFoldASCII(s, lower []byte) bool {
 }
 
 // requiredLiteral returns the longest text that every match of expr must
-// contain, or none. It reads the pattern's syntax tree: a literal is
-// required where it stands, a sequence requires what any of its parts does,
-// and a group or a repetition of at least once requires what its body does.
-// An alternative or anything optional requires nothing.
-//
-// A literal that ignores case is used only if it is ASCII, where ignoring
-// case is a matter of twenty-six letters (and see kelvinSign).
+// contain, or none. It also records whether expr has no line/text anchors.
 func requiredLiteral(expr string) literal {
 	re, err := syntax.Parse(expr, syntax.Perl)
 	if err != nil {
@@ -309,5 +426,36 @@ func requiredLiteral(expr string) literal {
 		}
 	}
 	walk(re)
+	if len(best.text) > 0 && best.fold {
+		best.firstLo = best.text[0]
+		best.firstHi = upperASCII(best.firstLo)
+	}
+	var hasAnchor func(*syntax.Regexp) bool
+	hasAnchor = func(re *syntax.Regexp) bool {
+		switch re.Op {
+		case syntax.OpBeginLine, syntax.OpEndLine, syntax.OpBeginText, syntax.OpEndText:
+			return true
+		}
+		for _, sub := range re.Sub {
+			if hasAnchor(sub) {
+				return true
+			}
+		}
+		return false
+	}
+	best.noAnchor = !hasAnchor(re)
+	// Unwrap any outer capturing groups to check if the entire pattern is a
+	// single-line literal.
+	core := re
+	for core.Op == syntax.OpCapture && len(core.Sub) == 1 {
+		core = core.Sub[0]
+	}
+	if core.Op == syntax.OpLiteral && len(best.text) > 0 &&
+		bytes.IndexByte(best.text, '\n') < 0 && bytes.IndexByte(best.text, '\r') < 0 {
+		// Verify best.text is the whole literal (not skipped due to non-ASCII fold).
+		if !best.fold || len([]byte(string(core.Rune))) == len(best.text) {
+			best.exact = true
+		}
+	}
 	return best
 }

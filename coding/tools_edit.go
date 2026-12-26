@@ -135,10 +135,16 @@ func parseEdits(args map[string]any) ([]edit, error) {
 }
 
 func normalizeLF(s string) string {
+	if strings.IndexByte(s, '\r') < 0 {
+		return s
+	}
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
 
 func detectLineEnding(s string) string {
+	if strings.IndexByte(s, '\r') < 0 {
+		return "\n"
+	}
 	crlf, lf := strings.Index(s, "\r\n"), strings.Index(s, "\n")
 	if lf == -1 || crlf == -1 || crlf > lf {
 		return "\n"
@@ -208,9 +214,9 @@ func ApplyEdits(content string, edits []edit, path string) (out string, applied 
 			continue
 		}
 		seen[key] = i
-		n := strings.Count(content, old)
+		first := strings.Index(content, old)
 		if old == newText {
-			if n > 0 {
+			if first >= 0 {
 				notes = append(notes, fmt.Sprintf("%s has the same oldText and newText, so it changed nothing", name(i)))
 				continue
 			}
@@ -229,21 +235,22 @@ func ApplyEdits(content string, edits []edit, path string) (out string, applied 
 				}
 			}
 		}
-		switch {
-		case n > 0 && e.replaceAll:
-			applied++
-			for _, off := range allOffsets(content, old) {
-				spans = append(spans, span{off, off + len(old), newText, i})
+		if first >= 0 {
+			if e.replaceAll {
+				applied++
+				for _, off := range allOffsets(content, old) {
+					spans = append(spans, span{off, off + len(old), newText, i})
+				}
+				continue
 			}
-			continue
-		case n == 1:
-			applied++
-			start := strings.Index(content, old)
-			spans = append(spans, span{start, start + len(old), newText, i})
-			continue
-		case n > 1:
-			lineList, snippets := formatMatches(content, allOffsets(content, old))
-			errs = append(errs, fmt.Sprintf("Found %d occurrences of %s in %s (%s). Each oldText must be unique: add surrounding context, or set replaceAll to change every occurrence.\n%s", n, name(i), path, lineList, snippets))
+			if strings.Index(content[first+len(old):], old) < 0 {
+				applied++
+				spans = append(spans, span{first, first + len(old), newText, i})
+				continue
+			}
+			offsets := allOffsets(content, old)
+			lineList, snippets := formatMatches(content, offsets)
+			errs = append(errs, fmt.Sprintf("Found %d occurrences of %s in %s (%s). Each oldText must be unique: add surrounding context, or set replaceAll to change every occurrence.\n%s", len(offsets), name(i), path, lineList, snippets))
 			continue
 		}
 		if start, end, count, offsets := looseIndex(content, old); count == 1 {
@@ -314,6 +321,7 @@ func ApplyEdits(content string, edits []edit, path string) (out string, applied 
 		}
 	}
 	var b strings.Builder
+	b.Grow(len(content))
 	prev := 0
 	for _, s := range spans {
 		b.WriteString(content[prev:s.start])

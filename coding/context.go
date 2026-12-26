@@ -255,6 +255,29 @@ func sameMessage(a, b agent.Message) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
+	switch x := a.(type) {
+	case *agent.UserMessage:
+		y, ok := b.(*agent.UserMessage)
+		return ok && x == y
+	case *agent.AssistantMessage:
+		y, ok := b.(*agent.AssistantMessage)
+		return ok && x == y
+	case *agent.ToolResultMessage:
+		y, ok := b.(*agent.ToolResultMessage)
+		return ok && x == y
+	case *agent.BashExecutionMessage:
+		y, ok := b.(*agent.BashExecutionMessage)
+		return ok && x == y
+	case *agent.CustomMessage:
+		y, ok := b.(*agent.CustomMessage)
+		return ok && x == y
+	case *agent.BranchSummaryMessage:
+		y, ok := b.(*agent.BranchSummaryMessage)
+		return ok && x == y
+	case *agent.CompactionSummaryMessage:
+		y, ok := b.(*agent.CompactionSummaryMessage)
+		return ok && x == y
+	}
 	aValue, bValue := reflect.ValueOf(a), reflect.ValueOf(b)
 	return aValue.Type() == bValue.Type() && aValue.Kind() == reflect.Pointer && aValue.Pointer() == bValue.Pointer()
 }
@@ -293,9 +316,11 @@ func trimToolResultsWithSizes(messages []agent.Message, results []toolResultSize
 	before = total
 
 	visible := total
-	for _, size := range results {
-		if trimmed[size.index] {
-			visible -= size.bytes - len(trimMarker(messages[size.index].(*agent.ToolResultMessage), size))
+	if len(trimmed) > 0 {
+		for _, size := range results {
+			if trimmed[size.index] {
+				visible -= size.bytes - len(trimMarker(messages[size.index].(*agent.ToolResultMessage), size))
+			}
 		}
 	}
 	if visible > budget {
@@ -314,6 +339,9 @@ func trimToolResultsWithSizes(messages []agent.Message, results []toolResultSize
 			visible -= size.bytes - len(marker)
 			fresh++
 		}
+	}
+	if len(trimmed) == 0 {
+		return messages, 0, 0, before, before
 	}
 
 	for _, size := range results {
