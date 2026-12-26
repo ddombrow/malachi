@@ -124,7 +124,8 @@ type SandboxGrants struct {
 func (st SandboxState) Grants() SandboxGrants {
 	base := sandbox.Build(sandbox.Config{})
 	var g SandboxGrants
-	g.Read, g.BuiltinRead = splitBuiltin(existing(st.Readable), base.Readable)
+	// Plan mode reads the default writable directories without writing them.
+	g.Read, g.BuiltinRead = splitBuiltin(existing(st.Readable), slices.Concat(base.Readable, base.Writable))
 	g.Write, g.BuiltinWrite = splitBuiltin(existing(st.Writable), base.Writable)
 	return g
 }

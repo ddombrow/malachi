@@ -692,3 +692,16 @@ func TestPlanModeReadsTheCaches(t *testing.T) {
 		t.Error("plan mode reads more than the normal policy does")
 	}
 }
+
+// The caches plan mode reads are defaults like any other, not directories
+// the user granted.
+func TestPlanModeGrantsShowNoCaches(t *testing.T) {
+	cwd := sandbox.Canonical(t.TempDir())
+	normal := sandbox.Build(sandbox.Config{Cwd: cwd})
+	g := SandboxState{Policy: planPolicy(normal, "/nonexistent/tmp", []string{cwd})}.Grants()
+	for _, r := range g.Read {
+		if r != cwd {
+			t.Errorf("%s is shown as granted", r)
+		}
+	}
+}
