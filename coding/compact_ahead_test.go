@@ -483,3 +483,27 @@ func TestSummaryOfNothingIsRefused(t *testing.T) {
 		t.Fatalf("%d requests", len(p.Requests))
 	}
 }
+
+// One huge message, once clipped, takes the request far below several of the
+// shares; each retry must still send less than the last.
+func TestEachShortenedRequestIsSmaller(t *testing.T) {
+	p := fake.New(tooLong, tooLong, tooLong, tooLong, tooLong, tooLong, tooLong)
+	s := newTestSession(t, 1_000_000, p)
+	msgs := longTranscript(30)
+	msgs[0] = agent.NewUserText(strings.Repeat("x", 2_000_000))
+	seedHistory(t, s, msgs)
+	if _, err := s.Summarize(context.Background(), "", nil); err == nil {
+		t.Fatal("every request was rejected")
+	}
+	if len(p.Requests) != 1+len(summaryShrinkShares) {
+		t.Fatalf("%d requests", len(p.Requests))
+	}
+	last := 1 << 30
+	for i, r := range p.Requests {
+		n := len(agent.MessageText(r.Messages[0]))
+		if n >= last {
+			t.Errorf("request %d has %d bytes, after one of %d", i, n, last)
+		}
+		last = n
+	}
+}

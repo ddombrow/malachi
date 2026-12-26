@@ -264,7 +264,10 @@ func (s *Session) writeSummary(ctx context.Context, plan compactionPlan, instruc
 		if errors.As(err, &failed) && failed.kind == agent.ErrorContextLimit && len(shares) > 0 {
 			// Too long for the model that is to shorten it: the history gives
 			// way, oldest first.
-			entries, cut = shrinkEntries(all, int(float64(whole)*shares[0]))
+			// Less than was just rejected, too: clipping one huge message can
+			// take it far below several of the shares at once.
+			limit := min(float64(whole)*shares[0], float64(entriesBytes(entries))*summaryShrinkShares[0])
+			entries, cut = shrinkEntries(all, int(limit))
 			shares = shares[1:]
 			if n := len(entries); n == 0 || entries[n-1].role == omittedRole {
 				return nil, err // nothing left to summarize
