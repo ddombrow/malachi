@@ -66,6 +66,7 @@ func run() int {
 		cwd         = flag.String("cwd", "", "working directory (default: current directory)")
 		listModels  = flag.Bool("list-models", false, "list the models the provider currently serves and exit (with -model-type: every keyed provider's)")
 		modelType   = flag.String("model-type", "", `with -list-models: "chat", "embedding" or "decision": list the models of that type that every provider whose key is set serves, as provider/model`)
+		listSess    = flag.Bool("list-sessions", false, "list the sessions -resume and -c can pick in the working directory (or -cwd), newest first, and exit")
 		version     = flag.Bool("version", false, "print the version and exit")
 		trustFlag   = flag.String("trust", "", `project trust for this run: "yes" to load this directory's instruction files, "no" to withhold them`)
 		networkSet  = flag.String("network", "", `"on" or "off": commands' network access in the sandbox for this run (default from settings: off)`)
@@ -200,6 +201,18 @@ func run() int {
 			fmt.Fprintln(os.Stderr, "malachi:", err)
 			return 2
 		}
+	}
+
+	if *listSess {
+		others := otherFlags("list-sessions", "cwd")
+		if len(positional) > 0 {
+			others = append(others, "a prompt")
+		}
+		if len(others) > 0 {
+			fmt.Fprintf(os.Stderr, "malachi: -list-sessions lists sessions and takes only -cwd, not %s\n", strings.Join(others, ", "))
+			return 2
+		}
+		return listSessionsRun(*cwd)
 	}
 
 	if *mode == "acp" {
