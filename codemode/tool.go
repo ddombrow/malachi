@@ -27,6 +27,11 @@ const (
 	argPreview = 200
 )
 
+// OrdinaryCallGuideline is the script tool's advice on when not to use it. A
+// host whose scripts can call a model replaces it, as code can then have
+// judgment made.
+const OrdinaryCallGuideline = "Make an ordinary tool call for a single step, to read files you need whole, or when the next step takes judgment that code cannot make."
+
 // Options configure the script tool. The zero value is usable but for
 // Engine, which is required.
 type Options struct {
@@ -143,7 +148,7 @@ func NewTool(tools []*agent.Tool, opts Options) *agent.Tool {
 		PromptGuidelines: []string{
 			"Use script when you would otherwise take in more than you need: parts of several files, the matches of a broad search that matter, the failures in a long test log. Run the calls together and return only those parts.",
 			"A script can branch on what it finds, so a step that depends on a result does not need a turn of its own.",
-			"Make an ordinary tool call for a single step, to read files you need whole, or when the next step takes judgment that code cannot make.",
+			OrdinaryCallGuideline,
 		},
 		Parameters: map[string]any{
 			"type": "object",

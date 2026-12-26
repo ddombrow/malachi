@@ -14,6 +14,7 @@ import (
 	"github.com/ddombrow/malachi/ai"
 	"github.com/ddombrow/malachi/ai/fake"
 	"github.com/ddombrow/malachi/ai/openai"
+	"github.com/ddombrow/malachi/codemode"
 )
 
 // llmAnswer is a reply that gives args through the answer tool.
@@ -247,6 +248,33 @@ func TestToolListDecidesLLM(t *testing.T) {
 		}
 		if slices.Contains(s.ToolNames(), llmToolName) {
 			t.Error("offered directly")
+		}
+	}
+}
+
+// Where scripts can call a model, judging a lot of text is work for a
+// script. Where they cannot, it is still the model's own.
+func TestLLMChangesTheAdviceOnScripts(t *testing.T) {
+	with := []string{readSeveralWithLLM, ordinaryCallWithLLM, llmGuideline}
+	without := []string{readSeveralWithScripts, codemode.OrdinaryCallGuideline}
+	for _, tc := range []struct {
+		tools      []string
+		has, lacks []string
+	}{
+		{nil, with, without},
+		{[]string{"read", "glob", "llm"}, with, without},
+		{[]string{"read", "glob"}, without, with},
+	} {
+		s, _ := openAsking(t, Options{Tools: tc.tools})
+		for _, g := range tc.has {
+			if !strings.Contains(s.system, g) {
+				t.Errorf("tools %v: the prompt lacks %q", tc.tools, g)
+			}
+		}
+		for _, g := range tc.lacks {
+			if strings.Contains(s.system, g) {
+				t.Errorf("tools %v: the prompt has %q", tc.tools, g)
+			}
 		}
 	}
 }

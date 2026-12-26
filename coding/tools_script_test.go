@@ -311,7 +311,7 @@ func TestCodeModeChangesWhatIsSent(t *testing.T) {
 	if !strings.Contains(tool(on, "edit").Description, "details {edits, first_changed_line, patch, path}") {
 		t.Errorf("edit's note lacks its details fields:\n%s", tool(on, "edit").Description)
 	}
-	if strings.Contains(on.System, readSeveral) || !strings.Contains(on.System, readSeveralWithScripts) ||
+	if strings.Contains(on.System, readSeveral) || !strings.Contains(on.System, readSeveralWithLLM) ||
 		!strings.Contains(on.System, "Use script when you would otherwise take in more than you need") {
 		t.Errorf("code mode on: the prompt's advice does not allow for scripts:\n%s", on.System)
 	}

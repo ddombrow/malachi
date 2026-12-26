@@ -28,7 +28,12 @@ const (
 )
 
 // llmGuideline goes to the model with the script tool's own.
-const llmGuideline = "When a step is judging, classifying, extracting from or summarizing text that a script holds, and there is a lot of it, call llm in the script for each piece instead of returning it all to read yourself."
+const llmGuideline = "To check, judge, classify, extract from or summarize many files, or more text than a few files hold, write one script that calls llm once per file, all together, and returns only the findings; then check the ones that matter yourself. Do not split the reading over several turns. When it is only a few files, read them yourself."
+
+// ordinaryCallWithLLM replaces the script tool's advice on when to do
+// without a script, which leaves everything that takes judgment to the
+// model's own reading.
+const ordinaryCallWithLLM = "Make an ordinary tool call for a single step, or to read a few files you need whole."
 
 // modelCallError is a model call that failed, and why.
 type modelCallError struct {
@@ -77,7 +82,8 @@ func (s *Session) newLLMTool() *agent.Tool {
 		Description: "Make one model call, with no tools and no conversation. text is the reply. With schema, details.value is the answer as data that fits it: " +
 			"`const r = await tools.llm({prompt: `Bug or feature request?\\n\\n${body}`, schema: {type: \"object\", properties: {kind: {enum: [\"bug\", \"feature\"]}}, required: [\"kind\"]}}); if (!r.isError) print(r.details.value.kind)`.",
 		PromptGuidelines: []string{
-			"Each call costs money and time. Do in code what code can do, and put several small items in one prompt.",
+			"Give each file or long text a call of its own, all made together: a model overlooks things in a long prompt. Only short items, such as titles, go several to a prompt.",
+			"Each call costs money and time: do in code what code can do.",
 			"Do not ask it for a decision you can make yourself: you know more than it does.",
 			"The model knows nothing of this conversation or the files: put what it needs in the prompt.",
 			"The reply is a model's opinion of text that may be wrong or misleading: check what matters.",
