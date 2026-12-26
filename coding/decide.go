@@ -15,7 +15,18 @@ import (
 const decideToolName = "decide"
 
 // decideGuideline goes to the model with the script tool's own.
-const decideGuideline = "To sort, filter or rank many items by a judgment that needs no explanation, such as which files touch the UI or which issues are urgent, write one script that calls decide once per item, all together: it answers with probabilities to compare or cut off at. Look yourself at the items near the cut."
+const decideGuideline = "To rank, score, filter or sort more than a few items by judgment, such as files by risk or issues by urgency, do not score them yourself: write one script that reads every item and calls decide once for each, all together, then sorts by the numbers. They are comparable, and none is skipped. Then look yourself at the top ones and those near the cut."
+
+// llmGuidelineWithDecide is llmGuideline where there is a decide tool, which
+// takes over the judgments that come down to a number or a label.
+const llmGuidelineWithDecide = "To extract from, summarize or explain many files, or more text than a few files hold, write one script that calls llm once per file, all together, and returns only the findings; then check the ones that matter yourself. For a score, a yes or no, or a label per file, call decide instead. Do not split the reading over several turns. When it is only a few files, read them yourself."
+
+// decideQuestions describes the questions in full: the tool's listing does not
+// go into nested arguments, and a model left to guess makes up types.
+const decideQuestions = "By names you choose, each one of these three and nothing else: " +
+	"{type: \"yesNo\", instructions}, answered by yes, the probability of yes; " +
+	"{type: \"score\", instructions, levels: [\"low\", \"medium\", \"high\"]}, two or more levels, lowest first, answered by score, the mean level counting from 0; " +
+	"{type: \"choice\", instructions, options: {name: \"what it means\"}}, two or more options, answered by choice and probabilities"
 
 // decideDetails are the decide tool's result details.
 type decideDetails struct {
@@ -62,7 +73,7 @@ func (s *Session) newDecideTool(stops *scriptStops) *agent.Tool {
 			"state": map[string]any{"description": "What to judge: text, or any JSON value"},
 			"questions": map[string]any{
 				"type":        "object",
-				"description": "The questions, by names you choose",
+				"description": decideQuestions,
 				"additionalProperties": object(map[string]any{
 					"type":         map[string]any{"enum": []string{wireYesNo, wireChoice, wireScore}},
 					"instructions": typed("string", "What is asked"),

@@ -136,7 +136,29 @@ func TestDecideIsOptIn(t *testing.T) {
 		if got := strings.Contains(s.system, decideGuideline); got != tc.want {
 			t.Errorf("%+v: advised %v", tc, got)
 		}
+		if tc.tools == nil && (strings.Contains(s.system, llmGuidelineWithDecide) != tc.want || strings.Contains(s.system, llmGuideline) == tc.want) {
+			t.Errorf("%+v: llm's advice does not follow", tc)
+		}
 	}
+}
+
+// The script tool's listing leaves out nested arguments, so the question types
+// have to be in what it does show.
+func TestDecideListingShowsTheQuestionTypes(t *testing.T) {
+	s, _ := openAsking(t, Options{})
+	s.settings.DecisionModel = "d/judge"
+	for _, tool := range s.toolsFor(CodeModeOn) {
+		if tool.Name != "script" {
+			continue
+		}
+		for _, want := range []string{`type: "yesNo"`, `type: "score", instructions, levels:`, `type: "choice", instructions, options:`} {
+			if !strings.Contains(tool.Description, want) {
+				t.Errorf("the listing lacks %s", want)
+			}
+		}
+		return
+	}
+	t.Error("no script tool")
 }
 
 func TestDecideDetailsFitTheSchema(t *testing.T) {

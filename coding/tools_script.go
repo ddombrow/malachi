@@ -109,17 +109,22 @@ func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagno
 	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == "git" }) {
 		script.PromptGuidelines = append(script.PromptGuidelines, gitGuideline)
 	}
+	decide := slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == decideToolName })
+	if decide {
+		script.PromptGuidelines = append(script.PromptGuidelines, decideGuideline)
+	}
 	if llm {
 		if i := slices.Index(script.PromptGuidelines, codemode.OrdinaryCallGuideline); i >= 0 {
 			script.PromptGuidelines[i] = ordinaryCallWithLLM
 		}
-		script.PromptGuidelines = append(script.PromptGuidelines, llmGuideline)
+		advice := llmGuideline
+		if decide {
+			advice = llmGuidelineWithDecide
+		}
+		script.PromptGuidelines = append(script.PromptGuidelines, advice)
 	}
 	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == agentToolName }) {
 		script.PromptGuidelines = append(script.PromptGuidelines, subagentGuideline)
-	}
-	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == decideToolName }) {
-		script.PromptGuidelines = append(script.PromptGuidelines, decideGuideline)
 	}
 	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == questionToolName }) {
 		script.PromptGuidelines = append(script.PromptGuidelines, questionGuideline)
