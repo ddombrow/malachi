@@ -75,20 +75,56 @@ func (s *scroller) View() string {
 	if s.width <= 0 || s.height <= 0 {
 		return ""
 	}
-	rows := make([]string, s.height)
+	var b strings.Builder
+	b.Grow(s.height * (s.width + 16))
 	total := s.TotalLineCount()
-	for i := range rows {
+	for i := range s.height {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
 		var line string
 		if n := s.yOffset + i; n < total {
-			// A tab has no fixed width, so it would break the padding.
-			line = strings.ReplaceAll(s.Line(n), "\t", "    ")
+			line = s.Line(n)
+			if strings.IndexByte(line, '\t') >= 0 {
+				// A tab has no fixed width, so it would break the padding.
+				line = strings.ReplaceAll(line, "\t", "    ")
+			}
 		}
-		w := ansi.StringWidth(line)
+		w := fastANSIWidth(line)
 		if w > s.width {
 			line = ansi.Cut(line, 0, s.width)
-			w = ansi.StringWidth(line)
+			w = fastANSIWidth(line)
 		}
-		rows[i] = line + strings.Repeat(" ", max(0, s.width-w))
+		b.WriteString(line)
+		if pad := s.width - w; pad > 0 {
+			writeSpaces(&b, pad)
+		}
 	}
-	return strings.Join(rows, "\n")
+	return b.String()
+}
+
+// fastANSIWidth computes the display width of s without invoking the Unicode
+// grapheme iterator when s contains only printable ASCII and CSI SGR escapes.
+func fastANSIWidth(s string) int {
+	w := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < 0x7f {
+			w++
+			i++
+			continue
+		}
+		if c == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+				j++
+			}
+			if j < len(s) {
+				i = j + 1
+				continue
+			}
+		}
+		return ansi.StringWidth(s)
+	}
+	return w
 }

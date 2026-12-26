@@ -869,10 +869,13 @@ func (m *model) View() tea.View {
 	if m.quitting && !m.busy() {
 		return v
 	}
-	top := m.r.st.dim.Render(strings.Repeat(highRule, max(1, m.width)))
-	// The underline hugs the bottom of the input's row, separating it from
-	// the status bar below.
-	lower := m.r.st.dim.Render(strings.Repeat(lowRule, max(1, m.width)))
+	w := max(1, m.width)
+	if m.r.ruleWidth != w {
+		m.r.ruleWidth = w
+		m.r.topRule = m.r.st.dim.Render(strings.Repeat(highRule, w))
+		m.r.lowRule = m.r.st.dim.Render(strings.Repeat(lowRule, w))
+	}
+	top, lower := m.r.topRule, m.r.lowRule
 	input := m.input.View()
 	if m.picker != nil {
 		input = m.picker.view(m.r.st, m.spin.View(), max(1, m.width-1), m.bottomHeight(m.height-m.chrome-1))

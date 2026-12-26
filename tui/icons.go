@@ -113,22 +113,63 @@ const iconGap = "  "
 // every icon is as wide as it measures.
 func iconGapFor(string) string { return iconGap }
 
+var iconSetWidths = func() map[string]map[string]int {
+	out := make(map[string]map[string]int, len(iconSets))
+	for name, set := range iconSets {
+		ws := make(map[string]int, len(set))
+		for k, glyph := range set {
+			ws[k] = lipgloss.Width(glyph) + len(iconGap)
+		}
+		out[name] = ws
+	}
+	return out
+}()
+
+func iconWidths(name string) map[string]int {
+	if ws, ok := iconSetWidths[name]; ok {
+		return ws
+	}
+	return iconSetWidths["emoji"]
+}
+
 func (r *renderer) gutter(kind string, style lipgloss.Style, body string) string {
 	glyph := r.icons[kind]
 	gap := iconGapFor(kind)
-	pad := strings.Repeat(" ", lipgloss.Width(glyph)+lipgloss.Width(gap))
-	lines := strings.Split(body, "\n")
-	for i, l := range lines {
-		if i == 0 {
-			lines[i] = style.Render(glyph) + gap + l
-		} else if l != "" {
-			lines[i] = pad + l
-		}
+	pad := spaces(r.gutterWidth(kind))
+	prefix := style.Render(glyph) + gap
+	nl := strings.IndexByte(body, '\n')
+	if nl < 0 {
+		return prefix + body
 	}
-	return strings.Join(lines, "\n")
+	var b strings.Builder
+	b.Grow(len(prefix) + len(body) + (strings.Count(body, "\n") * len(pad)))
+	b.WriteString(prefix)
+	b.WriteString(body[:nl])
+	for pos := nl + 1; ; {
+		b.WriteByte('\n')
+		next := strings.IndexByte(body[pos:], '\n')
+		var ln string
+		if next < 0 {
+			ln = body[pos:]
+		} else {
+			ln = body[pos : pos+next]
+		}
+		if ln != "" {
+			b.WriteString(pad)
+			b.WriteString(ln)
+		}
+		if next < 0 {
+			break
+		}
+		pos += next + 1
+	}
+	return b.String()
 }
 
 // gutterWidth is how far gutter() indents continuation lines for kind.
 func (r *renderer) gutterWidth(kind string) int {
+	if w, ok := r.iconW[kind]; ok {
+		return w
+	}
 	return lipgloss.Width(r.icons[kind]) + lipgloss.Width(iconGapFor(kind))
 }

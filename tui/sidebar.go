@@ -44,6 +44,24 @@ type sidebarState struct {
 	mcp     coding.MCPState
 	jobs    []coding.JobState
 	goal    coding.GoalState
+	gen     uint64 // bumped whenever any field above changes
+	// Cached rendered sidebar lines for the last frame.
+	cacheKey sidebarCacheKey
+	cache    []string
+}
+
+type sidebarCacheKey struct {
+	r          *renderer
+	height     int
+	gen        uint64
+	planMode   bool
+	codeMode   coding.CodeModeState
+	trustDec   coding.TrustDecision
+	trustSrc   string
+	trustPend  bool
+	trustFiles int
+	trustChg   int
+	trustInh   string
 }
 
 // sideRow is one row of the sidebar. A row with click set does something
@@ -55,10 +73,12 @@ type sideRow struct {
 
 func (m *model) syncSandbox(st coding.SandboxState) {
 	m.side.sandbox, m.side.grants = st, st.Grants()
+	m.side.gen++
 }
 
 func (m *model) syncGoal(st coding.GoalState) {
 	m.side.goal = st
+	m.side.gen++
 }
 
 // sidebarShown reports whether the sidebar is on screen: wanted, and the
@@ -425,14 +445,35 @@ func (m *model) sidebarRows(height int) []sideRow {
 }
 
 // sidebarLines renders the sidebar as exactly height lines, each
-// sidebarWidth columns wide.
+// sidebarWidth columns wide. Results are cached until the sidebar's inputs
+// change, so streaming tokens and keystrokes do not rebuild it every frame.
 func (m *model) sidebarLines(height int) []string {
+	t := m.s.TrustState()
+	key := sidebarCacheKey{
+		r:          m.r,
+		height:     height,
+		gen:        m.side.gen,
+		planMode:   m.s.PlanMode(),
+		codeMode:   m.s.CodeMode(),
+		trustDec:   t.Decision,
+		trustSrc:   t.Source,
+		trustPend:  t.Pending,
+		trustFiles: t.Resources.Total,
+		trustChg:   len(t.Changed),
+		trustInh:   t.InheritedFrom,
+	}
+	if m.side.cache != nil && m.side.cacheKey == key {
+		return m.side.cache
+	}
 	border := m.r.st.dim.Render(sidebarBorder)
-	var lines []string
+	lines := make([]string, 0, height)
 	for _, r := range m.sidebarRows(height) {
 		text := ansi.Truncate(r.text, sidebarInner, "…")
-		lines = append(lines, border+text+strings.Repeat(" ", max(0, sidebarInner-lipgloss.Width(text))))
+		pad := max(0, sidebarInner-fastANSIWidth(text))
+		lines = append(lines, border+text+spaces(pad))
 	}
+	m.side.cacheKey = key
+	m.side.cache = lines
 	return lines
 }
 
@@ -463,12 +504,24 @@ func (m *model) withSidebar(transcript string) string {
 		return transcript
 	}
 	// The scroller's rows are each exactly the content width already.
-	lines := strings.Split(transcript, "\n")
-	side := m.sidebarLines(len(lines))
-	for i, l := range lines {
-		lines[i] = l + side[i]
+	nLines := strings.Count(transcript, "\n") + 1
+	side := m.sidebarLines(nLines)
+	var b strings.Builder
+	b.Grow(len(transcript) + nLines*(sidebarWidth+16))
+	for i, pos := 0, 0; i < nLines; i++ {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		nl := strings.IndexByte(transcript[pos:], '\n')
+		if nl < 0 {
+			b.WriteString(transcript[pos:])
+		} else {
+			b.WriteString(transcript[pos : pos+nl])
+			pos += nl + 1
+		}
+		b.WriteString(side[i])
 	}
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 // sidebarHit reports whether a mouse position falls on the sidebar.

@@ -16,6 +16,7 @@ import (
 // each server's policy, which touches the disk.
 func (m *model) syncMCP(st coding.MCPState) {
 	m.side.mcp = st
+	m.side.gen++
 }
 
 // mcpStatus is a server's status as one short styled word or count.

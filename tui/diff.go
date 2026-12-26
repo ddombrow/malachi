@@ -197,6 +197,11 @@ type diffStyles struct {
 	addSign, delSign, num          mdStyle
 	hunk, section, file            mdStyle
 	button                         mdStyle // a file heading's [ ask ]
+	// Precomputed combinations used on every diff row.
+	addSignOnBg, delSignOnBg mdStyle
+	numOnAddBg, numOnDelBg   mdStyle
+	addBgSpace, delBgSpace   string
+	emphCache                map[emphKey]*mdStyle
 }
 
 // The dark tints are hex because the 256-color palette has no green or red
@@ -204,19 +209,27 @@ type diffStyles struct {
 // terminals without true color.
 func newDiffStyles(isDark bool) diffStyles {
 	ld := lipgloss.LightDark(isDark)
-	return diffStyles{
-		addBg:   mdStyle{bg: ld(lipgloss.Color("194"), lipgloss.Color("#13261a"))},
-		delBg:   mdStyle{bg: ld(lipgloss.Color("224"), lipgloss.Color("#2b1517"))},
-		addEmph: mdStyle{bg: ld(lipgloss.Color("157"), lipgloss.Color("#22482d"))},
-		delEmph: mdStyle{bg: ld(lipgloss.Color("217"), lipgloss.Color("#58252a"))},
-		addSign: mdStyle{fg: ld(lipgloss.Color("28"), lipgloss.Color("114"))},
-		delSign: mdStyle{fg: ld(lipgloss.Color("160"), lipgloss.Color("203"))},
-		num:     mdStyle{fg: ld(lipgloss.Color("245"), lipgloss.Color("243"))},
-		hunk:    mdStyle{fg: ld(lipgloss.Color("31"), lipgloss.Color("80"))},
-		section: mdStyle{fg: ld(lipgloss.Color("245"), lipgloss.Color("243"))},
-		file:    mdStyle{bold: true, fg: ld(lipgloss.Color("97"), lipgloss.Color("141"))},
-		button:  mdStyle{bold: true, fg: ld(lipgloss.Color("25"), lipgloss.Color("117"))},
+	ds := diffStyles{
+		addBg:   mdStyle{bg: ld(lipgloss.Color("194"), lipgloss.Color("#13261a"))}.compiled(),
+		delBg:   mdStyle{bg: ld(lipgloss.Color("224"), lipgloss.Color("#2b1517"))}.compiled(),
+		addEmph: mdStyle{bg: ld(lipgloss.Color("157"), lipgloss.Color("#22482d"))}.compiled(),
+		delEmph: mdStyle{bg: ld(lipgloss.Color("217"), lipgloss.Color("#58252a"))}.compiled(),
+		addSign: mdStyle{fg: ld(lipgloss.Color("28"), lipgloss.Color("114"))}.compiled(),
+		delSign: mdStyle{fg: ld(lipgloss.Color("160"), lipgloss.Color("203"))}.compiled(),
+		num:     mdStyle{fg: ld(lipgloss.Color("245"), lipgloss.Color("243"))}.compiled(),
+		hunk:    mdStyle{fg: ld(lipgloss.Color("31"), lipgloss.Color("80"))}.compiled(),
+		section: mdStyle{fg: ld(lipgloss.Color("245"), lipgloss.Color("243"))}.compiled(),
+		file:    mdStyle{bold: true, fg: ld(lipgloss.Color("97"), lipgloss.Color("141"))}.compiled(),
+		button:  mdStyle{bold: true, fg: ld(lipgloss.Color("25"), lipgloss.Color("117"))}.compiled(),
 	}
+	ds.addSignOnBg = ds.addSign.on(ds.addBg)
+	ds.delSignOnBg = ds.delSign.on(ds.delBg)
+	ds.numOnAddBg = ds.num.on(ds.addBg)
+	ds.numOnDelBg = ds.num.on(ds.delBg)
+	ds.addBgSpace = ds.addBg.render(" ")
+	ds.delBgSpace = ds.delBg.render(" ")
+	ds.emphCache = map[emphKey]*mdStyle{}
+	return ds
 }
 
 // diffOpts is how a diff is drawn.
@@ -391,7 +404,10 @@ func (r *renderer) hunkCells(h *diffHunk, lang string) [][]cell {
 	}
 	// A run of removed lines followed by a run of added ones is a change:
 	// pair them in order.
-	emph := map[emphKey]*mdStyle{}
+	emph := r.ds.emphCache
+	if emph == nil {
+		emph = map[emphKey]*mdStyle{}
+	}
 	for i := 0; i < len(h.lines); {
 		if h.lines[i].kind != '-' {
 			i++
@@ -494,6 +510,16 @@ type diffToken struct {
 
 func diffTokens(cs []cell) []diffToken {
 	class := func(g string) int {
+		if len(g) == 1 && g[0] < 0x80 {
+			c := g[0]
+			switch {
+			case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+				return 1
+			case c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'):
+				return 2
+			}
+			return 3
+		}
 		r, _ := utf8.DecodeRuneInString(g)
 		switch {
 		case unicode.IsSpace(r):
@@ -503,45 +529,70 @@ func diffTokens(cs []cell) []diffToken {
 		}
 		return 3
 	}
-	var toks []diffToken
+	toks := make([]diffToken, 0, len(cs)/2+1)
 	for i := 0; i < len(cs); {
 		c := class(cs[i].g)
 		j := i + 1
 		for c != 3 && j < len(cs) && class(cs[j].g) == c {
 			j++
 		}
-		var b strings.Builder
-		for _, x := range cs[i:j] {
-			b.WriteString(x.g)
+		var text string
+		if j == i+1 {
+			text = cs[i].g
+		} else {
+			var b strings.Builder
+			b.Grow(j - i)
+			for _, x := range cs[i:j] {
+				b.WriteString(x.g)
+			}
+			text = b.String()
 		}
-		toks = append(toks, diffToken{text: b.String(), start: i, end: j, space: c == 1})
+		toks = append(toks, diffToken{text: text, start: i, end: j, space: c == 1})
 		i = j
 	}
 	return toks
 }
 
 // lcsTokens marks the tokens of a and b that are in their longest common
-// subsequence.
+// subsequence. Trimming the common prefix and suffix first keeps the DP
+// table tiny for the usual single-line edit.
 func lcsTokens(a, b []diffToken) (keepA, keepB []bool) {
-	n, m := len(a), len(b)
+	keepA, keepB = make([]bool, len(a)), make([]bool, len(b))
+	pre := 0
+	for pre < len(a) && pre < len(b) && a[pre].text == b[pre].text {
+		keepA[pre], keepB[pre] = true, true
+		pre++
+	}
+	suf := 0
+	for suf < len(a)-pre && suf < len(b)-pre && a[len(a)-1-suf].text == b[len(b)-1-suf].text {
+		keepA[len(a)-1-suf], keepB[len(b)-1-suf] = true, true
+		suf++
+	}
+	ma, mb := a[pre:len(a)-suf], b[pre:len(b)-suf]
+	n, m := len(ma), len(mb)
+	if n == 0 || m == 0 {
+		return keepA, keepB
+	}
 	t := make([]int, (n+1)*(m+1))
-	at := func(i, j int) *int { return &t[i*(m+1)+j] }
+	stride := m + 1
 	for i := n - 1; i >= 0; i-- {
+		ai := ma[i].text
+		row := i * stride
+		nextRow := row + stride
 		for j := m - 1; j >= 0; j-- {
-			if a[i].text == b[j].text {
-				*at(i, j) = *at(i+1, j+1) + 1
+			if ai == mb[j].text {
+				t[row+j] = t[nextRow+j+1] + 1
 			} else {
-				*at(i, j) = max(*at(i+1, j), *at(i, j+1))
+				t[row+j] = max(t[nextRow+j], t[row+j+1])
 			}
 		}
 	}
-	keepA, keepB = make([]bool, n), make([]bool, m)
 	for i, j := 0, 0; i < n && j < m; {
 		switch {
-		case a[i].text == b[j].text:
-			keepA[i], keepB[j] = true, true
+		case ma[i].text == mb[j].text:
+			keepA[pre+i], keepB[pre+j] = true, true
 			i, j = i+1, j+1
-		case *at(i+1, j) >= *at(i, j+1):
+		case t[(i+1)*stride+j] >= t[i*stride+j+1]:
 			i++
 		default:
 			j++
@@ -555,41 +606,83 @@ func lcsTokens(a, b []diffToken) (keepA, keepB []bool) {
 // wrapping, several.
 func (r *renderer) diffRows(l diffLine, cs []cell, numW, width int, wrap bool) []string {
 	ds := &r.ds
-	var bg, sign mdStyle
+	var bg, sign, numStyle mdStyle
+	bgSpace := " "
 	num := l.new
 	switch l.kind {
 	case '+':
-		bg, sign = ds.addBg, ds.addSign.on(ds.addBg)
+		bg, sign, numStyle, bgSpace = ds.addBg, ds.addSignOnBg, ds.numOnAddBg, ds.addBgSpace
 	case '-':
-		bg, sign, num = ds.delBg, ds.delSign.on(ds.delBg), l.old
+		bg, sign, numStyle, bgSpace, num = ds.delBg, ds.delSignOnBg, ds.numOnDelBg, ds.delBgSpace, l.old
+	default:
+		numStyle = ds.num
 	}
 	gutterW := numW + 3 // "12 + "
 	codeW := max(1, width-gutterW)
+	csW := cellsWidth(cs)
 	var lines [][]cell
+	singleLine := false
 	switch {
-	case cellsWidth(cs) <= codeW:
+	case csW <= codeW:
 		lines = [][]cell{cs}
+		singleLine = true
 	case wrap:
 		lines = hardWrapCells(cs, codeW)
 	default:
 		lines = [][]cell{append(cutCells(cs, codeW-1), cell{g: "…", w: 1, st: &ds.num})}
 	}
 	rows := make([]string, len(lines))
+	numSeq := numStyle.openSeq()
+	signSeq := sign.openSeq()
+	bgSeq := bg.openSeq()
+	var numBuf [24]byte
 	for i, line := range lines {
-		n := strings.Repeat(" ", numW)
+		var b strings.Builder
+		b.Grow(width + 64)
+		if numSeq != "" {
+			b.WriteString(numSeq)
+		}
 		if i == 0 {
-			n = fmt.Sprintf("%*d", numW, num)
+			digits := strconv.AppendInt(numBuf[:0], int64(num), 10)
+			writeSpaces(&b, numW-len(digits))
+			b.Write(digits)
+		} else {
+			writeSpaces(&b, numW)
 		}
-		s := " "
+		b.WriteByte(' ')
+		if numSeq != "" {
+			b.WriteString("\x1b[m")
+		}
+		s := byte(' ')
 		if i == 0 && l.kind != ' ' {
-			s = string(l.kind)
+			s = l.kind
 		}
-		row := ds.num.on(bg).render(n+" ") + sign.render(s) + bg.render(" ") + renderCells(line, bg)
+		if signSeq != "" {
+			b.WriteString(signSeq)
+			b.WriteByte(s)
+			b.WriteString("\x1b[m")
+		} else {
+			b.WriteByte(s)
+		}
+		b.WriteString(bgSpace)
+		writeCells(&b, line, bg)
 		if l.kind != ' ' {
 			// A tinted row runs the full width, so a change reads as a band.
-			row += bg.render(strings.Repeat(" ", max(0, codeW-cellsWidth(line))))
+			lw := csW
+			if !singleLine {
+				lw = cellsWidth(line)
+			}
+			if pad := codeW - lw; pad > 0 {
+				if bgSeq != "" {
+					b.WriteString(bgSeq)
+					writeSpaces(&b, pad)
+					b.WriteString("\x1b[m")
+				} else {
+					writeSpaces(&b, pad)
+				}
+			}
 		}
-		rows[i] = row
+		rows[i] = b.String()
 	}
 	return rows
 }

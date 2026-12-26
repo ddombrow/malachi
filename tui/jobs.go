@@ -14,6 +14,7 @@ const maxSidebarJobs = 6
 
 func (m *model) syncJobs(jobs []coding.JobState) {
 	m.side.jobs = jobs
+	m.side.gen++
 }
 
 // jobsSection lists the session's background jobs, or nothing when there

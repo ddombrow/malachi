@@ -9,6 +9,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/coding"
@@ -44,22 +45,39 @@ func newStyles(isDark bool) styles {
 
 // renderer turns transcript items into styled text.
 type renderer struct {
-	st     styles
-	md     mdStyles
-	ds     diffStyles
-	stream mdStream          // the reply being streamed, rendered so far
-	codes  map[string]string // code blocks drawn, for their copy labels: codeKey → source
+	st      styles
+	md      mdStyles
+	ds      diffStyles
+	stream  mdStream          // the reply being streamed, rendered so far
+	codes   map[string]string // code blocks drawn, for their copy labels: codeKey → source
+	cellBuf []cell            // scratch buffer reused across markdown inline blocks
 	// replies are the finished replies drawn, for copying one by clicking
 	// its icon, keyed by their first row.
 	replies map[string][]drawnReply
 	width   int
 	isDark  bool
 	icons   map[string]string
+	iconW   map[string]int
 	cwd     string // for shortening paths in tool summaries
+	// Cached chrome rules for the current terminal width.
+	ruleWidth int
+	topRule   string
+	lowRule   string
 }
 
 func newRenderer(width int, isDark bool, icons, cwd string) *renderer {
-	return &renderer{st: newStyles(isDark), md: newMDStyles(isDark), ds: newDiffStyles(isDark), codes: map[string]string{}, replies: map[string][]drawnReply{}, width: width, isDark: isDark, icons: iconSet(icons), cwd: cwd}
+	return &renderer{
+		st:      newStyles(isDark),
+		md:      newMDStyles(isDark),
+		ds:      newDiffStyles(isDark),
+		codes:   map[string]string{},
+		replies: map[string][]drawnReply{},
+		width:   width,
+		isDark:  isDark,
+		icons:   iconSet(icons),
+		iconW:   iconWidths(icons),
+		cwd:     cwd,
+	}
 }
 
 // Every transcript item starts on a new line; the transcript adds the blank
@@ -98,24 +116,45 @@ func (r *renderer) userMessage(text string) string {
 // expandTabs replaces tabs with spaces at fixed-width tab stops, counting
 // display cells rather than bytes.
 func expandTabs(text string, tabWidth int) string {
-	if tabWidth < 1 || !strings.ContainsRune(text, '\t') {
+	if tabWidth < 1 || strings.IndexByte(text, '\t') < 0 {
 		return text
 	}
 	var b strings.Builder
+	b.Grow(len(text) + 16)
 	column := 0
-	for _, r := range text {
-		switch r {
-		case '\n':
-			b.WriteRune(r)
-			column = 0
-		case '\t':
-			spaces := tabWidth - column%tabWidth
-			b.WriteString(strings.Repeat(" ", spaces))
-			column += spaces
-		default:
-			b.WriteRune(r)
-			column += lipgloss.Width(string(r))
+	for i := 0; i < len(text); {
+		c := text[i]
+		if c < 0x80 {
+			switch c {
+			case '\n':
+				b.WriteByte('\n')
+				column = 0
+				i++
+			case '\t':
+				spaces := tabWidth - column%tabWidth
+				writeSpaces(&b, spaces)
+				column += spaces
+				i++
+			default:
+				// Scan a run of printable ASCII bytes at once.
+				start := i
+				for i < len(text) && text[i] >= 0x20 && text[i] < 0x7f {
+					i++
+				}
+				if i > start {
+					b.WriteString(text[start:i])
+					column += i - start
+				} else {
+					b.WriteByte(c)
+					i++
+				}
+			}
+			continue
 		}
+		g, rest, gw, _ := uniseg.FirstGraphemeClusterInString(text[i:], -1)
+		b.WriteString(g)
+		column += gw
+		i = len(text) - len(rest)
 	}
 	return b.String()
 }
@@ -434,17 +473,51 @@ func truncateLeft(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
+	if isPlainASCII(s) {
+		if len(s) <= w {
+			return s
+		}
+		if w == 1 {
+			return "…"
+		}
+		return "…" + s[len(s)-(w-1):]
+	}
 	if lipgloss.Width(s) <= w {
 		return s
 	}
 	if w == 1 {
 		return "…"
 	}
-	runes := []rune(s)
-	for len(runes) > 0 && lipgloss.Width(string(runes)) > w-1 {
-		runes = runes[1:]
+	// Collect grapheme offsets and widths once (O(n) instead of O(n^2)).
+	type gspan struct {
+		start int
+		w     int
 	}
-	return "…" + string(runes)
+	var spans []gspan
+	total := 0
+	for rest, pos := s, 0; rest != ""; {
+		g, next, gw, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
+		spans = append(spans, gspan{start: pos, w: gw})
+		total += gw
+		pos += len(g)
+		rest = next
+	}
+	for _, sp := range spans {
+		if total <= w-1 {
+			return "…" + s[sp.start:]
+		}
+		total -= sp.w
+	}
+	return "…"
+}
+
+func isPlainASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // wordWrap wraps text at spaces to width without normalizing the whitespace.
