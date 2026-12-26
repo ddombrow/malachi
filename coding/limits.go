@@ -254,6 +254,13 @@ func (b *runBudget) decide() agent.BudgetDecision {
 		"Answer now, in text, with what you have found so far: say what you did, what you found, and what is left undone.", ev.Reason())}
 }
 
+// outOfTurns reports whether the run has come to its last turn.
+func (b *runBudget) outOfTurns() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.reached == LimitTurns
+}
+
 // setAnswerTool names the run's answer tool.
 func (b *runBudget) setAnswerTool(name string) {
 	if b == nil {

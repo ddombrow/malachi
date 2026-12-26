@@ -30,7 +30,7 @@ const (
 )
 
 // subagentToolNames are the built-in tools a subagent gets, of those the session
-// has. bash is left out where it could not be confined (subagentTools).
+// has. bash and git are left out where they could not run (subagentTools).
 var subagentToolNames = []string{"read", "grep", "glob", "bash", "fetch", "git"}
 
 const subagentRole = "You are a subagent of malachi, a coding agent. A script gave you one task and reads your final reply; nobody else does, and nobody can answer questions. " +
@@ -89,11 +89,23 @@ func (s *Session) newAgentTool(stops *scriptStops) *agent.Tool {
 		OutputSchema: subagentOutputSchema,
 		Parallel:     true,
 		Execute: func(ctx context.Context, id string, args map[string]any, _ func(agent.ToolResult)) (agent.ToolResult, error) {
+			if args["system"] != nil {
+				return agent.ToolResult{}, errors.New("agent takes no system: put it in the prompt")
+			}
 			req, err := parseLLMRequest(args, models)
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
 			script := scriptOf(id)
+			limited := func() error {
+				if why := stops.reason(script); why != "" {
+					return fmt.Errorf("not started: an earlier model call in this script hit a limit (%s)", why)
+				}
+				return nil
+			}
+			if err := limited(); err != nil {
+				return agent.ToolResult{}, err // and not counted as one started
+			}
 			if !stops.startAgent(script) {
 				return agent.ToolResult{}, fmt.Errorf("not started: a script may start %d agents", subagentsPerScript)
 			}
@@ -104,9 +116,9 @@ func (s *Session) newAgentTool(stops *scriptStops) *agent.Tool {
 			case <-ctx.Done():
 				return agent.ToolResult{}, ctx.Err()
 			}
-			// Asked only now: one running meanwhile may have hit the limit.
-			if why := stops.reason(script); why != "" {
-				return agent.ToolResult{}, fmt.Errorf("not started: an earlier model call in this script hit a limit (%s)", why)
+			// Asked again: one running meanwhile may have hit the limit.
+			if err := limited(); err != nil {
+				return agent.ToolResult{}, err
 			}
 			res, err := s.runSubagent(ctx, req)
 			stops.note(script, err)
@@ -126,18 +138,20 @@ func (s *Session) subagentPolicy() sandbox.Policy {
 // plan mode's sandbox. There is no script tool among them, so a subagent
 // cannot start another.
 //
-// bash is left out where nothing could hold it to that sandbox, and in VM
-// mode: the VM's mounts are fixed, so a read-only one would take the place of
-// the session's, away from the servers its jobs run there.
+// bash and git, which run commands, are left out where nothing could hold
+// them to that sandbox, and in VM mode: the VM's mounts are fixed, so a
+// read-only one would take the place of the session's, away from the servers
+// its jobs run there.
 func (s *Session) subagentTools() []*agent.Tool {
 	opts := s.toolOpts
 	opts.Sandbox = s.subagentPolicy
 	opts.planTemp = func() string { return s.planTmp }
 	opts.jobs = nil // nothing it starts outlives its command
 	pol := stateOf(s.subagentPolicy())
+	noCommands := pol.VM || pol.Unavailable != nil
 	tools := s.wrapTools(slices.Concat(CodingTools(s.toolCwd, opts), gitToolFor(s.toolCwd, opts)))
 	return slices.DeleteFunc(tools, func(t *agent.Tool) bool {
-		if t.Name == "bash" && (pol.VM || pol.Unavailable != nil) {
+		if noCommands && (t.Name == "bash" || t.Name == "git") {
 			return true
 		}
 		return !slices.Contains(subagentToolNames, t.Name) || s.toolNames != nil && !slices.Contains(s.toolNames, t.Name)
@@ -169,6 +183,9 @@ func (s *Session) runSubagent(parent context.Context, r llmRequest) (agent.ToolR
 		own.setAnswerTool(answerTool)
 		tools = append(tools, st.tool)
 	}
+	s.mu.Lock()
+	contextFiles := s.contextFiles // a trust decision replaces them
+	s.mu.Unlock()
 	preparer := newCodingContextPreparer(&trimLog{}, false)
 	var h *agent.Harness
 	h = agent.NewHarness(agent.HarnessConfig{
@@ -178,19 +195,20 @@ func (s *Session) runSubagent(parent context.Context, r llmRequest) (agent.ToolR
 		ThinkingLevel: thinking,
 		SessionID:     s.sessionID,
 		System: BuildSystemPrompt(PromptOptions{
-			Cwd: s.cwd, Tools: tools, Role: subagentRole, ContextFiles: s.contextFiles,
+			Cwd: s.cwd, Tools: tools, Role: subagentRole, ContextFiles: contextFiles,
 			Append: s.settings.AppendSystemPrompt, PlanMode: true, Unattended: true,
 		}),
 		PrepareRequest: preparer.prepare,
-		// It has no compaction: when its context is full, the older half of
-		// its tool output makes way.
+		// It has no compaction: each time its context is full, the older half
+		// of the tool output still in it makes way.
 		RecoverOverflow: func(ctx context.Context, req agent.Request, failed *agent.AssistantMessage) (agent.Request, []agent.Message, bool) {
-			if ctx.Err() != nil || !isContextLimit(failed) || !preparer.forceBudget(preparer.toolBytes()/2) {
+			if ctx.Err() != nil || !isContextLimit(failed) {
 				return req, nil, false
 			}
 			history := h.Messages()
 			req.Messages = agent.ProviderContext(history)
-			return preparer.prepare(req), history, true
+			req, ok := preparer.trimHalf(req)
+			return req, history, ok
 		},
 		RetryStream: s.retryStream,
 		Budget: func() agent.BudgetDecision {
@@ -201,7 +219,7 @@ func (s *Session) runSubagent(parent context.Context, r llmRequest) (agent.ToolR
 		},
 		BeforeToolCall: own.allowTool,
 	}, nil)
-	h.Subscribe(s.diag.observe)
+	h.Subscribe(s.diag.observer(agentToolName + ":"))
 	h.Subscribe(func(e agent.Event) {
 		if end, ok := e.(*agent.MessageEndEvent); ok {
 			if a, ok := end.Message.(*agent.AssistantMessage); ok {
@@ -215,7 +233,8 @@ func (s *Session) runSubagent(parent context.Context, r llmRequest) (agent.ToolR
 	if s.hooks != nil && s.hooks.subagentTimeout > 0 {
 		timeout = s.hooks.subagentTimeout
 	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	// Its tool calls are its own, not the script's.
+	ctx, cancel := context.WithTimeout(codemode.WithoutScript(parent), timeout)
 	defer cancel()
 	prompt := r.prompt
 	var last *agent.AssistantMessage
@@ -236,6 +255,9 @@ func (s *Session) runSubagent(parent context.Context, r llmRequest) (agent.ToolR
 		if last == nil {
 			return none, errors.New("the agent ended without a reply")
 		}
+		if own.outOfTurns() && (last.StopReason == agent.StopStop && answerTool != "" || agent.Classify(last) == agent.ErrorRunLimit && !run.overCost()) {
+			return none, fmt.Errorf("the agent used up its %d turns without giving an answer: give it a smaller task", subagentTurns)
+		}
 		if last.StopReason == agent.StopError {
 			return none, &modelCallError{msg: last.ErrorMessage, kind: agent.Classify(last)}
 		}
@@ -249,8 +271,9 @@ func (s *Session) runSubagent(parent context.Context, r llmRequest) (agent.ToolR
 	}
 
 	d := subagentDetails{Model: model}
+	d.Incomplete = own.outOfTurns()
 	own.mu.Lock()
-	d.CostUSD, d.Turns, d.ToolCalls, d.Incomplete = own.spent.CostUSD, own.spent.Turns, own.spent.ToolCalls, own.reached == LimitTurns
+	d.CostUSD, d.Turns, d.ToolCalls = own.spent.CostUSD, own.spent.Turns, own.spent.ToolCalls
 	own.mu.Unlock()
 	if answerTool != "" {
 		if answer == nil {

@@ -854,7 +854,7 @@ return rs.map(r => r.text).join("\n\n");
 Subagents only look. They get `read`, `grep`, `glob`, `bash`, `fetch` and
 `git`, of those your session has, under [plan mode](#plan-mode)'s sandbox even
 when yours is off, so the project cannot be written to. Where commands cannot
-be confined, and in VM mode, they go without `bash`. They get your project's
+be confined, and in VM mode, they go without `bash` and `git`. They get your project's
 instructions, but no scripts, MCP servers or questions, and cannot start
 subagents of their own.
 

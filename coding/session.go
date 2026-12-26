@@ -691,7 +691,7 @@ func Open(opts Options) (_ *Session, err error) {
 	s.diag.Bind(sessionPath, pc.Name, model)
 	// Diagnostics follow every run, including in-memory sessions that have
 	// no file to record a failure in.
-	s.Harness.Subscribe(s.diag.observe)
+	s.Harness.Subscribe(s.diag.observer(""))
 	// Measurement follows the same stream, in the same dispatch, so the
 	// preparer's byte count belongs to the request the usage describes.
 	s.ctxSampler = newCtxSampler()

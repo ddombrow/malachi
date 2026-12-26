@@ -31,11 +31,6 @@ type Diagnostics struct {
 	path  string
 	ctx   map[string]any // session path, provider, model
 	runID string
-
-	// targets holds what each running tool call was aimed at, from its start
-	// event, so a denial can be logged with the path or command refused.
-	targetsMu sync.Mutex
-	targets   map[string]string
 }
 
 // LogsDir is where diagnostics live under a malachi home.
@@ -124,28 +119,33 @@ func (d *Diagnostics) LogPersistError(err error) {
 	})
 }
 
-// observe follows the harness and records failures. It is subscribed even for
-// in-memory sessions, which have no file to record them in.
-func (d *Diagnostics) observe(e agent.Event) {
-	switch e := e.(type) {
-	case *agent.MessageEndEvent:
-		if a, ok := e.Message.(*agent.AssistantMessage); ok {
-			d.LogAssistantError(a)
-		}
-	case *agent.ToolExecutionStartEvent:
-		d.targetsMu.Lock()
-		if d.targets == nil {
-			d.targets = map[string]string{}
-		}
-		d.targets[e.ToolCallID] = toolTarget(e.Args)
-		d.targetsMu.Unlock()
-	case *agent.ToolExecutionEndEvent:
-		d.targetsMu.Lock()
-		target := d.targets[e.ToolCallID]
-		delete(d.targets, e.ToolCallID)
-		d.targetsMu.Unlock()
-		if source, reason := sandboxDenialOf(e.Result, e.IsError); source != "" {
-			d.LogSandboxDenied(e.ToolName, source, reason, target)
+// observer follows a harness and records its failures, its tools' names after
+// prefix. It is subscribed even for in-memory sessions, which have no file to
+// record them in. Each harness needs its own: agents run side by side, and
+// some providers number every reply's tool calls from the same start.
+func (d *Diagnostics) observer(prefix string) func(agent.Event) {
+	// targets holds what each running tool call was aimed at, from its start
+	// event, so a denial can be logged with the path or command refused.
+	var mu sync.Mutex
+	targets := map[string]string{}
+	return func(e agent.Event) {
+		switch e := e.(type) {
+		case *agent.MessageEndEvent:
+			if a, ok := e.Message.(*agent.AssistantMessage); ok {
+				d.LogAssistantError(a)
+			}
+		case *agent.ToolExecutionStartEvent:
+			mu.Lock()
+			targets[e.ToolCallID] = toolTarget(e.Args)
+			mu.Unlock()
+		case *agent.ToolExecutionEndEvent:
+			mu.Lock()
+			target := targets[e.ToolCallID]
+			delete(targets, e.ToolCallID)
+			mu.Unlock()
+			if source, reason := sandboxDenialOf(e.Result, e.IsError); source != "" {
+				d.LogSandboxDenied(prefix+e.ToolName, source, reason, target)
+			}
 		}
 	}
 }

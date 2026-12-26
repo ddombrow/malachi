@@ -178,6 +178,20 @@ func (c *codingContextPreparer) forceBudget(budget int) bool {
 	return true
 }
 
+// trimHalf prepares req with the older half of the tool output still visible
+// in it trimmed, and reports whether that made it any smaller.
+func (c *codingContextPreparer) trimHalf(req agent.Request) (agent.Request, bool) {
+	c.mu.Lock()
+	c.update(req.Messages)
+	before := c.visibleLocked()
+	c.override, c.force = before/2, true
+	c.mu.Unlock()
+	req = c.prepare(req)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return req, c.visibleLocked() < before
+}
+
 // visibleLocked is the tool output a request would carry with the sticky
 // trims applied. Callers must hold c.mu.
 func (c *codingContextPreparer) visibleLocked() int {

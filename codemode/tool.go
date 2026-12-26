@@ -413,6 +413,13 @@ func InScript(ctx context.Context) bool {
 	return ctx.Value(inScriptKey{}) != nil
 }
 
+// WithoutScript is ctx for work a script's call has done by others, such as
+// an agent's own tool calls: InScript is false in it, and AddCost does
+// nothing.
+func WithoutScript(ctx context.Context) context.Context {
+	return context.WithValue(ctx, inScriptKey{}, nil)
+}
+
 // AddCost puts what a tool has just spent, in USD, on the script's record of
 // the call ctx is for. Outside a script it does nothing.
 func AddCost(ctx context.Context, usd float64) {

@@ -27,7 +27,10 @@ func scriptCall(code string) fake.Script {
 func openAsking(t *testing.T, opts Options, scripts ...fake.Script) (*Session, *fake.Provider) {
 	t.Helper()
 	p := fake.New(scripts...)
-	opts.Cwd, opts.Home, opts.Settings, opts.Provider, opts.NoSession = t.TempDir(), t.TempDir(), &Settings{}, p, true
+	if opts.Cwd == "" {
+		opts.Cwd = t.TempDir()
+	}
+	opts.Home, opts.Settings, opts.Provider, opts.NoSession = t.TempDir(), &Settings{}, p, true
 	s, err := Open(opts)
 	if err != nil {
 		t.Fatal(err)

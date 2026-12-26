@@ -384,3 +384,11 @@ func TestScriptsSeeOutputSchemas(t *testing.T) {
 		t.Fatalf("describeTool: %s", res.Text())
 	}
 }
+
+func TestWithoutScript(t *testing.T) {
+	ctx := context.WithValue(context.Background(), inScriptKey{}, func(float64) { t.Error("cost added") })
+	if !InScript(ctx) || InScript(WithoutScript(ctx)) {
+		t.Error("InScript does not follow")
+	}
+	AddCost(WithoutScript(ctx), 1)
+}

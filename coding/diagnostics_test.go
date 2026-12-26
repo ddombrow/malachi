@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -215,7 +216,7 @@ func TestDiagnosticsRecordsSandboxDenials(t *testing.T) {
 	)
 	d := NewDiagnostics(t.TempDir())
 	agent.Run(context.Background(), agent.LoopConfig{Provider: p, Model: "m", Tools: tools}, nil,
-		[]agent.Message{agent.NewUserText("go")}, d.observe)
+		[]agent.Message{agent.NewUserText("go")}, d.observer(""))
 
 	var denials []map[string]any
 	for _, r := range readLog(t, d.Path()) {
@@ -309,8 +310,9 @@ func TestSandboxDenialFromCommandOutput(t *testing.T) {
 
 	// A command denial reaches the log through the result's details.
 	d := NewDiagnostics(t.TempDir())
-	d.observe(&agent.ToolExecutionStartEvent{ToolCallID: "b", ToolName: "bash", Args: map[string]any{"command": "git push"}})
-	d.observe(&agent.ToolExecutionEndEvent{ToolCallID: "b", ToolName: "bash", Result: agent.ToolResult{
+	observe := d.observer("")
+	observe(&agent.ToolExecutionStartEvent{ToolCallID: "b", ToolName: "bash", Args: map[string]any{"command": "git push"}})
+	observe(&agent.ToolExecutionEndEvent{ToolCallID: "b", ToolName: "bash", Result: agent.ToolResult{
 		Details: map[string]any{"sandbox_denial": "Could not resolve host: github.com"}}})
 	recs := readLog(t, d.Path())
 	if len(recs) != 1 || recs[0]["source"] != "command" || recs[0]["target"] != "git push" || recs[0]["tool"] != "bash" {
@@ -333,5 +335,24 @@ func TestCommandEnvIsAnAllowList(t *testing.T) {
 		if strings.Contains(got, bad) {
 			t.Errorf("%s reached the command's environment:\n%s", bad, got)
 		}
+	}
+}
+
+// Agents run side by side and may use the same call ids: each denial is
+// logged with its own target, and as the agent's.
+func TestObserversKeepTheirTargetsApart(t *testing.T) {
+	d := NewDiagnostics(t.TempDir())
+	a, b := d.observer("agent:"), d.observer("agent:")
+	a(&agent.ToolExecutionStartEvent{ToolCallID: "call_0", ToolName: "read", Args: map[string]any{"path": "/a"}})
+	b(&agent.ToolExecutionStartEvent{ToolCallID: "call_0", ToolName: "read", Args: map[string]any{"path": "/b"}})
+	denied := agent.TextResult(sandbox.ErrDenied.Error())
+	a(&agent.ToolExecutionEndEvent{ToolCallID: "call_0", ToolName: "read", Result: denied, IsError: true})
+	b(&agent.ToolExecutionEndEvent{ToolCallID: "call_0", ToolName: "read", Result: denied, IsError: true})
+	var got []string
+	for _, r := range readLog(t, d.Path()) {
+		got = append(got, fmt.Sprint(r["tool"], " ", r["target"]))
+	}
+	if want := []string{"agent:read /a", "agent:read /b"}; !slices.Equal(got, want) {
+		t.Errorf("logged %q, want %q", got, want)
 	}
 }

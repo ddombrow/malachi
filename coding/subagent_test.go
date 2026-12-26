@@ -56,6 +56,7 @@ func TestAgentInAScript(t *testing.T) {
 		"data, not given": {`{prompt: "word?", ` + word + `}`, []fake.Script{fake.Text("a"), fake.Text("b"), fake.Text("c")}, `without giving an answer that fits the schema, after 2 reminders`, 3},
 		"a list":          {`{prompt: "word?", schema: {type: "array", items: {type: "string"}}}`, []fake.Script{toolCall("answer", map[string]any{"value": []any{"heron"}})}, `"value":["heron"]`, 1},
 		"no prompt":       {`{prompt: ""}`, nil, `\"prompt\" is required`, 0},
+		"system":          {`{prompt: "x", system: "y"}`, nil, `takes no system: put it in the prompt`, 0},
 		"another model":   {`{prompt: "x", model: "x/y"}`, nil, `cannot choose the model`, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -132,11 +133,18 @@ func TestAgentCannotChangeTheProject(t *testing.T) {
 	}
 }
 
-// In a VM session bash would swap the session's VM for a read-only one.
-func TestAgentHasNoShellInVMMode(t *testing.T) {
-	s, _ := openAsking(t, Options{})
+// In a VM session a command would swap the session's VM for a read-only one,
+// so neither tool that runs them is offered.
+func TestAgentRunsNoCommandsInVMMode(t *testing.T) {
+	cwd := t.TempDir()
+	gitIn(t, cwd, "init", "-q")
+	s, _ := openAsking(t, Options{Cwd: cwd})
+	if names := offeredNames(s.subagentTools()); sandbox.Available() == nil && !(slices.Contains(names, "bash") && slices.Contains(names, "git")) {
+		t.Errorf("without a VM, tools %v", names)
+	}
 	s.sandbox.VM = true
-	if names := offeredNames(s.subagentTools()); slices.Contains(names, "bash") || !slices.Contains(names, "read") {
+	names := offeredNames(s.subagentTools())
+	if slices.Contains(names, "bash") || slices.Contains(names, "git") || !slices.Contains(names, "read") {
 		t.Errorf("tools %v", names)
 	}
 }
@@ -273,16 +281,21 @@ func TestAgentTime(t *testing.T) {
 	}
 }
 
-// When its context is full, a subagent goes on with less of what it read.
+// Each time its context is full, a subagent goes on with less than half of
+// what it could still see, until nothing is left to drop.
 func TestAgentMakesRoom(t *testing.T) {
 	read := func(n int) fake.Script {
 		return fake.ToolCalls("", fake.Call{ID: fmt.Sprint("r", n), Name: "read", Args: map[string]any{"path": "a.txt"}})
 	}
-	got, _, p := subagentScript(t, `{prompt: "x"}`, read(1), read(2), read(3), read(4), fake.Fail("prompt is too long: context length exceeded"), fake.Text("heron"))
-	if !strings.Contains(got, `{"text":"heron"`) {
+	glob := toolCall("glob", map[string]any{"pattern": "*"})
+	full := fake.Fail("prompt is too long: context length exceeded")
+	got, _, p := subagentScript(t, `{prompt: "x"}`,
+		read(1), read(2), read(3), read(4), read(5), read(6), read(7), read(8),
+		full, glob, full, glob, full, glob, full)
+	if !strings.Contains(got, "context length exceeded") {
 		t.Fatalf("got %s", got)
 	}
-	size := func(r agent.Request) (n int) {
+	whole := func(r agent.Request) (n int) {
 		for _, m := range r.Messages {
 			if r, ok := m.(*agent.ToolResultMessage); ok && strings.Contains(r.Text(), "heron") {
 				n++
@@ -290,9 +303,85 @@ func TestAgentMakesRoom(t *testing.T) {
 		}
 		return n
 	}
-	if before, after := size(p.Requests[5]), size(p.Requests[6]); before != 4 || after == 0 || after >= before {
-		t.Errorf("%d results in full before, %d after", before, after)
+	var seen []int
+	for _, i := range []int{9, 10, 12, 14} { // the first full request, and each sent in place of one
+		seen = append(seen, whole(p.Requests[i]))
 	}
+	if !slices.Equal(seen, []int{8, 3, 1, 0}) {
+		t.Errorf("results still whole: %v", seen)
+	}
+}
+
+// Out of turns without its answer, a subagent is not reminded: it has no turn
+// left to answer in.
+func TestAgentOutOfTurnsWithoutAnAnswer(t *testing.T) {
+	look := toolCall("glob", map[string]any{"pattern": "*"})
+	for name, last := range map[string]fake.Script{"prose": fake.Text("so far"), "another call": look} {
+		got, s, p := subagentScript(t, `{prompt: "x", schema: {type: "object", properties: {}}}`, append(slices.Repeat([]fake.Script{look}, subagentTurns-1), last)...)
+		if !strings.Contains(got, "used up its 50 turns without giving an answer") || p.Calls() != subagentTurns+2 {
+			t.Errorf("%s: %d calls, got %s", name, p.Calls(), got)
+		}
+		if name == "prose" {
+			if raw, _ := os.ReadFile(s.diag.path); strings.Contains(string(raw), "assistant_error") {
+				t.Errorf("logged as an error: %s", raw)
+			}
+		}
+	}
+}
+
+// Calls refused for a provider's limit are not agents started, however many.
+func TestAgentsRefusedAtALimitAreNotCounted(t *testing.T) {
+	s, _ := openAsking(t, Options{}, scriptCall(`await tools.llm({prompt: "a"}); let r; for (let i = 0; i < 25; i++) r = await tools.agent({prompt: "b"}); return r.text`),
+		fake.Fail("rate limit reached"), fake.Text("done"))
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := scriptResult(t, s); !strings.Contains(got, "hit a limit (rate limit reached)") {
+		t.Errorf("got %q", got)
+	}
+}
+
+// The user may change the project's trust while agents start.
+func TestAgentStartsWhileTrustChanges(t *testing.T) {
+	cwd := t.TempDir()
+	write(t, cwd, "AGENTS.md", "be kind")
+	s, _ := openAsking(t, Options{Cwd: cwd}, append([]fake.Script{scriptCall(`for (let i = 0; i < 20; i++) await tools.agent({prompt: "x"})`)},
+		slices.Repeat([]fake.Script{fake.Text("ok")}, 21)...)...)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = s.Trust(TrustTrusted, false)
+				_ = s.Trust(TrustUntrusted, false)
+			}
+		}
+	}()
+	err := s.Prompt(context.Background(), "go")
+	close(stop)
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A subagent's calls are the model's, not a script's: they carry none of the
+// data tools add for scripts, which it would never see.
+func TestAgentCallsAreNotInScript(t *testing.T) {
+	grep := toolCall("grep", map[string]any{"pattern": "heron"})
+	_, _, p := subagentScript(t, `{prompt: "x"}`, grep, fake.Text("ok"))
+	for _, m := range p.Requests[2].Messages {
+		if r, ok := m.(*agent.ToolResultMessage); ok {
+			if d, _ := r.Details.(map[string]any); d["results"] != nil {
+				t.Errorf("details %v", d)
+			}
+			return
+		}
+	}
+	t.Error("no result")
 }
 
 func TestAgentDetailsFitTheSchema(t *testing.T) {
