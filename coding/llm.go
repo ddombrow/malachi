@@ -62,20 +62,14 @@ var llmOutputSchema = object(map[string]any{
 // newLLMTool is the tool a script calls a model with: no tools, no history.
 // The model is the one the user set for scripts (SetScriptModel), else the
 // session's, or one the user listed (Settings.ScriptModels).
-func (s *Session) newLLMTool() *agent.Tool {
+func (s *Session) newLLMTool(stops *scriptStops) *agent.Tool {
 	models := s.settings.ScriptModels
-	params := map[string]any{
+	params := scriptModelParams(models, map[string]any{
 		"prompt": typed("string", "The request, with all the text it is about: the model sees nothing else"),
 		"system": typed("string", "Instructions kept apart from the prompt (optional)"),
 		"schema": typed("object", "JSON Schema the answer must fit; the checked answer is in details.value (optional)"),
 		"label":  typed("string", "A few words saying what the call is for, shown to the user (optional)"),
-	}
-	if len(models) > 0 {
-		m := typed("string", "Another model to use instead of the default, such as one the user asks for (optional)")
-		m["enum"] = slices.Clone(models)
-		params["model"] = m
-	}
-	stops := &scriptStops{}
+	})
 	return &agent.Tool{
 		Name:  llmToolName,
 		Label: "LLM",
@@ -97,32 +91,67 @@ func (s *Session) newLLMTool() *agent.Tool {
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
-			script := id[:max(0, strings.LastIndexByte(id, '/'))] // the script's own call id, which may have a / too
+			script := scriptOf(id)
 			if why := stops.reason(script); why != "" {
 				return agent.ToolResult{}, fmt.Errorf("not called: an earlier model call in this script hit a limit (%s)", why)
 			}
 			res, err := s.callLLM(ctx, req)
-			var failed *modelCallError
-			if errors.As(err, &failed) && (failed.kind == agent.ErrorRateLimit || failed.kind == agent.ErrorQuota) {
-				stops.stop(script, failed.msg)
-			}
+			stops.note(script, err)
 			return res, err
 		},
 	}
 }
 
-// scriptStops remembers that the latest script to hit a provider's limit
-// did, so its remaining calls do not each find out for themselves.
+// scriptModelParams is params with the choice of models, if there is one.
+func scriptModelParams(models []string, params map[string]any) map[string]any {
+	if len(models) > 0 {
+		m := typed("string", "Another model to use instead of the default, such as one the user asks for (optional)")
+		m["enum"] = slices.Clone(models)
+		params["model"] = m
+	}
+	return params
+}
+
+// scriptOf is the script's own call id, which may have a / too, given that of
+// a call it made.
+func scriptOf(id string) string { return id[:max(0, strings.LastIndexByte(id, '/'))] }
+
+// scriptStops is what the latest script has used up: that it hit a
+// provider's limit, so its remaining calls do not each find out for
+// themselves, and how many agents it started. Scripts run one at a time.
 type scriptStops struct {
 	mu     sync.Mutex
 	script string
 	why    string
+	agents int
 }
 
-func (l *scriptStops) stop(script, why string) {
+// useLocked turns to script, forgetting the one before.
+func (l *scriptStops) useLocked(script string) {
+	if l.script != script {
+		l.script, l.why, l.agents = script, "", 0
+	}
+}
+
+// note takes in how one of script's model calls ended.
+func (l *scriptStops) note(script string, err error) {
+	var failed *modelCallError
+	if !errors.As(err, &failed) || failed.kind != agent.ErrorRateLimit && failed.kind != agent.ErrorQuota {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.script, l.why = script, why
+	l.useLocked(script)
+	l.why = failed.msg
+}
+
+// startAgent counts an agent script starts, and reports whether it may.
+func (l *scriptStops) startAgent(script string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.useLocked(script)
+	l.agents++
+	return l.agents <= subagentsPerScript
 }
 
 func (l *scriptStops) reason(script string) string {

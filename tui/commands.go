@@ -19,7 +19,7 @@ import (
 
 const helpText = `Commands:
   /model [ref]        pick a model, or switch (e.g. /model gemini-4-argon, /model openai/gpt-5.1)
-  /scriptmodel [ref]  show or set the model scripts' llm calls use, by name or part of it (session: the session's own)
+  /scriptmodel [ref]  show or set the model scripts' llm and agent calls use, by name or part of it (session: the session's own)
   /provider [name]    pick a provider, then one of its models (e.g. /provider openrouter)
   /thinking [level]   pick or set the reasoning level
   /compact [note]    summarize the conversation with the agent

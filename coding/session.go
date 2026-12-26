@@ -71,7 +71,7 @@ type Options struct {
 	GoalMaxCycles int
 
 	// Tools names the built-in tools to offer: read, grep, glob, bash,
-	// fetch, edit, write, jobs, git, llm and question, the last three only
+	// fetch, edit, write, jobs, git, llm, agent and question, the last four only
 	// to scripts. Nil offers them all. The script tool and MCP servers'
 	// tools are not built-ins: the code mode and mcp.json decide those, and
 	// a script can call only the tools offered. An embedder that is not a

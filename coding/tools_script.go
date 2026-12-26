@@ -115,6 +115,9 @@ func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagno
 		}
 		script.PromptGuidelines = append(script.PromptGuidelines, llmGuideline)
 	}
+	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == agentToolName }) {
+		script.PromptGuidelines = append(script.PromptGuidelines, subagentGuideline)
+	}
 	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == questionToolName }) {
 		script.PromptGuidelines = append(script.PromptGuidelines, questionGuideline)
 	}

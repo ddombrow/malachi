@@ -561,6 +561,8 @@ type runHooks struct {
 	afterCompactionState func()
 	// retryDelay replaces the wait before a dead stream is retried.
 	retryDelay func(attempt int) time.Duration
+	// subagentTimeout replaces a subagent's time limit.
+	subagentTimeout time.Duration
 }
 
 // Compact replaces the conversation's prefix with a summary the model writes,

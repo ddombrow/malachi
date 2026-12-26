@@ -16,7 +16,7 @@ var commands = []command{
 	{Name: "sandbox", Description: "Show what malachi's sandbox lets commands and file tools touch in this session"},
 	{Name: "allow-read", Description: "Allow reading a directory in your home for this session", Input: &commandInput{Hint: "directory"}},
 	{Name: "allow-write", Description: "Allow writes to a directory for this session", Input: &commandInput{Hint: "directory"}},
-	{Name: "scriptmodel", Description: "Show or set the model that scripts' llm calls use, for this session", Input: &commandInput{Hint: "a model, part of its name, or session for the session's own"}},
+	{Name: "scriptmodel", Description: "Show or set the model that scripts' llm and agent calls use, for this session", Input: &commandInput{Hint: "a model, part of its name, or session for the session's own"}},
 	{Name: "codemode", Description: "Show or set the code mode: off, on, explore (read, grep and glob only through scripts), or strict (only the script tool is offered)", Input: &commandInput{Hint: "off, on, explore or strict"}},
 	{Name: "plan", Description: "Show, or set, plan mode: a read-only workspace, and no write or edit tools", Input: &commandInput{Hint: "on or off"}},
 	{Name: "goal", Description: "Set and run an autonomous goal, or manage it: pause, resume, clear", Input: &commandInput{Hint: "objective, or pause | resume | clear"}},

@@ -100,7 +100,7 @@ role and tools:
 | Flag | Effect |
 | --- | --- |
 | `-role FILE` | FILE's text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it |
-| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git`, `llm`, `question` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
+| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git`, `llm`, `agent`, `question` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
 | `-no-mcp` | start no [MCP servers](#mcp-servers): `mcp.json` is not read, so only the built-in tools `-tools` names are offered |
 
 `malachi -mode rpc -tools read,grep,glob -no-mcp -role scout.md` makes an
@@ -256,7 +256,7 @@ to cancel, and use `/help` for the full command list.
 | Command | Effect |
 | --- | --- |
 | `/model` | Switch model; bare `/model` opens a picker of what the current provider serves. `/model <id>` without a provider stays on the current provider when it lists the model (`/model openrouter/<id>` names another) |
-| `/scriptmodel [model]` | Show, or set for this session, the model scripts' [`llm` calls](#code-mode) use: a name, or part of one if it fits a single model (`/scriptmodel haiku`); `session` goes back to the session's own |
+| `/scriptmodel [model]` | Show, or set for this session, the model scripts' [`llm` and `agent` calls](#code-mode) use: a name, or part of one if it fits a single model (`/scriptmodel haiku`); `session` goes back to the session's own |
 | `/provider` | Switch provider: pick one (those missing an API key say which; local ones such as Ollama show their address, unchecked), then one of its models; `/provider openrouter` skips the first step |
 | `/thinking` | Set the thinking level; bare `/thinking` opens a picker |
 | `/new` (or `/clear`), `/resume`, `/session`, `/last` | Start, resume (bare `/resume` opens a picker), or inspect sessions |
@@ -556,7 +556,7 @@ saved and resumed like any other.
   session (the same report as in the TUI). `/allow-read <dir>` and
   `/allow-write <dir>` widen the sandbox for that session, with the same limits as in the TUI (not
   your whole home, nothing hidden). `/scriptmodel [model]` shows or sets the
-  model scripts' `llm` calls use. `/codemode [off|on|explore|strict]` shows or
+  model scripts' `llm` and `agent` calls use. `/codemode [off|on|explore|strict]` shows or
   sets the code mode, which the Code mode option also picks. `/plan [on|off]`
   shows or sets [plan mode](#plan-mode), which the Plan mode option also
   picks. `/goal [objective]` sets and runs an autonomous [goal](#goal-mode)
@@ -833,6 +833,33 @@ they are not turns or tool calls, and each reports its own as
 only the 200 calls a script may make in all bound them. After a provider's rate or
 usage limit, the script's later calls are refused. `-tools` can leave `llm`
 out.
+
+Where a question takes looking around rather than one model call, a script can
+give it to a subagent with `agent`: an agent with a conversation of its own,
+which searches and reads until it can answer. Its last reply, or with a
+`schema` its checked answer, goes to the script:
+
+```js
+const rs = await Promise.all(["acp", "rpc", "tui"].map((dir) => tools.agent({
+  label: `errors in ${dir}`,
+  prompt: `How does the code under ${dir}/ report a failed run to its user? Cite files and lines.`,
+})));
+return rs.map(r => r.text).join("\n\n");
+```
+
+Subagents only look. They get `read`, `grep`, `glob`, `bash`, `fetch` and
+`git`, of those your session has, under [plan mode](#plan-mode)'s sandbox even
+when yours is off, so the project cannot be written to. Where commands cannot
+be confined, and in VM mode, they go without `bash`. They get your project's
+instructions, but no scripts, MCP servers or questions, and cannot start
+subagents of their own.
+
+A script may start 20, of which 4 run at once. Each has 50 turns, after which
+it must answer with what it has (`details.incomplete`), and 10 minutes, which
+the script's own timeout does not count. They use the same model as `llm`
+calls, what they cost counts toward the run's cost limit, and they never
+outlive the script. A subagent's conversation is not saved. `-tools` can leave
+`agent` out.
 
 Scripts can also ask you something, with a `question` tool the model is not
 offered directly:

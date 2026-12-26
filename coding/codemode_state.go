@@ -95,8 +95,12 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 		if named("git") {
 			scriptOnly = s.wrapTools(gitToolFor(s.toolCwd, s.toolOpts))
 		}
+		stops := &scriptStops{}
 		if named(llmToolName) {
-			scriptOnly = append(slices.Clip(scriptOnly), s.newLLMTool())
+			scriptOnly = append(slices.Clip(scriptOnly), s.newLLMTool(stops))
+		}
+		if named(agentToolName) {
+			scriptOnly = append(slices.Clip(scriptOnly), s.newAgentTool(stops))
 		}
 		if s.Questions() && named(questionToolName) {
 			scriptOnly = append(scriptOnly, s.newQuestionTool())
