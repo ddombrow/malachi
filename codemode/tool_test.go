@@ -254,6 +254,32 @@ func TestScriptToolTimeout(t *testing.T) {
 	}
 }
 
+// Models give milliseconds for seconds, which would leave a script with no
+// timeout to speak of.
+func TestScriptToolRejectsMillisecondTimeouts(t *testing.T) {
+	engine(t)
+	for _, c := range []struct {
+		host   time.Duration
+		asked  float64
+		reject bool
+	}{
+		{0, 3600, false},
+		{0, 3601, true},
+		{0, 120000, true},
+		{0, 1e300, true},
+		{-1, 120000, true}, // no host timeout
+		{2 * time.Hour, 7200, false},
+		{2 * time.Hour, 7201, true},
+	} {
+		tool := scriptTool(nil, Options{Timeout: c.host})
+		call := &agent.ToolCall{ID: "s", Name: ToolName, Arguments: map[string]any{"code": `return "ran"`, "timeout": c.asked}}
+		res, isError := agent.ExecuteTool(context.Background(), tool, call, func(agent.ToolResult) {})
+		if isError != c.reject || c.reject && !strings.Contains(res.Text(), "in seconds, not milliseconds") {
+			t.Errorf("host %v, asked %v: %v %q", c.host, c.asked, isError, res.Text())
+		}
+	}
+}
+
 func TestScriptToolProgress(t *testing.T) {
 	read := fakeTool("read", true, func(map[string]any) (agent.ToolResult, error) { return agent.TextResult("ok"), nil })
 	tool := scriptTool([]*agent.Tool{read}, Options{})

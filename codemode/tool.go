@@ -22,6 +22,9 @@ const (
 	DefaultTimeout = 10 * time.Minute
 	// DefaultMaxParallel is how many of a script's calls run at once.
 	DefaultMaxParallel = 8
+	// maxAskedTimeout is the longest timeout the model may ask for. More is
+	// milliseconds given for seconds, which would leave the script unbounded.
+	maxAskedTimeout = time.Hour
 	// argPreview is how much of a long string argument the call record
 	// keeps: enough to recognize it, not a second copy of a file written.
 	argPreview = 200
@@ -154,7 +157,7 @@ func NewTool(tools []*agent.Tool, opts Options) *agent.Tool {
 			"type": "object",
 			"properties": map[string]any{
 				"code":    map[string]any{"type": "string", "description": "JavaScript: the body of an async function"},
-				"timeout": map[string]any{"type": "number", "description": "Timeout in seconds (optional)"},
+				"timeout": map[string]any{"type": "number", "description": "Timeout in seconds, not milliseconds (optional)"},
 			},
 			"required": []string{"code"},
 		},
@@ -205,6 +208,11 @@ func (r *runner) execute(ctx context.Context, callID string, args map[string]any
 		secs, ok := v.(float64)
 		if !ok || secs <= 0 {
 			return agent.ToolResult{}, errors.New("timeout must be a number of seconds greater than 0")
+		}
+		// A host's own longer timeout stays within reach. Compared as seconds,
+		// since a huge number would overflow a Duration.
+		if longest := max(maxAskedTimeout, timeout); secs > longest.Seconds() {
+			return agent.ToolResult{}, fmt.Errorf("timeout is in seconds, not milliseconds: %.0f is over the most allowed, %.0f. Nothing was run", secs, longest.Seconds())
 		}
 		timeout = time.Duration(secs * float64(time.Second))
 	}
