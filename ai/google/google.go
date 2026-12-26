@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -48,7 +47,7 @@ type Config struct {
 	TakesImages   func() bool
 	MaxRetries    int           // default 3; negative disables retries
 	MaxRetryDelay time.Duration // default 30s
-	HTTPClient    *http.Client  // default: no overall timeout (streams are long)
+	HTTPClient    *http.Client  // default ai.NewHTTPClient(0): no overall timeout (streams are long)
 }
 
 // Provider streams Gemini responses.
@@ -60,7 +59,7 @@ func New(cfg Config) *Provider {
 		cfg.Name = "google"
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{}
+		cfg.HTTPClient = ai.NewHTTPClient(0)
 	}
 	return &Provider{cfg: cfg}
 }
@@ -506,12 +505,7 @@ func diagnose(b *ai.Builder, typ, name, message string, code any) {
 }
 
 func diagnoseNetwork(b *ai.Builder, err error) {
-	name := "NetworkError"
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		name = agent.DiagnosticNameTimeout
-	}
-	diagnose(b, agent.DiagnosticNetworkError, name, err.Error(), nil)
+	diagnose(b, agent.DiagnosticNetworkError, ai.NetworkErrorName(err), err.Error(), nil)
 }
 
 // errorStatus is Google's status name for an error (RESOURCE_EXHAUSTED,

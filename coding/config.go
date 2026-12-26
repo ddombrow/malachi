@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai"
 	"github.com/ddombrow/malachi/ai/anthropic"
 	"github.com/ddombrow/malachi/ai/bedrock"
 	"github.com/ddombrow/malachi/ai/google"
@@ -42,6 +46,11 @@ type ProviderConfig struct {
 	// Usage.Cost is filled in. A gateway malachi reads the same way can
 	// set it.
 	ReportsCost *bool `json:"reportsCost,omitempty"`
+	// StallTimeout is how many seconds the provider may send nothing before
+	// a call is given up and made again; 0 is no limit. Unset is
+	// ai.DefaultStallTimeout, or no limit on this computer, where a model
+	// can take that long to read a prompt.
+	StallTimeout *int `json:"stallTimeout,omitempty"`
 	// ResponsesModels are served over the OpenAI Responses API (/responses)
 	// instead of /chat/completions. A model the gateway refuses on chat with
 	// "does not support this protocol" is moved there automatically too.
@@ -587,6 +596,9 @@ func mergeProvider(dst *ProviderConfig, o ProviderConfig) {
 	if o.ReportsCost != nil {
 		dst.ReportsCost = o.ReportsCost
 	}
+	if o.StallTimeout != nil {
+		dst.StallTimeout = o.StallTimeout
+	}
 	set(&dst.DefaultModel, o.DefaultModel)
 	set(&dst.ThinkingFormat, o.ThinkingFormat)
 	set(&dst.DefaultThinking, o.DefaultThinking)
@@ -761,6 +773,7 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 			UserAgent: UserAgent,
 			MaxTokens: pc.MaxTokens,
 			// Claude and Nova take images; other models, when listed.
+			HTTPClient: pc.httpClient(pc.BedrockBaseURL()),
 			SupportsImages: slices.Contains(pc.VisionModels, model) ||
 				strings.Contains(model, "anthropic.claude") || strings.Contains(model, "amazon.nova"),
 		}), nil
@@ -781,9 +794,32 @@ func (pc ProviderConfig) NewProvider(model string) (agent.Provider, error) {
 			ThinkingFormat:  pc.ThinkingFormat,
 			MaxTokens:       pc.MaxTokens,
 			TakesImages:     func() bool { return pc.TakesImages(model) },
+			HTTPClient:      pc.httpClient(pc.BaseURL),
 		}), nil
 	}
 	return nil, fmt.Errorf("provider %s: unsupported api %q", pc.Name, pc.API)
+}
+
+// httpClient is the client for calls to baseURL, with the provider's stall
+// timeout.
+func (pc ProviderConfig) httpClient(baseURL string) *http.Client {
+	stall := time.Duration(0)
+	switch {
+	case pc.StallTimeout != nil && *pc.StallTimeout > 0:
+		stall = time.Duration(*pc.StallTimeout) * time.Second
+	case pc.StallTimeout != nil || isLoopbackURL(baseURL):
+		stall = -1
+	}
+	return ai.NewHTTPClient(stall)
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 // BedrockBaseURL is a Bedrock provider's runtime endpoint: its baseUrl, else
@@ -814,6 +850,7 @@ func (pc ProviderConfig) googleProvider(baseURL, key, model string) agent.Provid
 		UserAgent:     UserAgent,
 		MaxTokens:     pc.MaxTokens,
 		TakesImages:   func() bool { return pc.TakesImages(model) },
+		HTTPClient:    pc.httpClient(baseURL),
 	})
 }
 
@@ -827,6 +864,7 @@ func (pc ProviderConfig) anthropicProvider(baseURL, key, model string) agent.Pro
 		UserAgent:     UserAgent,
 		MaxTokens:     pc.MaxTokens,
 		TakesImages:   func() bool { return pc.TakesImages(model) },
+		HTTPClient:    pc.httpClient(baseURL),
 	})
 }
 

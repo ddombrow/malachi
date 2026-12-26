@@ -5,9 +5,7 @@ package ai
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
-	"net"
 	"strings"
 	"unsafe"
 
@@ -255,18 +253,14 @@ func (b *Builder) Broken(err error) {
 	if b.done {
 		return
 	}
-	name, text := "NetworkError", "stream read: "+err.Error()
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		name = agent.DiagnosticNameTimeout
-	}
+	text := "stream read: " + err.Error()
 	if err == io.EOF {
 		text = "Provider stream ended before completion"
 	}
 	b.msg.Diagnostics = append(b.msg.Diagnostics, agent.Diagnostic{
 		Type:      agent.DiagnosticStreamBroken,
 		Timestamp: agent.NowMillis(),
-		Error:     &agent.DiagnosticError{Name: name, Message: err.Error()},
+		Error:     &agent.DiagnosticError{Name: NetworkErrorName(err), Message: err.Error()},
 	})
 	b.Error(agent.StopError, text)
 }

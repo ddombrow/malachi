@@ -32,6 +32,13 @@ const (
 
 	// DiagnosticNameTimeout marks a network error that was a timeout.
 	DiagnosticNameTimeout = "Timeout"
+	// DiagnosticNameStalled marks the timeout of a provider that went
+	// silent, before its reply or partway through it.
+	DiagnosticNameStalled = "Stalled"
+	// DiagnosticNameUnusable marks a network error that comes of how the
+	// provider is set up, such as an address that is not a URL or a
+	// certificate that is not trusted: waiting does not fix it.
+	DiagnosticNameUnusable = "Unusable"
 )
 
 // ErrorKind is why a model call failed, in terms an application can act on:
@@ -61,8 +68,9 @@ const (
 	ErrorNetwork ErrorKind = "network"
 	// ErrorServer is a provider-side failure: a 5xx, or an overloaded model.
 	ErrorServer ErrorKind = "server"
-	// ErrorBadRequest is a request the provider refused as invalid. Retrying
-	// it unchanged fails again.
+	// ErrorBadRequest is a request the provider refused as invalid, or that
+	// could not be sent the way the provider is set up. Retrying it unchanged
+	// fails again.
 	ErrorBadRequest ErrorKind = "bad_request"
 	// ErrorMaxTurns is a run stopped by LoopConfig.MaxTurns before the model
 	// finished. The model did nothing wrong; it needed more turns.
@@ -85,7 +93,7 @@ func (k ErrorKind) Retryable() bool {
 
 // StreamDied reports that a reply failed after the provider had accepted the
 // request, for a reason that sending it again may get past. Failures before
-// that are not included: providers retry those themselves.
+// that are not included: providers retry those themselves, for a while.
 func StreamDied(m *AssistantMessage) bool {
 	if !Classify(m).Retryable() {
 		return false
@@ -93,6 +101,17 @@ func StreamDied(m *AssistantMessage) bool {
 	for _, d := range m.Diagnostics {
 		if d.Type == DiagnosticStreamBroken || d.Type == DiagnosticStreamError {
 			return true
+		}
+	}
+	return false
+}
+
+// Stalled reports that a call failed because the provider went silent. The
+// provider may bill for it all the same.
+func Stalled(m *AssistantMessage) bool {
+	for _, d := range m.Diagnostics {
+		if d.Error != nil && d.Error.Name == DiagnosticNameStalled {
+			return m.StopReason == StopError
 		}
 	}
 	return false
@@ -128,7 +147,10 @@ func Classify(m *AssistantMessage) ErrorKind {
 			kind = ClassifyHTTP(statusCode(d.Error.Code), d.Error.Message)
 		case DiagnosticNetworkError, DiagnosticStreamBroken:
 			kind = ErrorNetwork
-			if d.Error.Name == DiagnosticNameTimeout {
+			if d.Error.Name == DiagnosticNameUnusable {
+				kind = ErrorBadRequest
+			}
+			if d.Error.Name == DiagnosticNameTimeout || d.Error.Name == DiagnosticNameStalled {
 				kind = ErrorTimeout
 			}
 		case DiagnosticStreamError:

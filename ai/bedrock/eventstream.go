@@ -51,6 +51,9 @@ func (fr *frameReader) next() (frame, error) {
 	}
 	rest := make([]byte, total-12)
 	if _, err := io.ReadFull(fr.r, rest); err != nil {
+		if err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return frame{}, err // the connection's, such as a timeout
+		}
 		return frame{}, errors.New("event stream: truncated message")
 	}
 	body, sum := rest[:len(rest)-4], binary.BigEndian.Uint32(rest[len(rest)-4:])

@@ -57,14 +57,14 @@ type LoopConfig struct {
 	RecoverOverflow func(ctx context.Context, req Request, failed *AssistantMessage) (retry Request, history []Message, ok bool)
 
 	// RetryStream decides whether to send a failed call's request again,
-	// waiting first as long as it sees fit. attempt counts the retries of
-	// this call, from 1. The failed reply stays in the transcript, where
-	// WithoutRetried leaves it out of later requests; its tool calls never
-	// run. A retry is not a turn: neither MaxTurns nor Budget sees it.
+	// waiting first as long as it sees fit. failed is every reply of this
+	// call that it was asked about, the latest last. A failed reply stays in
+	// the transcript, where WithoutRetried leaves it out of later requests;
+	// its tool calls never run. A retry is not a turn: neither MaxTurns nor Budget sees it.
 	//
 	// Like RecoverOverflow, which is asked first, it is called only for an
 	// errored attempt and only while the run is not cancelled.
-	RetryStream func(ctx context.Context, failed *AssistantMessage, attempt int) bool
+	RetryStream func(ctx context.Context, failed []*AssistantMessage) bool
 }
 
 // BudgetDecision is what LoopConfig.Budget says about the next provider call.
@@ -187,7 +187,8 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 			// A failed attempt was emitted and persisted like any other
 			// message, so it stays in the transcript when the call is retried.
 			recovered := false
-			for attempt := 1; assistant.StopReason == StopError && ctx.Err() == nil; {
+			var failed []*AssistantMessage
+			for assistant.StopReason == StopError && ctx.Err() == nil {
 				// Overflow recovery retries once, and only when it asks to: it
 				// decides whether the failure was the context running out.
 				if cfg.RecoverOverflow != nil && !recovered {
@@ -200,10 +201,10 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 						continue
 					}
 				}
-				if cfg.RetryStream == nil || !cfg.RetryStream(ctx, assistant, attempt) {
+				failed = append(failed, assistant)
+				if cfg.RetryStream == nil || !cfg.RetryStream(ctx, failed) {
 					break
 				}
-				attempt++
 				messages = append(messages, assistant)
 				newMessages = append(newMessages, assistant)
 				assistant = streamAssistant(ctx, cfg, req, emit)

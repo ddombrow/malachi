@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -67,7 +66,7 @@ type Config struct {
 	TakesImages   func() bool
 	MaxRetries    int           // default 3; negative disables retries
 	MaxRetryDelay time.Duration // default 30s: the longest backoff; a server's Retry-After may be longer, as long as the waits come to at most MaxRetries × MaxRetryDelay
-	HTTPClient    *http.Client  // default: no overall timeout (streams are long)
+	HTTPClient    *http.Client  // default ai.NewHTTPClient(0): no overall timeout (streams are long)
 	// ResponsesModels are served over /responses rather than
 	// /chat/completions. A model the gateway refuses on chat for protocol is
 	// also moved there, once, and remembered.
@@ -97,7 +96,7 @@ func New(cfg Config) *Provider {
 		cfg.MaxRetryDelay = 30 * time.Second
 	}
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{}
+		cfg.HTTPClient = ai.NewHTTPClient(0)
 	}
 	if cfg.Name == "" {
 		cfg.Name = "openai-compatible"
@@ -139,12 +138,7 @@ func diagnose(b *ai.Builder, typ, name, message string, code any) {
 // diagnoseNetwork records a transport failure, marking timeouts so they can
 // be told from a dropped connection.
 func diagnoseNetwork(b *ai.Builder, err error) {
-	name := "NetworkError"
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		name = agent.DiagnosticNameTimeout
-	}
-	diagnose(b, agent.DiagnosticNetworkError, name, err.Error(), nil)
+	diagnose(b, agent.DiagnosticNetworkError, ai.NetworkErrorName(err), err.Error(), nil)
 }
 
 // streamErrorCode is the provider's own code for an error reported inside a
@@ -281,7 +275,7 @@ func (p *Provider) post(ctx context.Context, path string, body []byte, sessionID
 		var retryAfter time.Duration
 		switch {
 		case err != nil:
-			if ctx.Err() != nil || attempt >= p.cfg.MaxRetries {
+			if ctx.Err() != nil || attempt >= p.cfg.MaxRetries || !ai.RetryInPlace(err) {
 				return nil, err
 			}
 		case resp.StatusCode >= 400:

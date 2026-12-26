@@ -672,8 +672,8 @@ func TestLoopRetriesAroundOverflowRecovery(t *testing.T) {
 			req.Messages = agent.ProviderContext(history)
 			return req, history, true
 		},
-		RetryStream: func(_ context.Context, _ *agent.AssistantMessage, attempt int) bool {
-			attempts = append(attempts, attempt)
+		RetryStream: func(_ context.Context, failed []*agent.AssistantMessage) bool {
+			attempts = append(attempts, len(failed))
 			return true
 		},
 	}

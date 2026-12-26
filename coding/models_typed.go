@@ -65,11 +65,12 @@ func (pc ProviderConfig) NewEmbedder() (agent.Embedder, error) {
 			base = pc.BaseURL
 		}
 		return openai.New(openai.Config{
-			Name:      pc.Name,
-			BaseURL:   base,
-			APIKey:    key,
-			Headers:   pc.Headers,
-			UserAgent: UserAgent,
+			Name:       pc.Name,
+			BaseURL:    base,
+			HTTPClient: pc.httpClient(base),
+			APIKey:     key,
+			Headers:    pc.Headers,
+			UserAgent:  UserAgent,
 		}), nil
 	}
 	return nil, badRequest(fmt.Errorf("provider %s: embeddings are not supported for api %q", pc.Name, pc.API))
@@ -85,11 +86,12 @@ func (pc ProviderConfig) NewDecider() (agent.Decider, error) {
 		return nil, err
 	}
 	return systemone.New(systemone.Config{
-		Name:      pc.Name,
-		BaseURL:   pc.DecisionsBaseURL,
-		APIKey:    key,
-		Headers:   pc.Headers,
-		UserAgent: UserAgent,
+		Name:       pc.Name,
+		BaseURL:    pc.DecisionsBaseURL,
+		HTTPClient: pc.httpClient(pc.DecisionsBaseURL),
+		APIKey:     key,
+		Headers:    pc.Headers,
+		UserAgent:  UserAgent,
 	}), nil
 }
 

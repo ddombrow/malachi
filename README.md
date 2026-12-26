@@ -179,20 +179,35 @@ malachi -exec -json -sandbox vm -vm-volume-key slot-3 -- go test ./... | jq .sta
 
 ### Dropped replies
 
-When a model's reply dies partway (the connection drops, or the provider
-reports an overload or a server error in the middle of it), malachi makes the
-call again, up to 5 times, waiting 2, 4, 8, 16 and then 30 seconds. An attempt
-that can't reach the provider takes longer, as it goes through the provider's
-own retries first. The same goes for the summaries of a compaction and for goal
-reviews. The partial reply stays in the session file but is not sent to the
-model again, and none of the tools it was calling run. With `-p`, what it had
-written is already on stdout, so the reply appears again after it, with a note
-on stderr between them; `-mode json` and RPC mode send a `stream_retry` event.
-A retry is not a turn, but its cost counts, a run at its cost limit is not
-retried, and the time limit and `esc` end the wait.
+A model call that fails for a reason that may pass is made again:
 
-A request refused before any reply (a bad key, an exhausted plan) is not
-retried this way: providers retry the refusals worth retrying on their own.
+- **The reply dies partway** (the connection drops, or the provider reports an
+  overload or a server error in the middle of it): up to 5 times, waiting 2,
+  4, 8, 16 and then 30 seconds.
+- **The provider is down** (no connection, or a server error before any
+  reply): up to 15 times in a row, waiting 2 seconds at first and up to a
+  minute later on, for about 15 minutes. Each time goes through the
+  provider's own quick retries first.
+- **The provider goes silent**, before its reply or partway through it: after
+  15 minutes without a byte, up to twice. That long, because some models think
+  for minutes without a sign of it, and each call may be billed. A provider's
+  `stallTimeout` in `settings.json` sets another limit, in seconds, or 0 for
+  none, which is the default for a provider on this computer. Keep-alives
+  count as a sign of life. A connection that has died without closing, as when
+  a laptop slept, is noticed within a minute where the provider speaks HTTP/2.
+
+The same goes for a subagent's calls, scripts' `llm` calls, the summaries of a
+compaction and goal reviews. The partial reply stays in the session file but
+is not sent to the model again, and none of the tools it was calling run. With
+`-p`, what it had written is already on stdout, so the reply appears again
+after it, with a note on stderr between them; `-mode json` and RPC mode send a
+`stream_retry` event. A retry is not a turn, but its cost counts, a run at its
+cost limit is not retried, and the time limit and `esc` end the wait. To give
+up on an outage sooner in a headless run, set `-timeout`.
+
+A request the provider refuses (a bad key, a used-up plan, a rate limit it has
+already waited out) is not retried this way, nor is one that a wrong `baseUrl`
+or an untrusted certificate keeps from being sent.
 
 ### Run limits
 
@@ -365,7 +380,7 @@ that run outside the sandbox, such as `.envrc` or the `Makefile`; carries
 `dir` and `changes`, each `added`, `changed` or `removed` and a path),
 `run_limit_reached` (a run stopped at one of its
 [limits](#run-limits); carries `limit`, `message`, `limits` and `spent`),
-`stream_retry` (a model call [died partway](#dropped-replies) and will be made
+`stream_retry` (a model call [failed](#dropped-replies) and will be made
 again; carries `attempt`, `maxAttempts`, `delayMs` and `errorMessage`),
 `question` and `question_closed` (see [Questions](#questions)),
 `answer` (the [answer](#structured-answers) of a run that asked for one, or

@@ -29,7 +29,7 @@ type Config struct {
 	UserAgent     string        // default "malachi"
 	MaxRetries    int           // default 3; negative disables retries
 	MaxRetryDelay time.Duration // default 30s
-	HTTPClient    *http.Client  // default http.DefaultClient
+	HTTPClient    *http.Client  // default ai.NewHTTPClient(0)
 }
 
 // Client answers decision requests.

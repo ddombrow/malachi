@@ -40,7 +40,7 @@ type HarnessConfig struct {
 	// RecoverOverflow rebuilds and retries a request that failed on context.
 	RecoverOverflow func(ctx context.Context, req Request, failed *AssistantMessage) (Request, []Message, bool)
 	// RetryStream: see LoopConfig.RetryStream.
-	RetryStream func(ctx context.Context, failed *AssistantMessage, attempt int) bool
+	RetryStream func(ctx context.Context, failed []*AssistantMessage) bool
 }
 
 // Listener receives every event of every run, synchronously and in order,

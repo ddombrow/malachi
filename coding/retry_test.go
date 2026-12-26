@@ -122,8 +122,12 @@ func TestStreamRetriesGiveUp(t *testing.T) {
 
 func TestRefusedRequestsAreNotRetried(t *testing.T) {
 	for name, script := range map[string]fake.Script{
-		"unreachable": unreachable, "overloaded": refused(529), "rate limit": refused(429), "bad key": refused(401),
+		"rate limit": refused(429), "bad key": refused(401), "bad request": refused(400),
 		"unexplained": fake.Fail("something broke"),
+		"no such address": func(_ context.Context, _ agent.Request, b *ai.Builder) {
+			b.Message().Diagnostics = []agent.Diagnostic{{Type: agent.DiagnosticNetworkError, Error: &agent.DiagnosticError{Name: agent.DiagnosticNameUnusable}}}
+			b.Error(agent.StopError, "unsupported protocol scheme")
+		},
 	} {
 		p := fake.New(script, fake.Text("no"))
 		s := openLimitedSession(t, p, RunLimits{}, false)
@@ -140,6 +144,133 @@ func TestRefusedRequestsAreNotRetried(t *testing.T) {
 	_ = s.Prompt(context.Background(), "go")
 	if p.Calls() != 2 {
 		t.Errorf("rate limited while recovering: %d calls, want 2", p.Calls())
+	}
+}
+
+func TestOutageIsWaitedOut(t *testing.T) {
+	p := fake.New(refused(503), unreachable, refused(529), refused(504), fake.Text("back"))
+	s := openLimitedSession(t, p, RunLimits{MaxTurns: 1}, false)
+	noRetryDelay(s)
+	retries := retriesOf(s)
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	s.Flush()
+	if got := lastAssistant(s).Text(); got != "back" || p.Calls() != 5 {
+		t.Errorf("reply %q after %d calls", got, p.Calls())
+	}
+	for i, r := range *retries {
+		if r.Attempt != i+1 || r.MaxAttempts != maxOutageRetries {
+			t.Errorf("retry %d is %d of %d", i+1, r.Attempt, r.MaxAttempts)
+		}
+	}
+}
+
+func TestOutageEndsWithTheRunsTime(t *testing.T) {
+	p := fake.New(unreachable, fake.Text("no"))
+	s := openLimitedSession(t, p, RunLimits{Timeout: 50 * time.Millisecond}, false)
+	if ev := limitThenSettle(t, s, "go"); ev.Limit != LimitTime || p.Calls() != 1 {
+		t.Errorf("limit %q after %d calls", ev.Limit, p.Calls())
+	}
+}
+
+func TestRetryPlan(t *testing.T) {
+	now := time.Now()
+	failure := func(typ, name string) *agent.AssistantMessage {
+		return &agent.AssistantMessage{StopReason: agent.StopError, Timestamp: now.UnixMilli(),
+			Diagnostics: []agent.Diagnostic{{Type: typ, Error: &agent.DiagnosticError{Name: name}}}}
+	}
+	died := failure(agent.DiagnosticStreamBroken, "NetworkError")
+	stalled := failure(agent.DiagnosticStreamBroken, agent.DiagnosticNameStalled)
+	noReply := failure(agent.DiagnosticNetworkError, agent.DiagnosticNameStalled)
+	down := failure(agent.DiagnosticNetworkError, "NetworkError")
+	times := func(m *agent.AssistantMessage, n int) []*agent.AssistantMessage {
+		return slices.Repeat([]*agent.AssistantMessage{m}, n)
+	}
+	for _, c := range []struct {
+		name   string
+		failed []*agent.AssistantMessage
+		after  time.Duration
+		wait   time.Duration
+		left   int
+		ok     bool
+	}{
+		{"first death", times(died, 1), 0, 2 * time.Second, 4, true},
+		{"fifth death", times(died, 5), 0, 30 * time.Second, 0, true},
+		{"sixth death", times(died, 6), 0, 0, 0, false},
+		{"first stall", times(stalled, 1), 0, 2 * time.Second, 1, true},
+		{"stalls with and without a reply count together", []*agent.AssistantMessage{noReply, stalled, noReply}, 0, 0, 0, false},
+		{"an outage", times(down, 1), 0, 2 * time.Second, 14, true},
+		{"a long outage", times(down, 15), 14 * time.Minute, time.Minute, 0, true},
+		{"too many refusals", times(down, 16), 0, 0, 0, false},
+		{"too long an outage", times(down, 3), 15 * time.Minute, 0, 0, false},
+		{"a death after an outage has its own count", append(times(down, 9), died), 0, 2 * time.Second, 4, true},
+		{"an outage after a death too", append(times(died, 5), down), 0, 2 * time.Second, 14, true},
+	} {
+		wait, left, ok := retryPlan(c.failed, now.Add(c.after))
+		if wait != c.wait || left != c.left || ok != c.ok {
+			t.Errorf("%s: %s, %d left, %v; want %s, %d, %v", c.name, wait, left, ok, c.wait, c.left, c.ok)
+		}
+	}
+}
+
+// The whole path, from a server that goes silent partway, then before
+// answering at all.
+func TestSilentProviderIsRetried(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // or the server does not see the client leave
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch calls.Add(1) {
+		case 1:
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"par"}}]}`+"\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case 2:
+			<-r.Context().Done()
+		default:
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"whole"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+		}
+	}))
+	defer srv.Close()
+	s := openLimitedSession(t, openai.New(openai.Config{BaseURL: srv.URL, HTTPClient: ai.NewHTTPClient(200 * time.Millisecond)}), RunLimits{}, false)
+	noRetryDelay(s)
+	retries := retriesOf(s)
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	s.Flush()
+	if got := lastAssistant(s); got.Text() != "whole" || calls.Load() != 3 {
+		t.Errorf("reply %q (%s) after %d calls", got.Text(), got.ErrorMessage, calls.Load())
+	}
+	if len(*retries) != 2 || !strings.Contains((*retries)[1].Error, "sent nothing for 200ms") {
+		t.Errorf("retries: %+v", *retries)
+	}
+}
+
+func TestStallTimeoutSetting(t *testing.T) {
+	seconds := func(n int) *int { return &n }
+	for _, c := range []struct {
+		set  *int
+		url  string
+		want time.Duration
+	}{
+		{nil, "https://api.example.com/v1", ai.DefaultStallTimeout},
+		{nil, "http://localhost:11434/v1", 0},
+		{nil, "http://127.0.0.1:1/v1", 0},
+		{nil, "http://[::1]:1/v1", 0},
+		{seconds(60), "http://localhost:11434/v1", time.Minute},
+		{seconds(0), "https://api.example.com/v1", 0},
+	} {
+		if got := ai.StallTimeout((ProviderConfig{StallTimeout: c.set}).httpClient(c.url)); got != c.want {
+			t.Errorf("%v at %s: %s, want %s", c.set, c.url, got, c.want)
+		}
+	}
+	dst := ProviderConfig{StallTimeout: seconds(5)}
+	mergeProvider(&dst, ProviderConfig{})
+	mergeProvider(&dst, ProviderConfig{StallTimeout: seconds(0)})
+	if *dst.StallTimeout != 0 {
+		t.Error("a setting of 0 did not override the preset")
 	}
 }
 

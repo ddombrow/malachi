@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,7 +23,7 @@ type JSONClient struct {
 	UserAgent     string        // default "malachi"
 	MaxRetries    int           // default 3; negative disables retries
 	MaxRetryDelay time.Duration // default 30s: the longest backoff; a server's Retry-After may be longer, as long as the waits come to at most MaxRetries × MaxRetryDelay
-	HTTPClient    *http.Client  // default http.DefaultClient
+	HTTPClient    *http.Client  // default NewHTTPClient(0)
 }
 
 // HTTPError is a reply with an error status.
@@ -69,7 +70,7 @@ func (c JSONClient) Open(ctx context.Context, path string, in any, header http.H
 		maxDelay = 30 * time.Second
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultClient()
 	}
 	ua := c.UserAgent
 	if ua == "" {
@@ -122,7 +123,7 @@ func (c JSONClient) Open(ctx context.Context, path string, in any, header http.H
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if attempt >= retries {
+		if attempt >= retries || !RetryInPlace(err) {
 			return nil, err
 		}
 		// The wait asked for, which fits the budget, else a backoff.
@@ -138,6 +139,8 @@ func (c JSONClient) Open(ctx context.Context, path string, in any, header http.H
 		}
 	}
 }
+
+var defaultClient = sync.OnceValue(func() *http.Client { return NewHTTPClient(0) })
 
 // transient statuses are worth retrying; 529 is "overloaded".
 func transient(status int) bool {
