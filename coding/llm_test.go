@@ -255,7 +255,7 @@ func TestToolListDecidesLLM(t *testing.T) {
 // Where scripts can call a model, judging a lot of text is work for a
 // script. Where they cannot, it is still the model's own.
 func TestLLMChangesTheAdviceOnScripts(t *testing.T) {
-	with := []string{readSeveralWithLLM, ordinaryCallWithLLM, llmGuideline}
+	with := []string{readSeveralWithLLM, ordinaryCallWithModel, llmGuideline}
 	without := []string{readSeveralWithScripts, codemode.OrdinaryCallGuideline}
 	for _, tc := range []struct {
 		tools      []string

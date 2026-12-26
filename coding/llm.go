@@ -30,10 +30,10 @@ const (
 // llmGuideline goes to the model with the script tool's own.
 const llmGuideline = "To check, judge, classify, extract from or summarize many files, or more text than a few files hold, write one script that calls llm once per file, all together, and returns only the findings; then check the ones that matter yourself. Do not split the reading over several turns. When it is only a few files, read them yourself."
 
-// ordinaryCallWithLLM replaces the script tool's advice on when to do
+// ordinaryCallWithModel replaces the script tool's advice on when to do
 // without a script, which leaves everything that takes judgment to the
 // model's own reading.
-const ordinaryCallWithLLM = "Make an ordinary tool call for a single step, or to read a few files you need whole."
+const ordinaryCallWithModel = "Make an ordinary tool call for a single step, or to read a few files you need whole."
 
 // modelCallError is a model call that failed, and why.
 type modelCallError struct {

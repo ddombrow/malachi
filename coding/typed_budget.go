@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai/openai"
 )
 
 // typedSpend is what the session's embed and decide calls have cost: they
@@ -52,7 +53,7 @@ func (s *Session) TypedCost() float64 {
 // crosses it, and any already under way, are the last; a model whose
 // provider does not report cost is refused while a limit is set.
 func (s *Session) Embed(ctx context.Context, ref string, input []string, dimensions int) (*EmbedReply, error) {
-	if err := s.typedAllowed(ref); err != nil {
+	if err := s.typedAllowed(ctx, ref, openai.ModelEmbedding); err != nil {
 		return nil, err
 	}
 	reply, err := s.settings.Embed(ctx, ref, input, dimensions)
@@ -64,7 +65,7 @@ func (s *Session) Embed(ctx context.Context, ref string, input []string, dimensi
 
 // Decide is Settings.Decide under the session's cost limit, as Embed is.
 func (s *Session) Decide(ctx context.Context, ref string, state any, questions map[string]agent.Question) (*DecideReply, error) {
-	if err := s.typedAllowed(ref); err != nil {
+	if err := s.typedAllowed(ctx, ref, openai.ModelDecision); err != nil {
 		return nil, err
 	}
 	reply, err := s.settings.Decide(ctx, ref, state, questions)
@@ -74,20 +75,36 @@ func (s *Session) Decide(ctx context.Context, ref string, state any, questions m
 	return reply, err
 }
 
-func (s *Session) typedAllowed(ref string) error {
+func (s *Session) typedAllowed(ctx context.Context, ref, typ string) error {
 	limit := s.limits.MaxCostUSD
 	if limit <= 0 {
 		return nil
 	}
-	if pc, _, err := s.settings.ResolveModel(ref); err == nil {
-		if rc := pc.ReportsCost; rc == nil || !*rc {
-			return ErrCostNotReported
-		}
+	if err := s.settings.typedReportsCost(ctx, ref, typ); err != nil {
+		return err
 	}
 	if spent := s.TypedCost(); spent >= limit {
 		return &TypedCostLimitError{Spent: spent, Limit: limit}
 	}
 	return nil
+}
+
+// typedReportsCost refuses a model of type typ whose provider does not report
+// cost. A ref that is wrong in itself is refused for that instead: one naming
+// no provider would resolve to the default one, and be blamed for its silence.
+// Any other fault is left for the call to report.
+func (s *Settings) typedReportsCost(ctx context.Context, ref, typ string) error {
+	pc, _, err := s.ResolveModel(ref)
+	if err != nil || pc.ReportsCost != nil && *pc.ReportsCost {
+		return nil
+	}
+	if _, _, err := s.resolveTyped(ref, typ); err != nil {
+		return err // no model, or one of another type
+	}
+	if err := s.checkTypedRef(ctx, ref, typ); err != nil {
+		return err
+	}
+	return ErrCostNotReported
 }
 
 func (s *Session) typedSpent(u agent.Usage) {

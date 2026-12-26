@@ -16,7 +16,7 @@ type SessionCost struct {
 	// Main is the conversation's own replies, those a compaction has since
 	// replaced included.
 	Main float64
-	// Scripts is what scripts' llm and agent calls spent.
+	// Scripts is what scripts' llm, agent and decide calls spent.
 	Scripts float64
 	// Other is compaction summaries and goal reviews. Reviews, and summaries
 	// that came to nothing, are not in the session file, so a resumed session
@@ -41,7 +41,8 @@ func (c *costMeter) add(d SessionCost) {
 }
 
 // Cost is what the session has cost so far, from its start even when it was
-// resumed. Embed and decide calls are apart, in TypedCost.
+// resumed. Embed and Decide, which frontends call outside a run, are apart, in
+// TypedCost.
 func (s *Session) Cost() SessionCost {
 	s.cost.mu.Lock()
 	defer s.cost.mu.Unlock()

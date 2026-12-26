@@ -3,14 +3,18 @@ package coding
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/ai/fake"
+	"github.com/ddombrow/malachi/codemode"
 )
 
 const uiAnswer = `{"model":"judge-1","answers":{"ui":{"type":"noul","noul":0.75}},"usage":{"input_tokens":5,"output_tokens":0,"cost":0.4}}`
@@ -19,19 +23,22 @@ const uiAnswer = `{"model":"judge-1","answers":{"ui":{"type":"noul","noul":0.75}
 // session, what the script gave back and the requests the endpoint got.
 func decideSession(t *testing.T, code string, opts Options, answer http.HandlerFunc) (*Session, string, []map[string]any) {
 	t.Helper()
+	var mu sync.Mutex
 	var reqs []map[string]any
-	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n.Add(1)
 		var req map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		reqs = append(reqs, req) // scripts here call one at a time
+		mu.Lock()
+		reqs = append(reqs, req)
+		mu.Unlock()
 		answer(w, r)
 	}))
 	t.Cleanup(srv.Close)
 	yes := true
 	opts.Cwd, opts.Home, opts.NoSession = t.TempDir(), t.TempDir(), true
-	opts.Provider = fake.New(scriptCall(code), fake.Text("done"))
+	if opts.Provider == nil {
+		opts.Provider = fake.New(scriptCall(code), fake.Text("done"))
+	}
 	reports := &yes
 	if opts.Role == "silent" { // a provider that says nothing of costs
 		reports, opts.Role = nil, ""
@@ -60,21 +67,60 @@ func TestDecideInAScript(t *testing.T) {
 	if want := `["{\"ui\":{\"type\":\"yesNo\",\"yes\":0.75}}",{"answers":{"ui":{"type":"yesNo","yes":0.75}},"model":"judge-1","costUSD":0.4}]`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
+	if len(reqs) != 1 {
+		t.Fatalf("%d requests, want 1", len(reqs))
+	}
 	state, _ := reqs[0]["state"].(map[string]any)
-	if len(reqs) != 1 || reqs[0]["model"] != "judge" || state["title"] != "Add a flag" {
+	if reqs[0]["model"] != "judge" || state["title"] != "Add a flag" {
 		t.Errorf("requests %v", reqs)
+	}
+	if d := scriptRecord(t, s); d.CostUSD != 0.4 || d.Calls[0].CostUSD != 0.4 {
+		t.Errorf("the script's record %+v", d)
 	}
 	if c := s.Cost(); c.Scripts != 0.4 || s.TypedCost() != 0 {
 		t.Errorf("cost %+v, typed %v", c, s.TypedCost())
 	}
 }
 
+func scriptRecord(t *testing.T, s *Session) codemode.Details {
+	t.Helper()
+	for _, m := range s.Harness.Messages() {
+		if r, ok := m.(*agent.ToolResultMessage); ok {
+			return r.Details.(codemode.Details)
+		}
+	}
+	t.Fatal("no script result")
+	return codemode.Details{}
+}
+
+// Choices and scores reach the script in the shapes its description gives,
+// from calls made together.
+func TestDecideChoicesAndScores(t *testing.T) {
+	code := `const ask = (state) => tools.decide({state, questions: {
+  area: {type: "choice", instructions: "Which part?", options: {api: "the API", cli: "the CLI"}},
+  risk: {type: "score", instructions: "How risky?", levels: ["low", "medium", "high"]}}});
+const rs = await Promise.all([ask("a"), ask(["b"]), ask(0), ask(false)]);
+const {area, risk} = rs[3].details.answers;
+return [area.choice, area.probabilities.cli, area.confidence, risk.score, risk.levelProbabilities.join("/")].join()`
+	_, got, reqs := decideSession(t, code, Options{}, replying(`{"answers":{
+"area":{"type":"choice","choice":"api","probabilities":{"api":0.75,"cli":0.25},"confidence":0.5},
+"risk":{"type":"score","score":1.5,"probabilities":{"0":0.25,"2":0.75}}}}`))
+	if got != "api,0.25,0.5,1.5,0.25/0/0.75" || len(reqs) != 4 {
+		t.Errorf("%d requests, got %q", len(reqs), got)
+	}
+}
+
 func TestDecideRefusals(t *testing.T) {
 	for args, want := range map[string]string{
-		`{questions: {q: {type: "yesNo", instructions: "?"}}}`:            `"state" is required`,
-		`{state: "", questions: {q: {type: "yesNo", instructions: "?"}}}`: `"state" is required`,
-		`{state: "x"}`:                `questions must be an object`,
-		`{state: "x", questions: {}}`: `ask at least one`,
+		`{questions: {q: {type: "yesNo", instructions: "?"}}}`:                    `"state" is required`,
+		`{state: "", questions: {q: {type: "yesNo", instructions: "?"}}}`:         `"state" is required`,
+		`{state: " \n", questions: {q: {type: "yesNo", instructions: "?"}}}`:      `"state" is required`,
+		`{state: "x", model: "a/b", questions: {}}`:                               `cannot choose the decision model`,
+		`{state: "x", system: "be strict", questions: {}}`:                        `takes no system`,
+		`{state: "x", prompt: "?", questions: {}}`:                                `unknown argument "prompt"`,
+		`{state: "x", label: 1, questions: {}}`:                                   `"label" must be a string`,
+		`{state: "x"}`:                                                            `questions must be an object`,
+		`{state: "x", questions: {}}`:                                             `ask at least one`,
 		`{state: "x", questions: {q: {type: "maybe", instructions: "?"}}}`:        `type must be`,
 		`{state: "x", questions: {q: {type: "yesNo", instructions: "?", hm: 1}}}`: `unknown field`,
 	} {
@@ -100,6 +146,106 @@ func TestDecideStopsAtAProvidersLimit(t *testing.T) {
 	})
 	if strings.Contains(got, "hit a limit") || len(reqs) != 2 {
 		t.Errorf("%d requests, got %q", len(reqs), got)
+	}
+}
+
+// A rate limit does as well, and llm's limits stop decide.
+func TestDecideSharesProviderLimits(t *testing.T) {
+	_, got, reqs := decideSession(t, `const a = await `+askUI+`; const b = await `+askUI+`; return b.text`, Options{}, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "3600") // too long to wait for
+		http.Error(w, `{"error":"slow down"}`, http.StatusTooManyRequests)
+	})
+	if !strings.Contains(got, "hit a limit") || len(reqs) != 1 {
+		t.Errorf("rate limited: %d requests, got %q", len(reqs), got)
+	}
+	p := fake.New(scriptCall(`await tools.llm({prompt: "x"}); return (await `+askUI+`).text`), fake.Fail("rate limit reached"), fake.Text("done"))
+	_, got, reqs = decideSession(t, "", Options{Provider: p}, replying(uiAnswer))
+	if !strings.Contains(got, "hit a limit") || len(reqs) != 0 {
+		t.Errorf("after llm: %d requests, got %q", len(reqs), got)
+	}
+}
+
+// endedContext is cancelled once ended is set, too late for the call under
+// way to notice.
+type endedContext struct {
+	context.Context
+	ended *atomic.Bool
+}
+
+func (c endedContext) Err() error {
+	if c.ended.Load() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// An answer that comes as the script is stopped was still paid for.
+func TestDecideCostsWhenCancelledTooLate(t *testing.T) {
+	var ended atomic.Bool
+	s, _, _ := decideSession(t, `return 1`, Options{}, func(w http.ResponseWriter, _ *http.Request) {
+		ended.Store(true)
+		_, _ = io.WriteString(w, uiAnswer)
+	})
+	_, err := s.callDecider(endedContext{context.Background(), &ended}, "x", map[string]agent.Question{"ui": {Type: agent.QuestionYesNo, Instructions: "?"}})
+	if c := s.Cost(); !errors.Is(err, context.Canceled) || c.Total() != 0.4 {
+		t.Errorf("%v, cost %+v", err, c)
+	}
+}
+
+// Under a cost limit, a model that names no provider is refused for that, not
+// for the default provider's silence about cost.
+func TestCostLimitNamesTheRealFault(t *testing.T) {
+	settings := &Settings{DefaultProvider: "p", DefaultModel: "chat", DecisionModel: "nosuch/judge", Providers: map[string]ProviderConfig{
+		"p": {BaseURL: "http://127.0.0.1:1", APIKeyEnv: "MALACHI_TEST_UNSET_KEY", Models: []string{"chat"}, DecisionModels: []string{"judge"}},
+	}}
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: settings, Provider: fake.New(), NoSession: true, Limits: RunLimits{MaxCostUSD: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	qs := map[string]agent.Question{"q": {Type: agent.QuestionYesNo, Instructions: "?"}}
+	_, inScript := s.callDecider(context.Background(), "x", qs)
+	_, direct := s.Decide(context.Background(), "nosuch/judge", "x", qs)
+	for name, err := range map[string]error{"script": inScript, "session": direct} {
+		if err == nil || !strings.Contains(err.Error(), `no provider is named "nosuch"`) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for ref, want := range map[string]string{"": "no decision model given", "p/chat": "a decision model is wanted"} {
+		if _, err := s.Decide(context.Background(), ref, "x", qs); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("model %q: %v, want %q", ref, err, want)
+		}
+	}
+	if _, err := s.Decide(context.Background(), "p/judge", "x", qs); !errors.Is(err, ErrCostNotReported) {
+		t.Errorf("a silent provider: %v", err)
+	}
+}
+
+// Advice names only the tools there are.
+func TestDecideAdviceWithoutLLM(t *testing.T) {
+	for _, tc := range []struct {
+		tools     []string
+		want, not []string
+	}{
+		{[]string{"read", "decide", "agent"}, []string{readSeveralWithDecide, ordinaryCallWithModel}, []string{"llm", codemode.OrdinaryCallGuideline}},
+		{[]string{"read", "decide", "llm"}, []string{readSeveralWithBoth, ordinaryCallWithModel, "Use llm instead"}, nil},
+	} {
+		s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: &Settings{DecisionModel: "d/judge"}, Provider: fake.New(), NoSession: true, Tools: tc.tools})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		all := s.system + scriptDescription(s)
+		for _, w := range tc.want {
+			if !strings.Contains(all, w) {
+				t.Errorf("%v: lacks %q", tc.tools, w)
+			}
+		}
+		for _, n := range tc.not {
+			if strings.Contains(all, n) {
+				t.Errorf("%v: has %q", tc.tools, n)
+			}
+		}
 	}
 }
 
@@ -151,7 +297,7 @@ func TestDecideListingShowsTheQuestionTypes(t *testing.T) {
 		if tool.Name != "script" {
 			continue
 		}
-		for _, want := range []string{`type: "yesNo"`, `type: "score", instructions, levels:`, `type: "choice", instructions, options:`} {
+		for _, want := range []string{`type: "yesNo"`, `type: "score", instructions, levels:`, `type: "choice", instructions, options:`, "details.answers.NAME.yes", "state (any): "} {
 			if !strings.Contains(tool.Description, want) {
 				t.Errorf("the listing lacks %s", want)
 			}

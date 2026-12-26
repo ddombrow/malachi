@@ -138,6 +138,9 @@ func toolSection(t *agent.Tool) string {
 		for _, n := range names {
 			p, _ := props[n].(map[string]any)
 			kind, _ := p["type"].(string)
+			if kind == "" {
+				kind = "any"
+			}
 			if !required[n] {
 				kind += ", optional"
 			}

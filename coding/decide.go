@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/ai"
+	"github.com/ddombrow/malachi/ai/openai"
 )
 
 // decideToolName is the tool scripts ask a decision model with.
@@ -24,9 +27,9 @@ const llmGuidelineWithDecide = "To extract from, summarize or explain many files
 // decideQuestions describes the questions in full: the tool's listing does not
 // go into nested arguments, and a model left to guess makes up types.
 const decideQuestions = "By names you choose, each one of these three and nothing else: " +
-	"{type: \"yesNo\", instructions}, answered by yes, the probability of yes; " +
-	"{type: \"score\", instructions, levels: [\"low\", \"medium\", \"high\"]}, two or more levels, lowest first, answered by score, the mean level counting from 0; " +
-	"{type: \"choice\", instructions, options: {name: \"what it means\"}}, two or more options, answered by choice and probabilities"
+	"{type: \"yesNo\", instructions}, answered in details.answers.NAME.yes, the probability of yes; " +
+	"{type: \"score\", instructions, levels: [\"low\", \"medium\", \"high\"]}, two or more levels, lowest first, answered in .score, a number: the mean level counting from 0; " +
+	"{type: \"choice\", instructions, options: {name: \"what it means\"}}, two or more options, answered in .choice, a name, and .probabilities"
 
 // decideDetails are the decide tool's result details.
 type decideDetails struct {
@@ -40,7 +43,7 @@ var decideOutputSchema = object(map[string]any{
 		"type":        "object",
 		"description": "The answers, named as the questions are",
 		"additionalProperties": object(map[string]any{
-			"type":               map[string]any{"enum": []string{wireYesNo, wireChoice, wireScore}},
+			"type":               map[string]any{"type": "string", "enum": []string{wireYesNo, wireChoice, wireScore}},
 			"yes":                typed("number", "yesNo: the probability, 0 to 1, that the answer is yes"),
 			"choice":             typed("string", "choice: the likeliest option"),
 			"probabilities":      map[string]any{"type": "object", "description": "choice: each option's probability", "additionalProperties": map[string]any{"type": "number"}},
@@ -55,8 +58,12 @@ var decideOutputSchema = object(map[string]any{
 
 // newDecideTool is the tool a script asks the user's decision model with
 // (Settings.DecisionModel). stops is shared with the other tools that call
-// models.
-func (s *Session) newDecideTool(stops *scriptStops) *agent.Tool {
+// models; llm says whether scripts have that tool, to send them to it.
+func (s *Session) newDecideTool(stops *scriptStops, llm bool) *agent.Tool {
+	text := "It gives no reasons, quotes or other text."
+	if llm {
+		text = "Use llm instead when you need reasons, quotes or any text back."
+	}
 	return &agent.Tool{
 		Name:  decideToolName,
 		Label: "Decide",
@@ -64,7 +71,7 @@ func (s *Session) newDecideTool(stops *scriptStops) *agent.Tool {
 			"`const r = await tools.decide({state: diff, questions: {ui: {type: \"yesNo\", instructions: \"Does this change the user interface?\"}}}); if (!r.isError) print(r.details.answers.ui.yes)`.",
 		PromptGuidelines: []string{
 			"Give each item a call of its own, all made together, and ask everything about an item in its one call.",
-			"Use llm instead when you need reasons, quotes or any text back.",
+			text,
 			"The model knows only the state and the questions: put what it must know in them, and say in instructions exactly what is asked.",
 			"An answer is an estimate: 0.5 means it cannot tell. Check what matters.",
 			"A failed call was retried already. After a rate or usage limit, the script's later calls are refused.",
@@ -75,7 +82,7 @@ func (s *Session) newDecideTool(stops *scriptStops) *agent.Tool {
 				"type":        "object",
 				"description": decideQuestions,
 				"additionalProperties": object(map[string]any{
-					"type":         map[string]any{"enum": []string{wireYesNo, wireChoice, wireScore}},
+					"type":         map[string]any{"type": "string", "enum": []string{wireYesNo, wireChoice, wireScore}},
 					"instructions": typed("string", "What is asked"),
 					"yes":          typed("string", "yesNo: what yes means (optional)"),
 					"no":           typed("string", "yesNo: what no means (optional)"),
@@ -88,15 +95,7 @@ func (s *Session) newDecideTool(stops *scriptStops) *agent.Tool {
 		OutputSchema: decideOutputSchema,
 		Parallel:     true,
 		Execute: func(ctx context.Context, id string, args map[string]any, _ func(agent.ToolResult)) (agent.ToolResult, error) {
-			state := args["state"]
-			if state == nil || state == "" {
-				return agent.ToolResult{}, errors.New(`argument "state" is required: what to judge`)
-			}
-			raw, err := json.Marshal(args["questions"])
-			if err != nil {
-				return agent.ToolResult{}, err
-			}
-			questions, err := ParseQuestions(raw)
+			state, questions, err := parseDecideArgs(args)
 			if err != nil {
 				return agent.ToolResult{}, err
 			}
@@ -111,6 +110,39 @@ func (s *Session) newDecideTool(stops *scriptStops) *agent.Tool {
 	}
 }
 
+// parseDecideArgs reads a call's arguments. One it does not take is refused:
+// a script written as for llm would otherwise get answers that ignored it.
+func parseDecideArgs(args map[string]any) (state any, questions map[string]agent.Question, err error) {
+	for _, name := range slices.Sorted(maps.Keys(args)) {
+		if args[name] == nil {
+			continue
+		}
+		switch name {
+		case "state", "questions":
+		case "label":
+			if _, ok := args[name].(string); !ok {
+				return nil, nil, errors.New(`argument "label" must be a string`)
+			}
+		case "model":
+			return nil, nil, errors.New("scripts cannot choose the decision model: leave model out")
+		case "system":
+			return nil, nil, errors.New("decide takes no system: say it in the questions' instructions")
+		default:
+			return nil, nil, fmt.Errorf("unknown argument %q: decide takes state, questions and label", name)
+		}
+	}
+	state = args["state"]
+	if text, ok := state.(string); state == nil || ok && strings.TrimSpace(text) == "" {
+		return nil, nil, errors.New(`argument "state" is required: what to judge`)
+	}
+	raw, err := json.Marshal(args["questions"])
+	if err != nil {
+		return nil, nil, err
+	}
+	questions, err = ParseQuestions(raw)
+	return state, questions, err
+}
+
 // callDecider asks the decision model. Its cost counts toward the run and the
 // session as any script's model call does, not toward TypedCost, which is for
 // calls outside a run.
@@ -121,11 +153,14 @@ func (s *Session) callDecider(ctx context.Context, state any, questions map[stri
 		return none, errors.New("not called: the run has reached its cost limit")
 	}
 	if s.limits.MaxCostUSD > 0 {
-		if pc, _, err := s.settings.ResolveModel(ref); err == nil && (pc.ReportsCost == nil || !*pc.ReportsCost) {
-			return none, fmt.Errorf("model %q: %w", ref, ErrCostNotReported)
+		if err := s.settings.typedReportsCost(ctx, ref, openai.ModelDecision); err != nil {
+			return none, fmt.Errorf("model %q: %w", ref, err)
 		}
 	}
 	reply, err := s.settings.Decide(ctx, ref, state, questions)
+	if reply != nil {
+		s.spent(ctx, run, reply.Usage) // paid for, though the script may be gone
+	}
 	if ctx.Err() != nil {
 		return none, ctx.Err()
 	}
@@ -136,7 +171,6 @@ func (s *Session) callDecider(ctx context.Context, state any, questions map[stri
 		}
 		return none, err
 	}
-	s.spent(ctx, run, reply.Usage)
 	text, err := json.Marshal(reply.Answers)
 	if err != nil {
 		return none, err

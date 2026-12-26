@@ -65,8 +65,12 @@ var subagentOutputSchema = object(map[string]any{
 // newAgentTool is the tool a script starts a subagent with: an agent of its
 // own, with its own conversation, that can look but not change anything.
 // It uses the model llm does. stops is shared with llm, so a provider's limit
-// one hits stops both.
-func (s *Session) newAgentTool(stops *scriptStops) *agent.Tool {
+// one hits stops both; llm says whether scripts have it.
+func (s *Session) newAgentTool(stops *scriptStops, llm bool) *agent.Tool {
+	when := "Use agent when the answer takes looking around, not for text the script already holds."
+	if llm {
+		when = "Use agent when the answer takes looking around; when the script already holds the text, llm does it in one call."
+	}
 	models := s.settings.ScriptModels
 	slots := make(chan struct{}, subagentsAtOnce)
 	return &agent.Tool{
@@ -75,7 +79,7 @@ func (s *Session) newAgentTool(stops *scriptStops) *agent.Tool {
 		Description: "Give one task to a subagent: it searches and reads by itself, over many steps, and text is its final reply. It is read-only. With schema, details.value is its answer as data that fits it: " +
 			"`const rs = await Promise.all(dirs.map(d => tools.agent({label: d, prompt: `List the HTTP routes defined under ${d}, with file and line`})))`.",
 		PromptGuidelines: []string{
-			"Use agent when the answer takes looking around; when the script already holds the text, llm does it in one call.",
+			when,
 			"It knows nothing of this conversation: say in the prompt what to find out, where to look and what to return.",
 			fmt.Sprintf("Each is a whole agent run, which costs far more than a tool call. %d run at once, and a script may start %d.", subagentsAtOnce, subagentsPerScript),
 			"It cannot edit files, start agents or ask the user. Its reply may be wrong: check what matters.",

@@ -100,10 +100,10 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 			scriptOnly = append(slices.Clip(scriptOnly), s.newLLMTool(stops))
 		}
 		if named(agentToolName) {
-			scriptOnly = append(slices.Clip(scriptOnly), s.newAgentTool(stops))
+			scriptOnly = append(slices.Clip(scriptOnly), s.newAgentTool(stops, named(llmToolName)))
 		}
 		if strings.TrimSpace(s.settings.DecisionModel) != "" && named(decideToolName) {
-			scriptOnly = append(slices.Clip(scriptOnly), s.newDecideTool(stops))
+			scriptOnly = append(slices.Clip(scriptOnly), s.newDecideTool(stops, named(llmToolName)))
 		}
 		if s.Questions() && named(questionToolName) {
 			scriptOnly = append(scriptOnly, s.newQuestionTool())

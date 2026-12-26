@@ -70,6 +70,16 @@ var exploreGuidelines = []string{
 func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagnostics, onScript func(codemode.Details), servers *MCPManager, mode string) []*agent.Tool {
 	explore, strict := mode == CodeModeExplore, mode == CodeModeStrict
 	llm := slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == llmToolName })
+	decide := slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == decideToolName })
+	several := readSeveralWithScripts
+	switch {
+	case llm && decide:
+		several = readSeveralWithBoth
+	case llm:
+		several = readSeveralWithLLM
+	case decide:
+		several = readSeveralWithDecide
+	}
 	direct := map[string]bool{}
 	var offered, callable []*agent.Tool
 	for _, t := range tools {
@@ -87,10 +97,7 @@ func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagno
 		}
 		for i, g := range c.PromptGuidelines {
 			if g == readSeveral {
-				c.PromptGuidelines[i] = readSeveralWithScripts
-				if llm {
-					c.PromptGuidelines[i] = readSeveralWithLLM
-				}
+				c.PromptGuidelines[i] = several
 			}
 		}
 		direct[t.Name] = true
@@ -109,14 +116,15 @@ func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagno
 	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == "git" }) {
 		script.PromptGuidelines = append(script.PromptGuidelines, gitGuideline)
 	}
-	decide := slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == decideToolName })
+	if llm || decide {
+		if i := slices.Index(script.PromptGuidelines, codemode.OrdinaryCallGuideline); i >= 0 {
+			script.PromptGuidelines[i] = ordinaryCallWithModel
+		}
+	}
 	if decide {
 		script.PromptGuidelines = append(script.PromptGuidelines, decideGuideline)
 	}
 	if llm {
-		if i := slices.Index(script.PromptGuidelines, codemode.OrdinaryCallGuideline); i >= 0 {
-			script.PromptGuidelines[i] = ordinaryCallWithLLM
-		}
 		advice := llmGuideline
 		if decide {
 			advice = llmGuidelineWithDecide

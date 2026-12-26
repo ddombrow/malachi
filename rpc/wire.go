@@ -382,10 +382,10 @@ type statsWire struct {
 	Tokens            tokensWire       `json:"tokens"`
 	Cost              float64          `json:"cost"`
 	ContextUsage      contextUsageWire `json:"contextUsage"`
-	// TypedCost is what embed and decide have cost in this session, which
-	// the cost limit also caps: a malachi extension, left out while 0.
+	// TypedCost is what the embed and decide commands have cost in this
+	// session, which the cost limit also caps: a malachi extension, left out while 0.
 	TypedCost float64 `json:"typedCost,omitempty"`
-	// ScriptCost is what scripts' llm and agent calls have cost, and
+	// ScriptCost is what scripts' llm, agent and decide calls have cost, and
 	// TotalCost everything the session has: Cost, which counts only the
 	// replies still in the transcript, those compaction replaced, scripts,
 	// summaries, goal reviews and TypedCost. Extensions too, left out while 0.
