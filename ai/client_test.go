@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -113,7 +114,28 @@ func TestWrongSetupIsNotRetried(t *testing.T) {
 	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
 	tlsServer.Config.ErrorLog = log.New(io.Discard, "", 0)
 	defer tlsServer.Close()
+	plainServer := httptest.NewServer(http.NotFoundHandler())
+	defer plainServer.Close()
+	// Something that speaks neither HTTP nor TLS.
+	other, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	go func() {
+		for {
+			c, err := other.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(c, "220 mail.example.com ready\r\n")
+			c.Close()
+		}
+	}()
 	for name, base := range map[string]string{
+		"https to an http server": strings.Replace(plainServer.URL, "http:", "https:", 1),
+		"https to something else": "https://" + other.Addr().String(),
+		"no such port":            "http://127.0.0.1:99999/v1", "a port and no host": "https://:443/v1",
 		"no address": "", "no host": "https://", "no scheme": "api.example.com/v1", "untrusted certificate": tlsServer.URL,
 	} {
 		start := time.Now()
@@ -125,9 +147,30 @@ func TestWrongSetupIsNotRetried(t *testing.T) {
 	// Nobody listening may be a server starting up.
 	closed := httptest.NewServer(nil)
 	closed.Close()
-	err := JSONClient{BaseURL: closed.URL, MaxRetries: -1}.Post(context.Background(), "/", 1, nil)
+	err = JSONClient{BaseURL: closed.URL, MaxRetries: -1}.Post(context.Background(), "/", 1, nil)
 	if err == nil || !RetryInPlace(err) || NetworkErrorName(err) != "NetworkError" {
 		t.Errorf("refused connection: %v", err)
+	}
+}
+
+// An error status whose body never comes ends at the first stall: as one if
+// the server is broken, and as the refusal if it said no.
+func TestErrorBodyThatStalls(t *testing.T) {
+	for status, wantStall := range map[int]bool{502: true, 401: false, 429: false} {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			calls.Add(1)
+			w.WriteHeader(status)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}))
+		err := JSONClient{BaseURL: srv.URL, HTTPClient: NewHTTPClient(100 * time.Millisecond)}.Post(context.Background(), "/", 1, nil)
+		var he *HTTPError
+		if isStall(err) != wantStall || !wantStall && (!errors.As(err, &he) || he.Status != status) || calls.Load() != 1 {
+			t.Errorf("%d: %v after %d calls", status, err, calls.Load())
+		}
+		srv.Close()
 	}
 }
 

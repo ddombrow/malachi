@@ -103,10 +103,12 @@ func (c JSONClient) Open(ctx context.Context, path string, in any, header http.H
 			if resp.StatusCode < 400 {
 				return resp, nil
 			}
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-			resp.Body.Close()
-			herr := &HTTPError{Status: resp.StatusCode, Body: string(raw)}
-			if !transient(resp.StatusCode) || attempt >= retries {
+			raw, stall := ReadErrorBody(resp)
+			if stall != nil && resp.StatusCode >= 500 {
+				return nil, stall
+			}
+			herr := &HTTPError{Status: resp.StatusCode, Body: raw}
+			if !transient(resp.StatusCode) || attempt >= retries || stall != nil {
 				return nil, herr
 			}
 			err = herr

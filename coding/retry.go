@@ -100,7 +100,10 @@ func retryPlan(failed []*agent.AssistantMessage, now time.Time) (wait time.Durat
 	for _, m := range failed {
 		switch {
 		case agent.Stalled(m):
-			stalled, outage = stalled+1, nil
+			stalled++
+			if agent.StreamDied(m) { // partway, not before any reply
+				outage = nil
+			}
 		case agent.StreamDied(m):
 			died, outage = died+1, nil
 		default:
@@ -119,7 +122,7 @@ func retryPlan(failed []*agent.AssistantMessage, now time.Time) (wait time.Durat
 			return 0, 0, false
 		}
 		// The first one's timestamp is when that call was made.
-		if now.Sub(time.UnixMilli(outage[0].Timestamp)) >= maxOutage {
+		if since := outage[0].Timestamp; since > 0 && now.Sub(time.UnixMilli(since)) >= maxOutage {
 			return 0, 0, false
 		}
 	}

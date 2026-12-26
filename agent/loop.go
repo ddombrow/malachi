@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -202,7 +203,7 @@ func Run(ctx context.Context, cfg LoopConfig, history []Message, prompts []Messa
 					}
 				}
 				failed = append(failed, assistant)
-				if cfg.RetryStream == nil || !cfg.RetryStream(ctx, failed) {
+				if cfg.RetryStream == nil || !cfg.RetryStream(ctx, slices.Clip(failed)) {
 					break
 				}
 				messages = append(messages, assistant)

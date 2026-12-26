@@ -184,6 +184,8 @@ func TestRetryPlan(t *testing.T) {
 	stalled := failure(agent.DiagnosticStreamBroken, agent.DiagnosticNameStalled)
 	noReply := failure(agent.DiagnosticNetworkError, agent.DiagnosticNameStalled)
 	down := failure(agent.DiagnosticNetworkError, "NetworkError")
+	undated := failure(agent.DiagnosticNetworkError, "NetworkError")
+	undated.Timestamp = 0
 	times := func(m *agent.AssistantMessage, n int) []*agent.AssistantMessage {
 		return slices.Repeat([]*agent.AssistantMessage{m}, n)
 	}
@@ -205,6 +207,9 @@ func TestRetryPlan(t *testing.T) {
 		{"too many refusals", times(down, 16), 0, 0, 0, false},
 		{"too long an outage", times(down, 3), 15 * time.Minute, 0, 0, false},
 		{"a death after an outage has its own count", append(times(down, 9), died), 0, 2 * time.Second, 4, true},
+		{"a stall before any reply does not end an outage", []*agent.AssistantMessage{down, noReply, down}, 0, 4 * time.Second, 13, true},
+		{"a stall partway through one does", []*agent.AssistantMessage{down, stalled, down}, 0, 2 * time.Second, 14, true},
+		{"no timestamp", []*agent.AssistantMessage{undated}, 0, 2 * time.Second, 14, true},
 		{"an outage after a death too", append(times(died, 5), down), 0, 2 * time.Second, 14, true},
 	} {
 		wait, left, ok := retryPlan(c.failed, now.Add(c.after))
@@ -257,6 +262,7 @@ func TestStallTimeoutSetting(t *testing.T) {
 	}{
 		{nil, "https://api.example.com/v1", ai.DefaultStallTimeout},
 		{nil, "http://localhost:11434/v1", 0},
+		{nil, "http://LOCALHOST:1/v1", 0},
 		{nil, "http://127.0.0.1:1/v1", 0},
 		{nil, "http://[::1]:1/v1", 0},
 		{seconds(60), "http://localhost:11434/v1", time.Minute},

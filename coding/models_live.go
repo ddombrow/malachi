@@ -65,11 +65,12 @@ func (pc ProviderConfig) FetchModelInfo(ctx context.Context) ([]openai.ModelInfo
 	switch pc.API {
 	case "", openai.API:
 		infos, err := openai.New(openai.Config{
-			Name:      pc.Name,
-			BaseURL:   pc.BaseURL,
-			APIKey:    key,
-			Headers:   pc.Headers,
-			UserAgent: UserAgent,
+			Name:       pc.Name,
+			BaseURL:    pc.BaseURL,
+			APIKey:     key,
+			Headers:    pc.Headers,
+			UserAgent:  UserAgent,
+			HTTPClient: pc.httpClient(pc.BaseURL),
 		}).ListModelInfo(ctx)
 		if err != nil {
 			return nil, err

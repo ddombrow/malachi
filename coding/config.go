@@ -819,7 +819,7 @@ func isLoopbackURL(raw string) bool {
 		return false
 	}
 	ip := net.ParseIP(u.Hostname())
-	return u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
+	return strings.EqualFold(u.Hostname(), "localhost") || ip != nil && ip.IsLoopback()
 }
 
 // BedrockBaseURL is a Bedrock provider's runtime endpoint: its baseUrl, else

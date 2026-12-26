@@ -109,6 +109,9 @@ func StreamDied(m *AssistantMessage) bool {
 // Stalled reports that a call failed because the provider went silent. The
 // provider may bill for it all the same.
 func Stalled(m *AssistantMessage) bool {
+	if m == nil {
+		return false
+	}
 	for _, d := range m.Diagnostics {
 		if d.Error != nil && d.Error.Name == DiagnosticNameStalled {
 			return m.StopReason == StopError

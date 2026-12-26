@@ -46,9 +46,15 @@ func stalled(err error) bool {
 }
 
 // unusable reports that err comes of the provider's address or certificate.
+// A name that does not resolve is not among them: that is also how being
+// offline looks.
 func unusable(err error) bool {
-	var ce *tls.CertificateVerificationError
-	if errors.As(err, &ce) {
+	var (
+		cert   *tls.CertificateVerificationError
+		notTLS tls.RecordHeaderError
+		addr   *net.AddrError // a port that does not exist, say
+	)
+	if errors.As(err, &cert) || errors.As(err, &notTLS) || errors.As(err, &addr) || errors.Is(err, http.ErrSchemeMismatch) {
 		return true
 	}
 	var ue *url.Error
@@ -56,13 +62,26 @@ func unusable(err error) bool {
 		return false
 	}
 	u, perr := url.Parse(ue.URL)
-	return perr != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https"
+	return perr != nil || u.Hostname() == "" || u.Scheme != "http" && u.Scheme != "https"
 }
 
 // RetryInPlace reports whether a request that failed in transport is worth
 // a provider's own quick retries. A stall is not: it has waited long enough,
 // and may be billed for each time, so whether to go on is for the caller.
 func RetryInPlace(err error) bool { return !stalled(err) && !unusable(err) }
+
+// ReadErrorBody reads and closes the body of an error reply, for its
+// message. stall is set when the provider went silent before the end of it,
+// which makes the request not worth retrying in place: report the stall for
+// a server error, and any other status as usual, since it says more.
+func ReadErrorBody(resp *http.Response) (body string, stall error) {
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if stalled(err) {
+		stall = err
+	}
+	return string(raw), stall
+}
 
 // NetworkErrorName is the diagnostic name of a transport failure: it tells
 // timeouts, stalls and a wrong setup from a dropped connection.

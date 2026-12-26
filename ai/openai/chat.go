@@ -279,10 +279,12 @@ func (p *Provider) post(ctx context.Context, path string, body []byte, sessionID
 				return nil, err
 			}
 		case resp.StatusCode >= 400:
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-			resp.Body.Close()
-			herr := &httpError{status: resp.StatusCode, body: string(raw)}
-			if !isTransient(resp.StatusCode) || attempt >= p.cfg.MaxRetries {
+			raw, stall := ai.ReadErrorBody(resp)
+			if stall != nil && resp.StatusCode >= 500 {
+				return nil, stall
+			}
+			herr := &httpError{status: resp.StatusCode, body: raw}
+			if !isTransient(resp.StatusCode) || attempt >= p.cfg.MaxRetries || stall != nil {
 				return nil, herr
 			}
 			if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil {
