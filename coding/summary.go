@@ -2,6 +2,8 @@ package coding
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -55,6 +57,14 @@ func SummarizeToolCall(name string, args map[string]any) string {
 		what := str("label")
 		if strings.TrimSpace(what) == "" {
 			what = str("prompt")
+		}
+		return clipLine(strings.Join(append([]string{name}, strings.Fields(what)...), " "), 100)
+	case decideToolName:
+		what := str("label")
+		if strings.TrimSpace(what) == "" {
+			// The questions' names say more than the state's first words.
+			qs, _ := args["questions"].(map[string]any)
+			what = strings.Join(slices.Sorted(maps.Keys(qs)), ", ")
 		}
 		return clipLine(strings.Join(append([]string{name}, strings.Fields(what)...), " "), 100)
 	case questionToolName:

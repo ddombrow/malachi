@@ -100,7 +100,7 @@ role and tools:
 | Flag | Effect |
 | --- | --- |
 | `-role FILE` | FILE's text opens the system prompt in place of the coding assistant's; the tools, instruction files and guidelines still follow it |
-| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git`, `llm`, `agent`, `question` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
+| `-tools LIST` | the built-in tools to offer, comma-separated, of `read`, `grep`, `glob`, `bash`, `fetch`, `edit`, `write`, `jobs`, `git`, `llm`, `agent`, `decide`, `question` (default all; `""` for none). A tool left out is not offered, and a script cannot call it either |
 | `-no-mcp` | start no [MCP servers](#mcp-servers): `mcp.json` is not read, so only the built-in tools `-tools` names are offered |
 
 `malachi -mode rpc -tools read,grep,glob -no-mcp -role scout.md` makes an
@@ -338,7 +338,7 @@ which follows Pi's, so clients written for those should work here.
 | `compact` (`customInstructions?`), `set_auto_compaction` (`enabled`) | the summary, `firstKeptEntryId`, token estimates before and after |
 | `set_auto_compact_reserve` (`tokens`, or `restoreDefault: true`) | `autoCompactReserve` and `autoCompactThreshold` in force, for this session |
 | `new_session`, `switch_session` (`sessionPath` or `sessionId`) | `cancelled` |
-| `get_session_stats` | message and token counts, cost, context usage; `typedCost`, what `embed` and `decide` have cost; `scriptCost`, what scripts' `llm` and `agent` calls have; and `totalCost`, everything the session has cost, messages since compacted away included (malachi extensions, left out while 0) |
+| `get_session_stats` | message and token counts, cost, context usage; `typedCost`, what `embed` and `decide` have cost; `scriptCost`, what scripts' `llm`, `agent` and `decide` calls have; and `totalCost`, everything the session has cost, messages since compacted away included (malachi extensions, left out while 0) |
 | `set_trust` (`decision`: `trusted`/`untrusted`, `remember?`, `scope?: "parent"`) | the new `projectTrust`; while it is `pending`, `changed` lists the files changed or added since the project was trusted |
 
 Ordering: a `prompt`'s response comes before the events of the run it
@@ -448,8 +448,8 @@ malachi -p -answer-schema verdict.json "Do the tests cover the parser's error pa
 
 ### Embeddings and decisions
 
-Embedding and decision models are called on their own, outside any run, from
-RPC (`embed`, `decide`) and the command line (`-embed`, `-decide`), which
+Embedding and decision models are called on their own, outside any run (but see
+[`decide` in scripts](#code-mode)), from RPC (`embed`, `decide`) and the command line (`-embed`, `-decide`), which
 print the same JSON. They take a model as `provider/model`; see
 [Configuration](#configuration) for the providers that serve them, or ask:
 `get_available_models` with `"types": ["embedding", "decision"]`, or
@@ -864,6 +864,34 @@ the script's own timeout does not count. They use the same model as `llm`
 calls, what they cost counts toward the run's cost limit, and they never
 outlive the script. A subagent's conversation is not saved. `-tools` can leave
 `agent` out.
+
+A script can also ask a [decision model](#embeddings-and-decisions), which
+answers typed questions with probabilities instead of text, for sorting,
+filtering or ranking many items. Name one in `settings.json` and scripts get
+a `decide` tool; without it there is none:
+
+```json
+"decisionModel": "opencode-go/jev-1.14"
+```
+
+```js
+const { paths } = (await tools.glob({ pattern: "docs/*.md" })).details;
+const rs = await Promise.all(paths.map(async (path) => {
+  const { text } = await tools.read({ path });
+  const r = await tools.decide({
+    state: text,
+    questions: { stale: { type: "yesNo", instructions: "Does this page describe a removed feature?" } },
+  });
+  return { path, stale: r.isError ? null : r.details.answers.stale.yes };
+}));
+return rs.sort((a, b) => b.stale - a.stale).slice(0, 10);
+```
+
+The questions and `details.answers` have the shapes described under
+[decision models](#embeddings-and-decisions). The model that writes the script
+cannot choose the decision model. Costs and provider limits are treated as for
+`llm` calls: a cost limit on a decision model whose provider reports no cost
+refuses the call. `-tools` can leave `decide` out.
 
 Scripts can also ask you something, with a `question` tool the model is not
 offered directly:

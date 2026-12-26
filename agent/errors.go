@@ -125,7 +125,7 @@ func Classify(m *AssistantMessage) ErrorKind {
 		var kind ErrorKind
 		switch d.Type {
 		case DiagnosticHTTPError:
-			kind = classifyHTTP(statusCode(d.Error.Code), d.Error.Message)
+			kind = ClassifyHTTP(statusCode(d.Error.Code), d.Error.Message)
 		case DiagnosticNetworkError, DiagnosticStreamBroken:
 			kind = ErrorNetwork
 			if d.Error.Name == DiagnosticNameTimeout {
@@ -133,7 +133,7 @@ func Classify(m *AssistantMessage) ErrorKind {
 			}
 		case DiagnosticStreamError:
 			if status := statusCode(d.Error.Code); status >= 400 {
-				kind = classifyHTTP(status, d.Error.Message)
+				kind = ClassifyHTTP(status, d.Error.Message)
 				break
 			}
 			code, _ := d.Error.Code.(string)
@@ -146,7 +146,9 @@ func Classify(m *AssistantMessage) ErrorKind {
 	return classifyText(m.ErrorMessage)
 }
 
-func classifyHTTP(status int, body string) ErrorKind {
+// ClassifyHTTP is the kind of a failure a provider answered with status and
+// body.
+func ClassifyHTTP(status int, body string) ErrorKind {
 	text := strings.ToLower(body)
 	switch {
 	case status == 401 || status == 403:

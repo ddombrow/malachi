@@ -102,6 +102,9 @@ func (s *Session) toolsFor(mode string) []*agent.Tool {
 		if named(agentToolName) {
 			scriptOnly = append(slices.Clip(scriptOnly), s.newAgentTool(stops))
 		}
+		if strings.TrimSpace(s.settings.DecisionModel) != "" && named(decideToolName) {
+			scriptOnly = append(slices.Clip(scriptOnly), s.newDecideTool(stops))
+		}
 		if s.Questions() && named(questionToolName) {
 			scriptOnly = append(scriptOnly, s.newQuestionTool())
 		}
