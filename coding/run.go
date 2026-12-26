@@ -463,7 +463,8 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState, goalRu
 		// before announcing it settled. Refresh the estimate first: the last
 		// provider measurement predates the assistant's final response.
 		// Usually that only starts a summary, and the run settles.
-		if waits {
+		// One only prepared is left for when it is needed.
+		if waits && s.State().Summarizing {
 			if joined, _ := s.joinSummary(ctx); joined {
 				continue // a steer or follow-up may have arrived meanwhile
 			}
@@ -713,8 +714,11 @@ func (s *Session) Abort() {
 	// One prepared and written costs nothing more to keep.
 	stoppable := s.summary != nil && (s.summary.due || s.summary.written == nil)
 	if !s.running && !s.compacting && execCancel == nil && stoppable {
+		due := s.summary.due
 		s.dropSummaryLocked()
-		s.holdSummariesLocked()
+		if due { // else you never saw it, and did not refuse the next
+			s.holdSummariesLocked()
+		}
 	}
 	s.runMu.Unlock()
 	if execCancel != nil {

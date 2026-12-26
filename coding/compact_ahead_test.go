@@ -239,7 +239,7 @@ func TestTooLongSummaryRequestIsShortened(t *testing.T) {
 		t.Fatalf("warnings: %q", res.Warnings)
 	}
 
-	p = fake.New(tooLong, tooLong, tooLong, tooLong, tooLong)
+	p = fake.New(tooLong, tooLong, tooLong, tooLong, tooLong, tooLong, tooLong)
 	s = newTestSession(t, 1_000_000, p)
 	seedHistory(t, s, longTranscript(100))
 	if _, err := s.Summarize(context.Background(), "", nil); err == nil || !strings.Contains(err.Error(), "too long") {
@@ -288,10 +288,14 @@ func TestSummaryListsRunningJobs(t *testing.T) {
 		}
 	}
 
-	s := newTestSession(t, 1_000_000, fake.New(fake.Text(goodSummary)))
+	s, err := Open(Options{Cwd: t.TempDir(), Home: t.TempDir(), Settings: testSettings(1_000_000), Model: "test/m", Provider: fake.New(fake.Text(goodSummary)), Sandbox: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
 	seedHistory(t, s, longTranscript(100))
 	if _, err := s.jobs.start(s.cwd, ToolOptions{}, s.sandboxPolicy(), "sleep 60", "waiting"); err != nil {
-		t.Skipf("no job could be started here: %v", err)
+		t.Fatal(err)
 	}
 	res, err := s.Summarize(context.Background(), "", nil)
 	if err != nil {
@@ -299,5 +303,183 @@ func TestSummaryListsRunningJobs(t *testing.T) {
 	}
 	if !strings.Contains(res.Summary, "sleep 60 (waiting)") {
 		t.Fatalf("the running job is missing:\n%s", res.Summary)
+	}
+}
+
+// prepared is a session, below the threshold, whose last run left summary
+// prepared.
+func prepared(t *testing.T, main []fake.Script, summaries ...fake.Script) (*Session, splitProvider, *events) {
+	t.Helper()
+	s, p := backgroundSession(t, RunLimits{}, append([]fake.Script{callGlob("c0"), fake.Text("ready")}, main...), summaries)
+	setRoom(t, s, 5_000)
+	ev := watch(t, s)
+	submit(t, s, "prepare")
+	ev.settled()
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if s.summary == nil || s.summary.due {
+		t.Fatalf("the fixture must leave a summary prepared: %+v", s.summary)
+	}
+	return s, p, ev
+}
+
+// Aborting while idle stops a summary being prepared, which was never shown,
+// so it says nothing about the next one that is needed.
+func TestAbortedPreparationDoesNotHoldTheNextSummary(t *testing.T) {
+	var s *Session
+	unfinished, started, _ := gate(goodSummary)
+	late := func(ctx context.Context, req agent.Request, b *ai.Builder) {
+		summaryDone(t, s)
+		callGlob("c2")(ctx, req, b)
+	}
+	s, p, ev := prepared(t, []fake.Script{callGlob("c1"), late, fake.Text("done")}, unfinished, fake.Text(goodSummary))
+	await(t, "the summary to start", started)
+	s.Abort()
+	setRoom(t, s, -2_000)
+	submit(t, s, "work")
+	if end := ev.compactionEnd(); end.Result == nil {
+		t.Fatalf("end: %+v", end)
+	}
+	ev.settled()
+	if !startsWithSummary(p.main.Requests[4].Messages) {
+		t.Fatal("the summary was not written between the run's turns")
+	}
+}
+
+// A prepared summary that does not shrink the conversation enough is
+// followed by another before the run settles.
+func TestPreparedSummaryMayNotBeEnough(t *testing.T) {
+	var threshold int
+	long := func(ctx context.Context, req agent.Request, b *ai.Builder) {
+		// More than the threshold by itself, and within the window with the rest.
+		fake.Text(strings.Repeat("text", threshold))(ctx, req, b)
+	}
+	second, started, release := gate(goodSummary)
+	s, _, ev := prepared(t, []fake.Script{long}, fake.Text(goodSummary), second)
+	summaryDone(t, s)
+	s.estimateContext()
+	threshold = int(s.ContextStats().EstimatedPrompt) + 5_000
+	s.mu.Lock()
+	s.provider.ContextWindow = 2 * threshold
+	s.mu.Unlock()
+	if err := s.SetAutoCompactReserve(threshold); err != nil {
+		t.Fatal(err)
+	}
+	s.runMu.Lock()
+	s.summary.start = threshold // still prepared for this window
+	s.runMu.Unlock()
+	submit(t, s, "work")
+	if end := ev.compactionEnd(); end.Result == nil {
+		t.Fatalf("end: %+v", end)
+	}
+	await(t, "another summary to start", started)
+	close(release)
+	if end := ev.compactionEnd(); end.Result == nil {
+		t.Fatalf("second end: %+v", end)
+	}
+}
+
+func TestPreparedSummaryIsEnoughAsTheRunSettles(t *testing.T) {
+	var s *Session
+	last := func(ctx context.Context, req agent.Request, b *ai.Builder) {
+		setRoom(t, s, -2_000)
+		fake.Text("done")(ctx, req, b)
+	}
+	s, p, ev := prepared(t, []fake.Script{last}, fake.Text(goodSummary), fake.Text(goodSummary))
+	summaryDone(t, s)
+	submit(t, s, "work")
+	if end := ev.compactionEnd(); end.Result == nil {
+		t.Fatalf("end: %+v", end)
+	}
+	ev.settled()
+	summaryDone(t, s)
+	if n := len(p.summary.Requests); n != 1 {
+		t.Fatalf("%d summaries, want the prepared one", n)
+	}
+}
+
+func TestWaitingRunLeavesAPreparedSummaryBelowTheThreshold(t *testing.T) {
+	s, _, ev := prepared(t, []fake.Script{fake.Text("done")}, fake.Text(goodSummary))
+	summaryDone(t, s)
+	if err := s.Prompt(context.Background(), "short"); err != nil {
+		t.Fatal(err)
+	}
+	if got := compactions(ev); len(got) != 0 {
+		t.Fatalf("reported: %+v", got)
+	}
+	if startsWithSummary(s.Harness.Messages()) || s.summary == nil {
+		t.Fatal("the summary should still be waiting")
+	}
+}
+
+func TestPreparedSummaryIsDroppedWhenTheWindowGrows(t *testing.T) {
+	for _, grown := range []bool{false, true} {
+		s, p, ev := prepared(t, []fake.Script{fake.Text("one"), callGlob("c1"), fake.Text("two")}, fake.Text(goodSummary), fake.Text(goodSummary))
+		summaryDone(t, s)
+		if grown {
+			setRoom(t, s, 200_000)
+		}
+		submit(t, s, "one")
+		ev.settled()
+		s.runMu.Lock()
+		kept := s.summary != nil
+		s.runMu.Unlock()
+		if kept == grown {
+			t.Errorf("window grown %v: kept %v", grown, kept)
+		}
+		if !grown {
+			// Below where it started, but for no reason of the window's.
+			s.runMu.Lock()
+			s.summary.start = 1 << 30
+			s.runMu.Unlock()
+			setRoom(t, s, 200_000)
+		} else {
+			setRoom(t, s, 5_000)
+		}
+		submit(t, s, "two")
+		ev.settled()
+		summaryDone(t, s)
+		s.runMu.Lock()
+		if s.summary == nil {
+			t.Errorf("window grown %v: no summary is prepared at the end", grown)
+		}
+		s.runMu.Unlock()
+		if n, want := len(p.summary.Requests), map[bool]int{false: 1, true: 2}[grown]; n != want {
+			t.Errorf("window grown %v: %d summaries, want %d", grown, n, want)
+		}
+		if got := compactions(ev); len(got) != 0 {
+			t.Errorf("window grown %v: reported %+v", grown, got)
+		}
+	}
+}
+
+func TestClippingAlwaysShortens(t *testing.T) {
+	for n := maxClippedEntryBytes + 1; n < maxClippedEntryBytes+40; n++ {
+		in := []summarizerEntry{{"user", strings.Repeat("é", n/2) + strings.Repeat("x", n%2)}}
+		if out, _ := shrinkEntries(in, n+entryOverhead-1); len(out[0].text) >= n || out[0].role != "user" {
+			t.Fatalf("%d bytes became %d", n, len(out[0].text))
+		}
+	}
+}
+
+// With nothing left to leave out, a request that is still too long fails: a
+// summary of an omission note must not replace the conversation.
+func TestSummaryOfNothingIsRefused(t *testing.T) {
+	p := fake.New(tooLong, fake.Text(goodSummary))
+	s := newTestSession(t, 1_000_000, p)
+	var msgs []agent.Message
+	for i := range 15 {
+		ask := "go"
+		if i == 4 { // the last one summarized, and nearly all there is
+			ask = strings.Repeat("x", 1_900)
+		}
+		msgs = append(msgs, agent.NewUserText(ask), assistantText("ok"))
+	}
+	seedHistory(t, s, msgs)
+	if _, err := s.Summarize(context.Background(), "", nil); err == nil {
+		t.Fatal("a summary of nothing was accepted")
+	}
+	if len(p.Requests) != 1 {
+		t.Fatalf("%d requests", len(p.Requests))
 	}
 }

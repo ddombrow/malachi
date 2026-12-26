@@ -841,12 +841,12 @@ func TestSummaryIsNotFaultedForToolOutputItNeverSaw(t *testing.T) {
 	}
 	summary := "## Goal\nFix the boundary bug in coding/compact.go.\n\n## Progress\nDone: `compactBoundary` anchors on agent.UserMessage.\n\n" +
 		"## Next Steps\nNone.\n\n## Critical Context\ncoding/compact.go, compactBoundary, agent.UserMessage. " + strings.Repeat("Nothing else is pending. ", 6)
-	if w := validateSummary(summary, messages); len(w) != 0 {
+	if w := validateSummary(summary, "", summarizerView(messages)); len(w) != 0 {
 		t.Fatalf("a summary that kept everything it was shown should not warn: %v", w)
 	}
 	// What it was shown still counts, including the path a tool was run on.
 	lossy := "## Goal\nFix a bug.\n\n## Progress\nDone.\n\n" + strings.Repeat("Nothing else is pending. ", 10)
-	if w := validateSummary(lossy, messages); len(w) != 1 || !strings.Contains(w[0], "identifiers") {
+	if w := validateSummary(lossy, "", summarizerView(messages)); len(w) != 1 || !strings.Contains(w[0], "identifiers") {
 		t.Fatalf("a summary that dropped the names it was shown should say so: %v", w)
 	}
 }
@@ -945,13 +945,13 @@ func TestSummaryIsCheckedForRecurringNamesNotTheOldestOnes(t *testing.T) {
 			agent.NewUserText("keep going on coding/compact.go and `distinctiveIdentifiers`"),
 			assistantText("updated `distinctiveIdentifiers` in coding/compact.go"))
 	}
-	ids := distinctiveIdentifiers(messages)
+	ids := distinctiveIdentifiers("", summarizerView(messages))
 	if len(ids) != 2 || ids[0] != "coding/compact.go" && ids[0] != "distinctiveIdentifiers" {
 		t.Fatalf("only the recurring names should be checked: %v", ids)
 	}
 	summary := "## Goal\nRework `distinctiveIdentifiers` in coding/compact.go.\n\n## Progress\nUnderway.\n\n" +
 		strings.Repeat("Nothing else is pending. ", 10)
-	if w := validateSummary(summary, messages); len(w) != 0 {
+	if w := validateSummary(summary, "", summarizerView(messages)); len(w) != 0 {
 		t.Fatalf("a summary that kept the recurring names should not warn: %v", w)
 	}
 }
@@ -963,7 +963,7 @@ func TestPreviousHandoverNamesAreCheckedForOnOneMention(t *testing.T) {
 		&agent.CompactionSummaryMessage{Summary: "## Goal\nFix sandbox/policy.go."},
 		agent.NewUserText("and a one-off look at misc/once.go"),
 	}
-	ids := distinctiveIdentifiers(messages)
+	ids := distinctiveIdentifiers(messages[0].(*agent.CompactionSummaryMessage).Summary, summarizerView(messages))
 	if len(ids) != 1 || ids[0] != "sandbox/policy.go" {
 		t.Fatalf("want only the handover's name: %v", ids)
 	}

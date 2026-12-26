@@ -22,7 +22,7 @@ const (
 // autoCompactNote is the instruction given to the model when the session
 // compacts itself rather than being asked. It states why, so the handover is
 // written for the situation it has to survive.
-const autoCompactNote = `This compaction was started automatically: the conversation reached roughly %d tokens against a configured limit of %d, and the remaining window is being kept for the next prompt, its reply, and following turns.
+const autoCompactNote = `This compaction was started automatically: the conversation has roughly %d tokens and is compacted at %d, and the remaining window is being kept for the next prompt, its reply, and following turns.
 
 Write the handover so the work can continue without the earlier turns. Keep what is still needed to act: what is being built, decisions already made and why, constraints and conventions in force, files and symbols that matter, and anything left unfinished or explicitly rejected. Prefer recording a concrete path, name, or decision over recounting the conversation.`
 

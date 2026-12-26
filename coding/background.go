@@ -28,6 +28,8 @@ type backgroundSummary struct {
 	written *writtenSummary // set once it is written
 	// due is set, and the start reported, once the conversation needs it.
 	due bool
+	// start is how large the conversation had to be for this to be prepared.
+	start int
 }
 
 // summaryLead is how many tokens ahead of the threshold a run starts on a
@@ -43,24 +45,30 @@ const closeSummaryWait = 2 * time.Second
 type backgroundKey struct{}
 
 // inBackground reports that ctx is a background summary's.
-func inBackground(ctx context.Context) bool { return ctx.Value(backgroundKey{}) != nil }
+func inBackground(ctx context.Context) bool { return backgroundOf(ctx) != nil }
+
+func backgroundOf(ctx context.Context) *backgroundSummary {
+	bg, _ := ctx.Value(backgroundKey{}).(*backgroundSummary)
+	return bg
+}
 
 // preparing reports that ctx is that of a background summary whose start has
 // not been reported.
 func (s *Session) preparing(ctx context.Context) bool {
-	if !inBackground(ctx) {
+	bg := backgroundOf(ctx)
+	if bg == nil {
 		return false
 	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
-	return s.summary == nil || !s.summary.due
+	return s.summary != bg || !bg.due
 }
 
 // startSummary starts writing a summary in the background, unless one is
 // under way or one has failed in this run: see summaryHeldRun. due says the
-// conversation needs it now; one that was prepared is then put in place, if
-// it is written.
+// conversation needs it now, which goes for one under way too.
 func (s *Session) startSummary(plan compactionPlan, instructions string, due bool) {
+	start := summaryStart(s.AutoCompactionThreshold())
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	if s.compacting || s.autoCompactOff || s.summaryHeldRun || !due && s.summaryHeldAhead {
@@ -73,8 +81,9 @@ func (s *Session) startSummary(plan compactionPlan, instructions string, due boo
 		return
 	}
 	// The session's lifetime, not the run's, which it may outlive.
-	ctx, cancel := context.WithCancel(context.WithValue(s.life, backgroundKey{}, true))
-	bg := &backgroundSummary{plan: plan, cancel: cancel, done: make(chan struct{})}
+	bg := &backgroundSummary{plan: plan, done: make(chan struct{}), start: start}
+	ctx, cancel := context.WithCancel(context.WithValue(s.life, backgroundKey{}, bg))
+	bg.cancel = cancel
 	s.summary = bg
 	if due {
 		s.dueSummaryLocked()
@@ -256,7 +265,14 @@ func (s *Session) betweenTurns() []agent.Message {
 func (s *Session) summarizeBetweenTurns() {
 	s.refreshEstimate()
 	estimated, threshold, due := s.NeedsCompaction()
+	start := summaryStart(threshold)
 	s.runMu.Lock()
+	// Prepared for a smaller window, it would leave most of what this one
+	// holds uncompacted. The estimate alone falling back is no reason: it
+	// varies, and the summary would be written over and over.
+	if bg := s.summary; bg != nil && !bg.due && start > bg.start && estimated <= start {
+		s.dropSummaryLocked()
+	}
 	started, waits := s.summary != nil, s.runWaits
 	if started && due {
 		s.dueSummaryLocked()
@@ -264,7 +280,7 @@ func (s *Session) summarizeBetweenTurns() {
 	s.runMu.Unlock()
 	// A run that waits for its summary gains nothing from one prepared, and
 	// might pay for one it never needs.
-	if started || !due && (waits || estimated <= summaryStart(threshold)) {
+	if started || !due && (waits || estimated <= start) {
 		return
 	}
 	messages := s.Harness.Messages()
@@ -307,6 +323,18 @@ func (s *Session) makeRoom(ctx context.Context, wait bool) (compacted, aborted b
 		estimated, threshold, needed := s.NeedsCompaction()
 		if !needed {
 			return compacted, false
+		}
+		// One that was prepared may be ready. It may not be enough.
+		s.runMu.Lock()
+		bg := s.summary
+		if bg != nil {
+			s.dueSummaryLocked()
+			s.placeSummaryLocked()
+		}
+		placed := bg != nil && s.summary == nil
+		s.runMu.Unlock()
+		if placed {
+			continue
 		}
 		note := fmt.Sprintf(autoCompactNote, estimated, threshold)
 		if !wait && estimated < s.ContextWindow() {

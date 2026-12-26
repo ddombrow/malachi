@@ -252,7 +252,8 @@ func (s *Session) writeSummary(ctx context.Context, plan compactionPlan, instruc
 	var usage agent.Usage
 	var stop agent.StopReason
 	var err error
-	entries := summarizerView(prefix)
+	all := summarizerView(prefix)
+	entries := all
 	whole, cut := entriesBytes(entries), 0
 	body := fmt.Sprintf(summarizationBody, previousSection(previous), entriesJSON(entries))
 	limits, shares := summaryOutputLimits, summaryShrinkShares
@@ -263,8 +264,11 @@ func (s *Session) writeSummary(ctx context.Context, plan compactionPlan, instruc
 		if errors.As(err, &failed) && failed.kind == agent.ErrorContextLimit && len(shares) > 0 {
 			// Too long for the model that is to shorten it: the history gives
 			// way, oldest first.
-			entries, cut = shrinkEntries(summarizerView(prefix), int(float64(whole)*shares[0]))
+			entries, cut = shrinkEntries(all, int(float64(whole)*shares[0]))
 			shares = shares[1:]
+			if n := len(entries); n == 0 || entries[n-1].role == omittedRole {
+				return nil, err // nothing left to summarize
+			}
 			body = fmt.Sprintf(summarizationBody, previousSection(previous), entriesJSON(entries))
 			continue
 		}
@@ -282,7 +286,7 @@ func (s *Session) writeSummary(ctx context.Context, plan compactionPlan, instruc
 	if stop == agent.StopLength {
 		return nil, errors.New("compact: the summary hit the output token limit and is incomplete; nothing was changed")
 	}
-	warnings := validateSummary(summary, prefix)
+	warnings := validateSummary(summary, previous, entries)
 	if cut > 0 {
 		warnings = append(warnings, fmt.Sprintf("the conversation was too long to summarize whole: %d older messages were shortened or left out", cut))
 	}
@@ -367,7 +371,7 @@ var summaryOutputLimits = []int{16_384, 32_768}
 
 // summaryShrinkShares are how much of the conversation is sent, by size, in
 // turn, when the provider rejects the summary's request as too long.
-var summaryShrinkShares = []float64{0.7, 0.5, 0.35}
+var summaryShrinkShares = []float64{0.7, 0.5, 0.35, 0.2, 0.1}
 
 // summarizeOnce runs the summarisation request and returns the text and why
 // the model stopped writing it. progress, when non-nil, is called with the
@@ -483,8 +487,15 @@ func entriesBytes(entries []summarizerEntry) (n int) {
 	return n
 }
 
-// maxClippedEntryBytes is what is left of an entry that shrinkEntries cuts.
-const maxClippedEntryBytes = 2_000
+// maxClippedEntryBytes is the most left of an entry that shrinkEntries cuts,
+// clipMarker included.
+const (
+	maxClippedEntryBytes = 2_000
+	clipMarker           = "\n[cut for length]\n"
+)
+
+// omittedRole is the role of the note standing for entries left out.
+const omittedRole = "note"
 
 // shrinkEntries makes entries fit in limit bytes, as far as the least costly
 // of these gets there, each oldest first: cutting the middle out of long ones,
@@ -499,8 +510,8 @@ func shrinkEntries(entries []summarizerEntry, limit int) (out []summarizerEntry,
 			break
 		}
 		if len(e.text) > maxClippedEntryBytes {
-			half := maxClippedEntryBytes / 2
-			out[i].text = truncateUTF8(e.text, half) + "\n[… cut for length …]\n" + tailBytes(e.text, half)
+			half := (maxClippedEntryBytes - len(clipMarker)) / 2
+			out[i].text = truncateUTF8(e.text, half) + clipMarker + tailBytes(e.text, half)
 			total -= len(e.text) - len(out[i].text)
 			changed[i] = true
 		}
@@ -526,7 +537,7 @@ func shrinkEntries(entries []summarizerEntry, limit int) (out []summarizerEntry,
 	}
 	var kept []summarizerEntry
 	if omitted > 0 {
-		kept = append(kept, summarizerEntry{"note", fmt.Sprintf("%d older messages are left out of this history for length.", omitted)})
+		kept = append(kept, summarizerEntry{omittedRole, fmt.Sprintf("%d older messages are left out of this history for length.", omitted)})
 	}
 	for i, e := range out {
 		if !gone[i] {
@@ -786,7 +797,7 @@ var identifierish = regexp.MustCompile(`[\w./-]+\.(?:go|ts|tsx|js|py|md|json|ya?
 // reports what it dropped. It does not rewrite or reject on identifiers alone:
 // the warning is surfaced so the user can see what the model left out, which
 // is more useful than a silent refusal.
-func validateSummary(summary string, dropped []agent.Message) []string {
+func validateSummary(summary, previous string, shown []summarizerEntry) []string {
 	var warnings []string
 	body := strings.ToLower(summary)
 	if len(summary) < minSummaryBytes {
@@ -801,7 +812,7 @@ func validateSummary(summary string, dropped []agent.Message) []string {
 	if found < minSummarySections {
 		warnings = append(warnings, fmt.Sprintf("only %d of %d expected sections present; the structure may be missing", found, len(summarySections)))
 	}
-	identifiers := distinctiveIdentifiers(dropped)
+	identifiers := distinctiveIdentifiers(previous, shown)
 	if len(identifiers) > 0 {
 		kept := 0
 		for _, id := range identifiers {
@@ -829,7 +840,7 @@ func validateSummary(summary string, dropped []agent.Message) []string {
 // Taking the first names in conversation order instead filled the sample from
 // the oldest part of a long session, which is what a summary should compress,
 // and never looked at the work in progress.
-func distinctiveIdentifiers(messages []agent.Message) []string {
+func distinctiveIdentifiers(previous string, shown []summarizerEntry) []string {
 	type mention struct {
 		count, last int // messages naming it, and the latest of them
 	}
@@ -853,14 +864,9 @@ func distinctiveIdentifiers(messages []agent.Message) []string {
 			m.last = at
 		}
 	}
-	if len(messages) > 0 {
-		if c, ok := messages[0].(*agent.CompactionSummaryMessage); ok {
-			previous, _, _ := splitFileRecords(c.Summary)
-			// Already judged worth carrying, so one mention is enough.
-			note(previous, 0, 2)
-		}
-	}
-	for i, e := range summarizerView(messages) {
+	// Already judged worth carrying, so one mention is enough.
+	note(previous, 0, 2)
+	for i, e := range shown {
 		note(e.text, i+1, 1)
 	}
 	var out []string
