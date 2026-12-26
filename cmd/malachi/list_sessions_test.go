@@ -297,8 +297,10 @@ func TestRelativeTime(t *testing.T) {
 		{at(22, 15, 0, 1), "23 hours ago"},
 		{at(22, 15, 0, 0), "yesterday"},
 		{at(22, 0, 0, 0), "yesterday"},
-		{at(21, 23, 0, 0), "1 day ago"},
+		{at(21, 23, 0, 0), "2 days ago"},
 		{at(21, 10, 0, 0), "2 days ago"},
+		{at(17, 23, 0, 0), "6 days ago"},
+		{at(16, 23, 0, 0), "2026-12-16"},
 		{at(10, 10, 0, 0), "2026-12-10"},
 		{now.Add(5 * time.Minute), "just now"},
 	} {
@@ -357,6 +359,11 @@ func TestListSessionsRejectsOtherFlags(t *testing.T) {
 		{"-no-session"},
 		{"-list-models"},
 		{"-model", "m"},
+		{"-vm-reset"},
+		{"-json"},
+		{"-readable", "/tmp"},
+		{"-exec"},
+		{"-embed"},
 		{"a prompt"},
 	} {
 		args := append([]string{"-list-sessions", "-cwd", p}, extra...)
@@ -371,6 +378,10 @@ func TestListSessionsRejectsOtherFlags(t *testing.T) {
 func TestListSessionsWritesNothingAndNeedsNoKey(t *testing.T) {
 	home, p := t.TempDir(), listSessProject(t)
 	listSessWrite(t, coding.SessionsDir(home, p), "2026-12-23T10-00-00_aaaaaaaa", time.Hour, listSessUser("x"))
+	// Nor does it load .env, so one that does not parse is no obstacle.
+	if err := os.WriteFile(filepath.Join(home, ".env"), []byte("not a setting\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	snapshot := func() string {
 		var b strings.Builder
 		err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {

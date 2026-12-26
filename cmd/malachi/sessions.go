@@ -99,21 +99,22 @@ func relativeTime(t, now time.Time) string {
 	if d < 24*time.Hour {
 		return plural(int(d/time.Hour), "hour")
 	}
-	lt, ln := t.In(time.Local), now.In(time.Local)
-	y, m, dd := ln.Date()
-	if sameDay(lt, time.Date(y, m, dd-1, 0, 0, 0, 0, time.Local)) {
+	// From here on, calendar days: what is before yesterday is 2 days ago,
+	// however few hours that is.
+	switch days := dayNumber(now) - dayNumber(t); {
+	case days <= 1:
 		return "yesterday"
+	case days < 7:
+		return plural(days, "day")
 	}
-	if d < 7*24*time.Hour {
-		return plural(int(d/(24*time.Hour)), "day")
-	}
-	return lt.Format("2006-01-02")
+	return t.In(time.Local).Format("2006-01-02")
 }
 
-func sameDay(a, b time.Time) bool {
-	ay, am, ad := a.Date()
-	by, bm, bd := b.Date()
-	return ay == by && am == bm && ad == bd
+// dayNumber numbers t's local calendar day. The days are counted in UTC,
+// where each has 24 hours.
+func dayNumber(t time.Time) int {
+	y, m, d := t.In(time.Local).Date()
+	return int(time.Date(y, m, d, 0, 0, 0, 0, time.UTC).Unix() / (24 * 60 * 60))
 }
 
 // plural is "N unit ago", with the unit pluralised unless N is 1.

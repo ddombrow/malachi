@@ -109,6 +109,18 @@ func run() int {
 		fmt.Println("malachi", coding.Version)
 		return 0
 	}
+	// Before anything that acts on another flag, or needs .env to load.
+	if *listSess {
+		others := otherFlags("list-sessions", "cwd")
+		if len(positional) > 0 {
+			others = append(others, "a prompt")
+		}
+		if len(others) > 0 {
+			fmt.Fprintf(os.Stderr, "malachi: -list-sessions lists sessions and takes only -cwd, not %s\n", strings.Join(others, ", "))
+			return 2
+		}
+		return listSessionsRun(*cwd)
+	}
 	if *vmReset {
 		dir := *cwd
 		if dir == "" {
@@ -201,18 +213,6 @@ func run() int {
 			fmt.Fprintln(os.Stderr, "malachi:", err)
 			return 2
 		}
-	}
-
-	if *listSess {
-		others := otherFlags("list-sessions", "cwd")
-		if len(positional) > 0 {
-			others = append(others, "a prompt")
-		}
-		if len(others) > 0 {
-			fmt.Fprintf(os.Stderr, "malachi: -list-sessions lists sessions and takes only -cwd, not %s\n", strings.Join(others, ", "))
-			return 2
-		}
-		return listSessionsRun(*cwd)
 	}
 
 	if *mode == "acp" {
