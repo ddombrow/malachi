@@ -727,7 +727,7 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		return m.questionClosed(ev)
 	case coding.StreamRetryEvent:
 		if ev.Background {
-			return m.printDim("background summary: " + ev.Error + " — " + ev.Notice())
+			return m.printDim(ev.Error + " — " + ev.Notice())
 		}
 		// Not the conversation's own call: a summary's, a goal review's, or
 		// one a running script made. No failed reply is on the screen.

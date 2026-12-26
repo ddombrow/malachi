@@ -53,7 +53,11 @@ func (e StreamRetryEvent) MarshalJSON() ([]byte, error) {
 
 // Notice is the event as one line, without the error.
 func (e StreamRetryEvent) Notice() string {
-	return fmt.Sprintf("the model call failed; retrying in %s (%d of %d)", e.Delay.Round(time.Second), e.Attempt, e.MaxAttempts)
+	call := "the model call"
+	if e.Background {
+		call = "the background summary's model call"
+	}
+	return fmt.Sprintf("%s failed; retrying in %s (%d of %d)", call, e.Delay.Round(time.Second), e.Attempt, e.MaxAttempts)
 }
 
 // retryStream is the harness's RetryStream, and decides the same for the

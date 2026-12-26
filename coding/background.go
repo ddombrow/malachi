@@ -19,9 +19,8 @@ import (
 type backgroundSummary struct {
 	plan    compactionPlan
 	cancel  context.CancelFunc
-	done    chan struct{}   // closed once it is written, or has failed and that is reported
+	done    chan struct{}   // closed once its goroutine is finished with the session
 	written *writtenSummary // set once it is written
-	dropped bool            // its result is no longer wanted
 }
 
 // closeSummaryWait bounds how long Close waits for a cancelled summary to stop.
@@ -52,12 +51,17 @@ func (s *Session) writeInBackground(ctx context.Context, bg *backgroundSummary, 
 	defer close(bg.done)
 	defer bg.cancel()
 	written, err := s.writeSummary(ctx, bg.plan, instructions, func(phase string) {
-		s.emit(CompactionProgressEvent{Reason: CompactionThreshold, Phase: phase, Background: true})
+		s.runMu.Lock()
+		defer s.runMu.Unlock()
+		if s.summary == bg { // nothing follows the end
+			s.emit(CompactionProgressEvent{Reason: CompactionThreshold, Phase: phase, Background: true})
+		}
 	})
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	switch {
-	case bg.dropped || ctx.Err() != nil:
+	case s.summary != bg: // dropped, and that is reported
+	case ctx.Err() != nil:
 		s.endSummaryLocked(CompactionEndEvent{Aborted: true})
 	case err != nil:
 		s.endSummaryLocked(CompactionEndEvent{ErrorMessage: err.Error()})
@@ -71,15 +75,24 @@ func (s *Session) writeInBackground(ctx context.Context, bg *backgroundSummary, 
 // Callers hold runMu.
 func (s *Session) endSummaryLocked(end CompactionEndEvent) {
 	s.summary = nil
-	if end.Result == nil {
-		// Trying again at the next turn would most likely fail again, or
-		// overrule whoever cancelled it. The end of a run is soon enough,
-		// and not the end of this one.
-		s.summaryHeldTurns = true
-		s.summaryHeldRun = s.running
+	if end.ErrorMessage != "" {
+		s.holdSummariesLocked()
 	}
 	end.Reason, end.Background = CompactionThreshold, true
 	s.emit(end)
+}
+
+// holdSummariesLocked puts off the next summary after one failed or the user
+// cancelled it: trying again at the next turn would most likely fail again,
+// or overrule them. The end of a run is soon enough, and not the end of this
+// one. Callers hold runMu.
+func (s *Session) holdSummariesLocked() {
+	s.summaryHeldTurns, s.summaryHeldRun = true, s.running
+}
+
+// resumeSummariesLocked ends that. Callers hold runMu.
+func (s *Session) resumeSummariesLocked() {
+	s.summaryHeldTurns, s.summaryHeldRun = false, false
 }
 
 // placeSummaryLocked puts a summary that has been written in place, and
@@ -108,23 +121,21 @@ func (s *Session) placeIfIdleLocked() {
 	}
 }
 
-// dropSummaryLocked cancels the background summary and returns it, or nil
-// when there is none. Callers hold runMu.
+// dropSummaryLocked cancels the background summary, reports that at once,
+// so nothing that comes next overlaps it, and returns it; nil when there is
+// none. Its call may take a moment more to stop. Callers hold runMu.
 func (s *Session) dropSummaryLocked() *backgroundSummary {
 	bg := s.summary
 	if bg == nil {
 		return nil
 	}
-	bg.dropped = true
 	bg.cancel()
-	if bg.written != nil { // nothing is left running to report it
-		s.endSummaryLocked(CompactionEndEvent{Aborted: true})
-	}
+	s.endSummaryLocked(CompactionEndEvent{Aborted: true})
 	return bg
 }
 
-// cancelSummary drops the background summary and waits until that is
-// reported.
+// cancelSummary drops the background summary and waits for its call to stop,
+// so that what it cost is counted by then.
 func (s *Session) cancelSummary() {
 	s.runMu.Lock()
 	bg := s.dropSummaryLocked()
@@ -214,31 +225,36 @@ func (s *Session) summarizeBetweenTurns() {
 // full, when the next prompt would only be rejected. compacted reports that
 // it waited for a compaction, and aborted that that was cancelled.
 func (s *Session) makeRoom(ctx context.Context, wait bool) (compacted, aborted bool) {
-	s.runMu.Lock()
-	s.placeSummaryLocked()
-	s.runMu.Unlock()
-	if !s.AutoCompactionEnabled() {
-		return false, false
-	}
-	s.estimateContext()
-	estimated, threshold, needed := s.NeedsCompaction()
-	if !needed {
-		return false, false
-	}
-	if !wait && estimated < s.ContextWindow() {
-		if plan, err := planCompaction(s.Harness.Messages()); err == nil {
-			s.startSummary(plan, fmt.Sprintf(autoCompactNote, estimated, threshold))
+	for {
+		// Asked again after waiting: the summary waited for may have failed,
+		// or been dropped because automatic compaction was turned off.
+		s.runMu.Lock()
+		s.placeSummaryLocked()
+		stop := s.autoCompactOff || s.summaryHeldRun
+		s.runMu.Unlock()
+		if stop {
+			return compacted, false
 		}
-		return false, false
-	}
-	if joined, _ := s.joinSummary(ctx); joined {
+		s.estimateContext()
+		estimated, threshold, needed := s.NeedsCompaction()
+		if !needed {
+			return compacted, false
+		}
+		note := fmt.Sprintf(autoCompactNote, estimated, threshold)
+		if !wait && estimated < s.ContextWindow() {
+			if plan, err := planCompaction(s.Harness.Messages()); err == nil {
+				s.startSummary(plan, note)
+			}
+			return compacted, false
+		}
+		joined, _ := s.joinSummary(ctx)
+		if !joined {
+			_, aborted, _ = s.compactDuring(ctx, CompactionThreshold, note, "")
+			return true, aborted
+		}
 		if ctx.Err() != nil {
 			return true, true
 		}
-		if estimated, threshold, needed = s.NeedsCompaction(); !needed {
-			return true, false
-		}
+		compacted = true
 	}
-	_, aborted, _ = s.compactDuring(ctx, CompactionThreshold, fmt.Sprintf(autoCompactNote, estimated, threshold), "")
-	return true, aborted
 }

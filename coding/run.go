@@ -160,7 +160,7 @@ func (s *Session) SubmitRun(ctx context.Context, text, behavior string, opts Run
 		expanded, _ := expandSkill(s.Skills().Skills, text)
 		queued = agent.NewUserText(expanded)
 	}
-	limitsErr := s.limitsUsable() // read before runMu: it takes mu
+	limitsErr := s.limitsUsable() // read before runMu, which is held as briefly as can be
 	s.runMu.Lock()
 	switch {
 	case s.running:
@@ -228,7 +228,7 @@ func (s *Session) PromptRun(ctx context.Context, text string, opts RunOptions) e
 	if err != nil {
 		return err
 	}
-	limitsErr := s.limitsUsable() // read before runMu: it takes mu
+	limitsErr := s.limitsUsable() // read before runMu, which is held as briefly as can be
 	s.runMu.Lock()
 	if err := s.busyLocked(); err != nil {
 		s.runMu.Unlock()
@@ -436,6 +436,11 @@ func (s *Session) run(ctx context.Context, text string, ans *answerState, goalRu
 				continue
 			}
 			compactedThisCycle = false
+			// A goal can keep one run going for hours: a failure counts for
+			// its cycle.
+			s.runMu.Lock()
+			s.resumeSummariesLocked()
+			s.runMu.Unlock()
 			if newGen, ok := s.promptForGoal(ctx, goalEvBeginContinuation{gen: contGen}, nextPrompt); ok {
 				activeGoalGen = newGen
 			}
@@ -549,7 +554,7 @@ func (s *Session) endRunIfIdle(ctx context.Context, force, deferAbortForGoal boo
 		return false
 	}
 	s.placeSummaryLocked()
-	s.summaryHeldTurns, s.summaryHeldRun = false, false
+	s.resumeSummariesLocked()
 	cancel := s.runCancel
 	s.running, s.runCancel, s.runCtx, s.runAborted = false, nil, nil, false
 	s.budget.Store(nil)
@@ -601,14 +606,8 @@ func (s *Session) Compact(ctx context.Context, instructions string) (*SummarizeR
 		return nil, err
 	}
 	cctx := s.startCompactingLocked(ctx)
-	dropped := s.dropSummaryLocked()
+	s.dropSummaryLocked()
 	s.runMu.Unlock()
-	if dropped != nil {
-		select { // its end is reported before this one's start
-		case <-dropped.done:
-		case <-cctx.Done():
-		}
-	}
 	res, _, err := s.finishCompaction(cctx, CompactionManual, instructions, "")
 	return res, err
 }
@@ -647,6 +646,9 @@ func (s *Session) finishCompaction(ctx context.Context, reason CompactionReason,
 	aborted := res == nil && (errors.Is(err, context.Canceled) || ctx.Err() != nil)
 	cancel := s.compactCancel
 	s.compacting, s.compactCancel = false, nil
+	if res != nil {
+		s.resumeSummariesLocked() // whatever stood in the way does not now
+	}
 	held := s.held
 	s.held = ""
 	// Only a manual compaction holds prompts: one inside a run leaves
@@ -707,8 +709,8 @@ func (s *Session) Abort() {
 		s.runAborted = true
 	}
 	runCancel, compactCancel, execCancel := s.runCancel, s.compactCancel, s.execCancel
-	if !s.running && !s.compacting && execCancel == nil {
-		s.dropSummaryLocked()
+	if !s.running && !s.compacting && execCancel == nil && s.dropSummaryLocked() != nil {
+		s.holdSummariesLocked()
 	}
 	s.runMu.Unlock()
 	if execCancel != nil {

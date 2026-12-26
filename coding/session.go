@@ -256,10 +256,14 @@ type Session struct {
 	// bus delivers agent and session events to Subscribe listeners.
 	bus *eventBus
 
-	// Run state; see run.go. runMu guards these and nothing else. It is never
-	// held across a call to a listener or into the harness, except for the
-	// harness's queue methods (Steer, FollowUp, Queued), which take only the
-	// harness's own lock: queueing and settling decide under runMu so a
+	// Run state; see run.go. runMu guards these and nothing else. It comes
+	// first: never take it while holding mu, toolsMu, another of the session's
+	// locks or the harness's. It is never held across a call to a listener or
+	// a model, and into the harness only for the methods that take just the
+	// harness's own lock: its queue (Steer, FollowUp, Queued), and its
+	// messages when placeSummaryLocked swaps in a summary, which also takes
+	// mu and writes the session file, so that no run can start halfway.
+	// Queueing and settling decide under runMu so a
 	// message cannot be queued to a run that has just settled. A run's
 	// AgentSettledEvent is published under it too, which only queues the
 	// event (bus.mu, never a listener), so a frontend that sees the session
@@ -1310,8 +1314,8 @@ func (s *Session) Close() {
 	if execCancel != nil {
 		execCancel() // a command Exec runs is stopped with the session
 	}
+	s.lifeCancel() // first, so a summary finished now is not put in place
 	s.closeSummary()
-	s.lifeCancel()
 	if s.mcp != nil {
 		s.mcp.Close()
 	}

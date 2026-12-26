@@ -126,7 +126,7 @@ func (s *Session) recoverOverflow(ctx context.Context, req agent.Request, failed
 	// A summary already being written is waited for instead of starting over.
 	// It may not be enough: it was started some turns ago.
 	_, result := s.joinSummary(ctx)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || !s.AutoCompactionEnabled() { // it may have been turned off meanwhile
 		return req, nil, false
 	}
 	if result != nil {

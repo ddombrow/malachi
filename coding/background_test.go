@@ -477,3 +477,178 @@ func TestGoalProgressSurvivesAFold(t *testing.T) {
 		t.Fatalf("before %+v, after %+v", before, after)
 	}
 }
+
+// summaryDone waits until the background summary's goroutine is done.
+func summaryDone(t *testing.T, s *Session) {
+	t.Helper()
+	s.runMu.Lock()
+	bg := s.summary
+	s.runMu.Unlock()
+	if bg != nil {
+		await(t, "the summary to be written", bg.done)
+	}
+}
+
+// A run that waits does not try a second summary when the one it waited for
+// failed, whether before the run's end or while it waited there.
+func TestWaitingRunTriesOneSummary(t *testing.T) {
+	for name, delay := range map[string]time.Duration{"failed before": 0, "failed while waiting": 50 * time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			var s *Session
+			empty := func(_ context.Context, _ agent.Request, b *ai.Builder) {
+				time.Sleep(delay)
+				b.Done(agent.StopStop)
+			}
+			last := func(ctx context.Context, req agent.Request, b *ai.Builder) {
+				if delay == 0 {
+					summaryDone(t, s)
+				}
+				fake.Text("done")(ctx, req, b)
+			}
+			var p splitProvider
+			s, p = backgroundSession(t, RunLimits{}, []fake.Script{callGlob("c1"), last}, []fake.Script{empty, fake.Text(goodSummary)})
+			if err := s.Prompt(context.Background(), "work"); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(p.summary.Requests); n != 1 {
+				t.Fatalf("%d summaries tried, want 1", n)
+			}
+		})
+	}
+}
+
+// Turning automatic compaction off while a rejected request waits for a
+// summary means no summary at all.
+func TestTurningCompactionOffWhileARequestWaitsForIt(t *testing.T) {
+	summary, started, release := gate(goodSummary)
+	defer close(release)
+	var s *Session
+	reject := func(_ context.Context, _ agent.Request, b *ai.Builder) {
+		<-started
+		time.AfterFunc(30*time.Millisecond, func() { s.SetAutoCompaction(false) })
+		b.Error(agent.StopError, contextLimitError)
+	}
+	var p splitProvider
+	s, p = backgroundSession(t, RunLimits{}, []fake.Script{callGlob("c1"), reject}, []fake.Script{summary, fake.Text(goodSummary)})
+	if err := s.Prompt(context.Background(), "work"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(p.summary.Requests); n != 1 || startsWithSummary(s.Harness.Messages()) {
+		t.Fatalf("%d summaries asked for after compaction was turned off", n)
+	}
+}
+
+// With the window full, a run waits for the summary under way, and no longer
+// once the conversation fits again, though it is still past the threshold.
+func TestFullWindowWaitsOnlyUntilTheConversationFits(t *testing.T) {
+	next, _, release := gate(goodSummary)
+	defer close(release)
+	s, _ := backgroundSession(t, RunLimits{}, nil, []fake.Script{fake.Text(goodSummary), next})
+	plan, err := planCompaction(s.Harness.Messages())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What is said after the summary was started fills the window by itself,
+	// nearly.
+	seed := s.Harness.Messages()
+	more := longTranscript(80)
+	seedHistory(t, s, more)
+	s.Harness.ReplaceMessages(append(seed, more...))
+	s.estimateContext()
+	window := int(s.ContextStats().EstimatedPrompt) - 2_000
+	s.mu.Lock()
+	s.provider.ContextWindow = window
+	s.mu.Unlock()
+	if err := s.SetAutoCompactReserve(window / 2); err != nil {
+		t.Fatal(err)
+	}
+	ev := watch(t, s)
+	// The session is not running, so a finished summary would be placed at
+	// once; the claim leaves it to makeRoom, as a run does.
+	if err := s.claimChange(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.releaseChange()
+	s.startSummary(plan, "")
+	compacted, aborted := s.makeRoom(context.Background(), false)
+	if !compacted || aborted {
+		t.Fatalf("compacted %v, aborted %v", compacted, aborted)
+	}
+	if est, threshold, _ := s.NeedsCompaction(); est <= threshold || est >= window {
+		t.Fatalf("the fixture is off: %d tokens left, threshold %d, window %d", est, threshold, window)
+	}
+	// What is still over the threshold is for the background.
+	ev.compactionEnd()
+	start := ev.next("compaction_start", func(v any) bool { _, ok := v.(CompactionStartEvent); return ok }).(CompactionStartEvent)
+	if !start.Background || !s.State().Summarizing {
+		t.Fatal("waited for a second summary although the conversation fits")
+	}
+}
+
+// Only a failure or the user's cancelling puts the next summary off.
+func TestWhatHoldsTheNextSummaryBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		do   func(*Session)
+		held bool
+	}{
+		"abort": {func(s *Session) { s.Abort() }, true},
+		"compact": {func(s *Session) {
+			if _, err := s.Compact(context.Background(), ""); err != nil {
+				panic(err)
+			}
+		}, false},
+		"abort, then compact": {func(s *Session) {
+			s.Abort()
+			if _, err := s.Compact(context.Background(), ""); err != nil {
+				panic(err)
+			}
+		}, false},
+		"off and on": {func(s *Session) { s.SetAutoCompaction(false); s.SetAutoCompaction(true) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			summary, started, release := gate(goodSummary)
+			defer close(release)
+			s, _ := backgroundSession(t, RunLimits{}, []fake.Script{fake.Text("one")}, []fake.Script{summary, fake.Text(goodSummary)})
+			ev := watch(t, s)
+			submit(t, s, "first")
+			ev.settled()
+			await(t, "the summary to start", started)
+			tc.do(s)
+			s.runMu.Lock()
+			held := s.summaryHeldTurns
+			s.runMu.Unlock()
+			if held != tc.held {
+				t.Fatalf("held = %v, want %v", held, tc.held)
+			}
+		})
+	}
+}
+
+// A dropped summary is reported ended before whatever replaces it starts,
+// even if its call is slow to stop or the replacement is cancelled at once.
+func TestDroppedSummaryEndsBeforeTheNextStarts(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	stubborn := func(_ context.Context, _ agent.Request, b *ai.Builder) {
+		close(started)
+		<-release
+		b.Text(goodSummary)
+		b.Done(agent.StopStop)
+	}
+	s, _ := backgroundSession(t, RunLimits{}, []fake.Script{fake.Text("one")}, []fake.Script{stubborn})
+	defer close(release)
+	ev := watch(t, s)
+	submit(t, s, "first")
+	ev.settled()
+	await(t, "the summary to start", started)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.Compact(ctx, ""); err == nil {
+		t.Fatal("compacted with a cancelled context")
+	}
+	if end := ev.compactionEnd(); !end.Background || !end.Aborted {
+		t.Fatalf("first end: %+v", end)
+	}
+	if end := ev.compactionEnd(); end.Background || !end.Aborted {
+		t.Fatalf("second end: %+v", end)
+	}
+}
