@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ddombrow/malachi/agent"
 )
 
 // writeIn writes a file, creating any parent directories it needs.
@@ -311,6 +313,38 @@ func TestGlobLimitStopsAndSaysSo(t *testing.T) {
 	}
 	if !strings.Contains(out, "stopped at the limit of 3") {
 		t.Errorf("limit not disclosed:\n%s", out)
+	}
+}
+
+// What a search of a subdirectory names can go straight to read, which takes
+// paths from the working directory.
+func TestSearchNamesFilesFromTheWorkingDirectory(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	writeIn(t, dir, "pkg/deep/a.go", "one\nneedle\n")
+	write(t, outside, "b.go", "needle\n")
+	away := filepath.Join(outside, "b.go")
+	grep, glob := NewGrepTool(dir, ToolOptions{}), NewGlobTool(dir, ToolOptions{})
+	for _, c := range []struct {
+		tool *agent.Tool
+		args map[string]any
+		want string
+	}{
+		{glob, map[string]any{"path": "pkg", "pattern": "*.go"}, "pkg/deep/a.go"},
+		{glob, map[string]any{"path": "pkg", "pattern": "deep/*.go"}, "pkg/deep/a.go"}, // the pattern is still matched from path
+		{glob, map[string]any{"path": outside, "pattern": "*.go"}, away},
+		{grep, map[string]any{"path": "pkg", "pattern": "needle", "context": float64(1)}, "pkg/deep/a.go-1- one\npkg/deep/a.go:2: needle"},
+		{grep, map[string]any{"path": "pkg/deep/a.go", "pattern": "needle"}, "pkg/deep/a.go:2: needle"},
+		{grep, map[string]any{"path": "pkg", "pattern": "needle", "output": "files"}, "pkg/deep/a.go"},
+		{grep, map[string]any{"path": "pkg", "pattern": "needle", "output": "count"}, "pkg/deep/a.go: 1"},
+		{grep, map[string]any{"path": outside, "pattern": "needle"}, away + ":1: needle"},
+	} {
+		r, err := run(t, c.tool, c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := strings.Cut(r.Text(), "\n\n"); got != c.want {
+			t.Errorf("%s %v:\n%s\nwant\n%s", c.tool.Name, c.args, got, c.want)
+		}
 	}
 }
 

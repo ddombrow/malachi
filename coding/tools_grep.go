@@ -205,7 +205,7 @@ func executeGrep(cwd string, opts ToolOptions, args map[string]any, structured b
 		case grepUnreadable:
 			return nil
 		}
-		rel, data, matching := file.rel, file.data, file.matches
+		name, data, matching := scriptPath(cwd, root, file.rel), file.data, file.matches
 		searched++
 		found := 0
 		// Context state for this file: the lines held back in case a match
@@ -218,7 +218,7 @@ func executeGrep(cwd string, opts ToolOptions, args map[string]any, structured b
 		var before []held
 		after, printed := 0, 0
 		emit := func(n int, sep byte, text string) {
-			lines = append(lines, fmt.Sprintf("%s%c%d%c %s", rel, sep, n, sep, clipLine(text, MaxGrepLineWidth)))
+			lines = append(lines, fmt.Sprintf("%s%c%d%c %s", name, sep, n, sep, clipLine(text, MaxGrepLineWidth)))
 			printed = n
 		}
 		for n := 1; len(data) > 0; n++ {
@@ -269,7 +269,7 @@ func executeGrep(cwd string, opts ToolOptions, args map[string]any, structured b
 			emit(n, ':', text)
 			if structured {
 				results = append(results, map[string]any{
-					"path": scriptPath(cwd, root, rel), "line": n, "text": clipLine(text, MaxGrepLineWidth),
+					"path": name, "line": n, "text": clipLine(text, MaxGrepLineWidth),
 				})
 			}
 			if matches >= limit {
@@ -285,14 +285,14 @@ func executeGrep(cwd string, opts ToolOptions, args map[string]any, structured b
 		files++
 		switch mode {
 		case grepFiles:
-			lines = append(lines, rel)
+			lines = append(lines, name)
 			if structured {
-				results = append(results, map[string]any{"path": scriptPath(cwd, root, rel)})
+				results = append(results, map[string]any{"path": name})
 			}
 		case grepCount:
-			lines = append(lines, fmt.Sprintf("%s: %d", rel, found))
+			lines = append(lines, fmt.Sprintf("%s: %d", name, found))
 			if structured {
-				results = append(results, map[string]any{"path": scriptPath(cwd, root, rel), "count": found})
+				results = append(results, map[string]any{"path": name, "count": found})
 			}
 		}
 		if mode != grepLines && files >= limit {

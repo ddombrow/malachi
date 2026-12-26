@@ -25,7 +25,7 @@ func NewGlobTool(cwd string, opts ToolOptions) *agent.Tool {
 		OutputSchema: globOutputSchema,
 		Label:        "Glob",
 		Description: fmt.Sprintf("Find files by name pattern and return their paths, one per line, relative "+
-			"to the working directory. Supports \"**\" to match any number of directories, e.g. "+
+			"to the working directory (absolute outside it). Supports \"**\" to match any number of directories, e.g. "+
 			"\"**/*_test.go\" or \"src/**/*.ts\". A pattern with no slash matches file names at any depth. "+
 			"Returns at most %d paths; raise limit or narrow the pattern for more.", DefaultGlobLimit),
 		PromptSnippet: "Find files by name pattern",
@@ -94,7 +94,7 @@ func executeGlob(cwd string, opts ToolOptions, args map[string]any, structured b
 			hitLimit = true
 			return errStopWalk
 		}
-		paths = append(paths, rel)
+		paths = append(paths, scriptPath(cwd, root, rel))
 		return nil
 	})
 	if err != nil {
@@ -129,11 +129,7 @@ func executeGlob(cwd string, opts ToolOptions, args map[string]any, structured b
 		"pattern": pattern, "path": root, "count": len(paths), "hit_limit": hitLimit,
 	}
 	if structured {
-		usable := make([]string, len(paths))
-		for i, p := range paths {
-			usable[i] = scriptPath(cwd, root, p)
-		}
-		details["paths"] = usable
+		details["paths"] = append([]string{}, paths...)
 	}
 	return agent.ToolResult{
 		Content: []agent.Content{&agent.TextContent{Text: out}},

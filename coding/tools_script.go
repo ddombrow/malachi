@@ -207,9 +207,9 @@ func newScriptTool(tools []*agent.Tool, opts ToolOptions, diag *Diagnostics, onS
 	return t
 }
 
-// scriptPath is a search result's path as a script should get it: relative
-// to the working directory when it is inside it, so the script can hand it
-// to read or edit as is, else absolute.
+// scriptPath is a path found under root as the model and its scripts should
+// get it: relative to the working directory when it is inside it, not to
+// root, so it can go to read or edit as is, else absolute.
 func scriptPath(cwd, root, rel string) string {
 	abs := filepath.Join(root, rel)
 	if r, err := filepath.Rel(cwd, abs); err == nil && r != ".." && !strings.HasPrefix(r, "../") {
