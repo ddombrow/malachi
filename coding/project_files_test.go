@@ -6,8 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/ddombrow/malachi/agent"
 	"github.com/ddombrow/malachi/ai/fake"
 	"github.com/ddombrow/malachi/sandbox"
 )
@@ -100,8 +102,41 @@ func TestProjectFilesLeaveOutWhatTheSandboxHides(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if repo { // a directory git listed that is a link by now
+			if err := os.Symlink(filepath.Join(cwd, "secret"), filepath.Join(cwd, "dir")); err != nil {
+				t.Fatal(err)
+			}
+			if got := (&gitTool{cwd: cwd, opts: opts}).readableFiles(context.Background(), "dir/key\x00"); len(got) != 0 {
+				t.Errorf("listed %q through a link", got)
+			}
+		}
 		if want := []string{"a.go", "keys"}; !slices.Equal(got, want) {
 			t.Errorf("repository %v: %q, want %q", repo, got, want)
+		}
+	}
+}
+
+func TestProjectFilesOfAnIgnoredDirectory(t *testing.T) {
+	s := projectSession(t, "build/out.js", ".gitignore")
+	if err := os.WriteFile(filepath.Join(s.cwd, ".gitignore"), []byte("build/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", s.cwd, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	s.cwd = filepath.Join(s.cwd, "build")
+	wantFiles(t, s)
+}
+
+func TestMentionGuidelineIsGivenWheneverReadIs(t *testing.T) {
+	read := &agent.Tool{Name: "read"}
+	for _, mode := range []string{CodeModeOff, CodeModeOn, CodeModeExplore, CodeModeStrict} {
+		tools := []*agent.Tool{read}
+		if mode != CodeModeOff {
+			tools = withScripts(tools, nil, ToolOptions{}, nil, nil, nil, mode)
+		}
+		if got := strings.Count(BuildSystemPrompt(PromptOptions{Tools: tools}), mentionGuideline); got != 1 {
+			t.Errorf("%s: given %d times", mode, got)
 		}
 	}
 }

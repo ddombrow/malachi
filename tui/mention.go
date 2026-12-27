@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -64,13 +65,20 @@ func (c *mention) close() {
 // mentionAt finds the mention being typed in before, the line up to the
 // cursor: an @ that starts a word, and no space since unless it is quoted.
 func mentionAt(before string) (query string, length int, ok bool) {
-	at, prev := -1, ' '
+	at, prev, closed := -1, ' ', 0
 	for i, r := range before {
+		if i < closed {
+			continue // in a quoted mention that is complete
+		}
 		switch {
 		case r == '@' && (unicode.IsSpace(prev) || strings.ContainsRune("([{'\"`", prev)):
 			at = i
-			if rest, quoted := strings.CutPrefix(before[i+1:], `"`); quoted && !strings.Contains(rest, `"`) {
-				return rest, len([]rune(before[i:])), true
+			if rest, quoted := strings.CutPrefix(before[i+1:], `"`); quoted {
+				end := strings.Index(rest, `"`)
+				if end < 0 {
+					return rest, len([]rune(before[i:])), true
+				}
+				at, closed = -1, i+len(`@"`)+end
 			}
 		case unicode.IsSpace(r):
 			at = -1
@@ -91,7 +99,7 @@ func (m *model) syncMention() tea.Cmd {
 	before := []rune(line)
 	before = before[:min(m.input.Column(), len(before))]
 	query, length, ok := mentionAt(string(before))
-	if !ok {
+	if !ok || m.input.HasSelection() {
 		c.close()
 		return nil
 	}
@@ -121,8 +129,11 @@ func (m *model) syncMention() tea.Cmd {
 
 func (m *model) mentionFiles(msg mentionFilesMsg) {
 	c := &m.mention
+	if msg.s != m.s {
+		return // an earlier session's
+	}
 	c.fetching = false
-	if msg.err != nil || msg.s != m.s {
+	if msg.err != nil {
 		return // the list is a convenience: the path can be typed
 	}
 	c.files = msg.files
@@ -225,7 +236,7 @@ func scattered(s, query string) bool {
 		if i < 0 {
 			return false
 		}
-		s = s[i+len(string(r)):]
+		s = s[i+utf8.RuneLen(r):]
 	}
 	return true
 }
@@ -256,7 +267,8 @@ func (m *model) mentionKey(msg tea.KeyPressMsg) bool {
 		c.close()
 		c.dismissed = true
 	case "enter":
-		if c.matches[c.cursor] == c.query {
+		quoted := c.length > len([]rune(c.query))+1
+		if c.matches[c.cursor] == c.query && !quoted {
 			c.close()
 			return false // it is typed in full: enter sends
 		}
@@ -273,7 +285,11 @@ func (m *model) mentionKey(msg tea.KeyPressMsg) bool {
 // directory the list goes on with what is in it.
 func (m *model) insertMention(path string) {
 	c := &m.mention
-	for range c.length {
+	line := []rune(strings.Split(m.input.Value(), "\n")[m.input.Line()])
+	end := m.input.Column()
+	start := max(0, end-c.length)
+	typed := string(line[start:end])
+	for m.input.Column() > start { // one backspace may take a whole emoji
 		m.input, _ = m.input.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
 	}
 	dir := strings.HasSuffix(path, "/")
@@ -285,11 +301,18 @@ func (m *model) insertMention(path string) {
 		}
 	}
 	if !dir {
-		m.input.InsertString(text + " ")
+		text += " "
+	}
+	m.input.InsertString(text)
+	if m.input.Column() == start { // the input is full: keep what was typed
+		m.input.InsertString(typed)
 		c.close()
 		return
 	}
-	m.input.InsertString(text)
+	if !dir {
+		c.close()
+		return
+	}
 	c.query, c.length = path, len([]rune(text))
 	c.match()
 }

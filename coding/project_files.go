@@ -26,11 +26,11 @@ const MaxProjectFiles = 50_000
 // frontend to show, and could be anything a repository's author chose.
 func (s *Session) ProjectFiles(ctx context.Context) ([]string, error) {
 	g := s.hostGit()
-	files := g.projectFiles(ctx)
+	files, ok := g.projectFiles(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(files) == 0 { // no repository or no git, or all of it is ignored
+	if !ok {
 		_, err := walkSearch(s.cwd, g.opts.policy(), func(rel string, _ fs.DirEntry) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -52,16 +52,17 @@ func (s *Session) ProjectFiles(ctx context.Context) ([]string, error) {
 }
 
 // projectFiles is what git lists: tracked files that still exist, and new
-// ones that are not ignored. It is empty when git cannot say.
-func (g *gitTool) projectFiles(ctx context.Context) []string {
+// ones that are not ignored. ok is false when git cannot say: there is no
+// repository or no git, or the list is too long.
+func (g *gitTool) projectFiles(ctx context.Context) (files []string, ok bool) {
 	if _, ok := findRepo(g.cwd); !ok {
-		return nil
+		return nil, false
 	}
 	list, err := g.list(ctx, "", "ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	return g.readableFiles(ctx, list)
+	return g.readableFiles(ctx, list), true
 }
 
 // readableFiles is the files in list, paths ending in NUL, that are there and
@@ -69,6 +70,7 @@ func (g *gitTool) projectFiles(ctx context.Context) []string {
 func (g *gitTool) readableFiles(ctx context.Context, list string) []string {
 	pol := g.opts.policy()
 	var files []string
+	dirs := map[string]string{} // canonical, by path
 	for rel := range strings.SplitSeq(list, "\x00") {
 		if len(files) >= MaxProjectFiles || ctx.Err() != nil {
 			break
@@ -82,13 +84,21 @@ func (g *gitTool) readableFiles(ctx context.Context, list string) []string {
 		if err != nil || info.IsDir() {
 			continue // deleted, or a submodule
 		}
-		// Only a link leads elsewhere; g.cwd is canonical.
 		if info.Mode()&fs.ModeSymlink != 0 {
 			if pol.CheckRead(path) != nil {
 				continue
 			}
-		} else if pol.Enabled && !pol.ReadableCanonical(path) {
-			continue
+		} else if pol.Enabled {
+			// A directory git tracks may have become a link since.
+			dir, name := filepath.Split(path)
+			real, ok := dirs[dir]
+			if !ok {
+				real = sandbox.Canonical(dir)
+				dirs[dir] = real
+			}
+			if !pol.ReadableCanonical(filepath.Join(real, name)) {
+				continue
+			}
 		}
 		files = append(files, rel)
 	}
@@ -110,11 +120,7 @@ func (s *Session) hostGit() *gitTool {
 		// working on a clone, the project is the user's, which the VM
 		// never writes, and its changes reach it as the session goes; in
 		// place, the VM's image need not have git.
-		toReal := func(p string) string { return p }
-		if s.work != nil {
-			toReal = s.work.toReal
-		}
-		host := hostReadPolicy(pol, toReal)
+		host := hostReadPolicy(pol, s.toReal)
 		opts.Sandbox = func() sandbox.Policy { return host }
 		opts.jobs = nil
 	}

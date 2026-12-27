@@ -76,7 +76,7 @@ func TestMentionAt(t *testing.T) {
 			t.Errorf("%q: length %d does not reach the @", before, length)
 		}
 	}
-	for _, before := range []string{"", "me@example.com", "@a ", `@"a b" `, "a @b c"} {
+	for _, before := range []string{"", "me@example.com", "@a ", `@"a b" `, "a @b c", `@"a.go"`, `@"a @b"`} {
 		if query, _, ok := mentionAt(before); ok {
 			t.Errorf("%q: found %q", before, query)
 		}
@@ -129,6 +129,77 @@ func TestMentionDirectoryWithASpace(t *testing.T) {
 	wantInput(t, m, `@"my docs/`)
 	press(m, "b", "enter")
 	wantInput(t, m, `@"my docs/b.md" `)
+}
+
+func TestEnterClosesAQuotedMentionTypedInFull(t *testing.T) {
+	m := mentionModel(t, "my docs/b.md")
+	typeAt(t, m, `@"my docs/b.md`)
+	press(m, "enter")
+	wantInput(t, m, `@"my docs/b.md" `)
+}
+
+func TestMentionReplacesWholeEmoji(t *testing.T) {
+	for _, name := range []string{"❤️.md", "🇺🇸.md", "👋🏽.md"} {
+		m := mentionModel(t, name)
+		press(m, "keep")
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+		if m.input.Line() == 0 {
+			m.input.InsertString("\n")
+		}
+		typeAt(t, m, "@"+strings.TrimSuffix(name, ".md"))
+		press(m, "enter")
+		wantInput(t, m, "keep\n@"+name+" ")
+	}
+}
+
+func TestSelectingTextClosesTheMentionList(t *testing.T) {
+	m := mentionModel(t, "foo.go")
+	typeAt(t, m, "hello @fo")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModShift})
+	if !m.input.HasSelection() || m.mention.open {
+		t.Fatalf("selection %v, list open %v", m.input.HasSelection(), m.mention.open)
+	}
+}
+
+func TestMentionThatDoesNotFitKeepsWhatWasTyped(t *testing.T) {
+	for _, file := range []string{strings.Repeat("long", 40) + "/a.go", strings.Repeat("long", 40) + ".go"} {
+		m := mentionModel(t, file)
+		m.input.InsertString(strings.Repeat("x\n", inputMaxHeight-1))
+		typeAt(t, m, "@lo")
+		before := m.input.Value()
+		press(m, "enter")
+		wantInput(t, m, before)
+		if m.mention.open {
+			t.Fatal("the list is still open")
+		}
+	}
+}
+
+func TestAskingAboutADiffClosesTheMentionList(t *testing.T) {
+	m := mentionModel(t, "a.go")
+	typeAt(t, m, "@a")
+	m.addPaste("diff a.go", "x", " ") // as [ ask ] does
+	if m.mention.open {
+		t.Fatal("the list is still open")
+	}
+}
+
+func TestMentionStartsAfreshInANewSession(t *testing.T) {
+	t.Setenv("OPENCODE_API_KEY", "x") // the new session opens a provider; nothing is sent
+	m := mentionModel(t, "a.go")
+	old := m.s
+	press(m, "@") // asked for, and not in yet
+	m.reopen("")
+	t.Cleanup(m.s.Close)
+	if m.mention.open || m.mention.fetching {
+		t.Fatal("the last session's list is still there")
+	}
+	m.input.Reset()
+	press(m, "@")
+	m.Update(mentionFilesMsg{s: old, files: mentionFiles([]string{"old.go"})})
+	if !m.mention.fetching || len(m.mention.files) != 0 {
+		t.Fatal("the last session's files were taken for this one's")
+	}
 }
 
 func TestMentionInTheMiddleOfSeveralLines(t *testing.T) {

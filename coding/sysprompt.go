@@ -117,6 +117,11 @@ type PromptOptions struct {
 	VM, VMInPlace bool
 }
 
+// mentionGuideline explains what a frontend's file completion leaves in a
+// prompt, to a model that can read files, directly or in scripts.
+const mentionGuideline = "In the user's messages, @path or @\"path with spaces\" points at a file or directory, relative to the working directory. " +
+	"Its contents are not included: read it if they matter."
+
 // vmNotice tells the model where its commands run, which differs from where
 // it reads and writes files only in what is installed.
 const vmNotice = "Shell commands (bash and background jobs) run in a Linux virtual machine, not on the user's computer. " +
@@ -273,7 +278,7 @@ func guidelines(tools []*agent.Tool, unattended bool) []string {
 	}
 	for _, t := range tools {
 		if t.Name == "read" {
-			add("In the user's messages, @path or @\"path with spaces\" points at a file or directory, relative to the working directory. Its contents are not included: read it if they matter.")
+			add(mentionGuideline)
 		}
 		if t.Name == "bash" {
 			// Not for finding things. grep and glob exist for that, and telling

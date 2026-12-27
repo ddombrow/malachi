@@ -182,8 +182,11 @@ type Session struct {
 	// work is the clone of the project the session works on in VM mode,
 	// and toolCwd the clone's counterpart of cwd, where tools work; see
 	// workspace.go. Without VM mode, work is nil and toolCwd is cwd.
-	work       *workspace
-	toolCwd    string
+	work    *workspace
+	toolCwd string
+	// toReal turns the clone's paths into the project's. It is set once,
+	// so a background read may use it while Reopen hands work over.
+	toReal     func(string) string
 	header     []*session.Entry
 	persistErr error
 	diag       *Diagnostics
@@ -535,7 +538,7 @@ func Open(opts Options) (_ *Session, err error) {
 	if err != nil {
 		return nil, err
 	}
-	s.toolCwd = cwd
+	s.toolCwd, s.toReal = cwd, func(p string) string { return p }
 	if sbCfg.VM && !sbCfg.Disabled && !sbCfg.VMInPlace {
 		// In VM mode the session works on a clone of the project, under
 		// the same rules as the project would be.
@@ -551,6 +554,7 @@ func Open(opts Options) (_ *Session, err error) {
 			}()
 		}
 		s.toolCwd = s.work.toClone(cwd)
+		s.toReal = s.work.toReal
 		if sbCfg, err = sandboxFor(s.toolCwd); err != nil {
 			return nil, err
 		}

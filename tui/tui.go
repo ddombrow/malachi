@@ -551,7 +551,6 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		}
 		if lines := pastedLineCount(msg.Content); lines > 1 {
 			m.addPaste(fmt.Sprintf("Pasted %d Lines", lines), msg.Content, "")
-			m.mention.close()
 			return nil
 		}
 		var cmd tea.Cmd

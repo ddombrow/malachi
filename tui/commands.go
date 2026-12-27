@@ -725,6 +725,7 @@ func (m *model) reopen(resume string) tea.Cmd {
 	}
 	m.bridge.close()
 	m.s = next
+	m.mention = mention{}
 	m.bridge = newBridge(next)
 	m.usage, m.context, m.last = agent.Usage{}, 0, nil
 	if st := next.ContextStats(); st.PromptEstimated() {

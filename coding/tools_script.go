@@ -116,6 +116,9 @@ func withScripts(tools, scriptOnly []*agent.Tool, opts ToolOptions, diag *Diagno
 	if slices.ContainsFunc(scriptOnly, func(t *agent.Tool) bool { return t.Name == "git" }) {
 		script.PromptGuidelines = append(script.PromptGuidelines, gitGuideline)
 	}
+	if !direct["read"] && slices.ContainsFunc(tools, func(t *agent.Tool) bool { return t.Name == "read" }) {
+		script.PromptGuidelines = append(script.PromptGuidelines, mentionGuideline)
+	}
 	if llm || decide {
 		if i := slices.Index(script.PromptGuidelines, codemode.OrdinaryCallGuideline); i >= 0 {
 			script.PromptGuidelines[i] = ordinaryCallWithModel

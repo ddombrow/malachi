@@ -50,5 +50,6 @@ func (m *model) addPaste(label, content, after string) {
 		marker = fmt.Sprintf("[%s #%d]", label, n)
 	}
 	m.input.InsertString(marker + after)
+	m.mention.close()
 	m.pastes = append(m.pastes, pastedText{marker: marker, content: content})
 }
