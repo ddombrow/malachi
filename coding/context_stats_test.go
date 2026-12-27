@@ -1,11 +1,13 @@
 package coding
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/ddombrow/malachi/agent"
+	"github.com/ddombrow/malachi/ai"
 	"github.com/ddombrow/malachi/ai/fake"
 )
 
@@ -23,7 +25,7 @@ func TestContextSamplerMeasuresToolOutputRatio(t *testing.T) {
 	sm := newCtxSampler()
 
 	// A first request with little tool output cannot produce a ratio.
-	sm.observe(assistant(1000), 500, 0)
+	sm.observe(assistant(1000), 500, 0, 0)
 	if got := sm.get(); got.Ratio != 0 || got.Ratios != 0 {
 		t.Fatalf("ratio measured without enough signal: %+v", got)
 	}
@@ -34,7 +36,7 @@ func TestContextSamplerMeasuresToolOutputRatio(t *testing.T) {
 	// Each request adds 32 kB of tool output and 8k tokens of context, i.e.
 	// 0.25 tokens per byte — four bytes per token.
 	for i := 2; i <= 5; i++ {
-		sm.observe(assistant(int64(i)*8000), i*32*1024, 0)
+		sm.observe(assistant(int64(i)*8000), i*32*1024, 0, 0)
 	}
 	got := sm.get()
 	if got.Ratios != 4 {
@@ -61,8 +63,8 @@ func TestContextSamplerMeasuresToolOutputRatio(t *testing.T) {
 // series or fake progress.
 func TestContextSamplerIgnoresMissingUsage(t *testing.T) {
 	sm := newCtxSampler()
-	sm.observe(assistant(1000), 500, 0)
-	sm.observe(agent.NewAssistantMessage("m"), 5000, 0)
+	sm.observe(assistant(1000), 500, 0, 0)
+	sm.observe(agent.NewAssistantMessage("m"), 5000, 0, 0)
 	if got := sm.get(); got.Samples != 1 || got.PromptTokens != 1000 {
 		t.Fatalf("a usage-less message changed the measurement: %+v", got)
 	}
@@ -71,10 +73,10 @@ func TestContextSamplerIgnoresMissingUsage(t *testing.T) {
 // The median keeps one odd request from moving the ratio.
 func TestContextSamplerUsesMedian(t *testing.T) {
 	sm := newCtxSampler()
-	sm.observe(assistant(1000), 0, 0)
-	sm.observe(assistant(9000), 32*1024, 0)  // 0.25 tokens/byte
-	sm.observe(assistant(17000), 64*1024, 0) // 0.25
-	sm.observe(assistant(70000), 96*1024, 0) // one wild request
+	sm.observe(assistant(1000), 0, 0, 0)
+	sm.observe(assistant(9000), 32*1024, 0, 0)  // 0.25 tokens/byte
+	sm.observe(assistant(17000), 64*1024, 0, 0) // 0.25
+	sm.observe(assistant(70000), 96*1024, 0, 0) // one wild request
 	if got := sm.get().Ratio; got < 0.24 || got > 0.26 {
 		t.Errorf("median ratio = %.3f, want ~0.25 despite one outlier", got)
 	}
@@ -83,8 +85,8 @@ func TestContextSamplerUsesMedian(t *testing.T) {
 // Compaction and limit errors are counted as they pass through.
 func TestContextSamplerTracksTrimsAndLimitErrors(t *testing.T) {
 	sm := newCtxSampler()
-	sm.observe(assistant(1000), 10, 0)
-	sm.observe(assistant(2000), 20, 3) // a pass fired before this request
+	sm.observe(assistant(1000), 10, 0, 0)
+	sm.observe(assistant(2000), 20, 3, 0) // a pass fired before this request
 	if got := sm.get(); !got.Trimmed || got.Trims != 3 {
 		t.Errorf("compaction not recorded: %+v", got)
 	}
@@ -98,7 +100,7 @@ func TestContextSamplerTracksTrimsAndLimitErrors(t *testing.T) {
 			Name: "BadRequestError", Message: "This model's maximum context length is 8192 tokens", Code: 400,
 		},
 	}}
-	sm.observe(rejected, 30, 3)
+	sm.observe(rejected, 30, 3, 0)
 	if sm.get().LimitErrors != 1 {
 		t.Errorf("limit error not counted: %+v", sm.get())
 	}
@@ -283,7 +285,7 @@ func TestMeasurementSupersedesTheEstimate(t *testing.T) {
 	sm := newCtxSampler()
 	sm.estimate(90_000, 0)
 
-	sm.observe(assistant(12_000), 0, 0)
+	sm.observe(assistant(12_000), 0, 0, 0)
 
 	st := sm.get()
 	if st.Samples != 1 {
@@ -362,12 +364,12 @@ func TestMessageSizesMatchUncachedEstimate(t *testing.T) {
 	var cached messageSizes
 	for _, msgs := range [][]agent.Message{long[:10], long, append(long, agent.NewUserText("next")), long[30:]} {
 		want, wantTool := estimatePromptTokens("system", nil, msgs, 0.25)
-		got, gotTool := cached.estimate("system", nil, msgs, 0.25)
+		got, gotTool := cached.estimate(len("system"), msgs, 0.25)
 		if got != want || gotTool != wantTool {
 			t.Fatalf("cached estimate = %d/%d, want %d/%d for %d messages", got, gotTool, want, wantTool, len(msgs))
 		}
 	}
-	if _, gotTool := cached.estimate("", nil, long, 1); gotTool == 0 {
+	if _, gotTool := cached.estimate(len(""), long, 1); gotTool == 0 {
 		t.Fatal("tool result bytes were not counted")
 	}
 }
@@ -377,7 +379,7 @@ func TestMessageSizesMatchUncachedEstimate(t *testing.T) {
 func TestMessageSizesStayBounded(t *testing.T) {
 	var cached messageSizes
 	for i := range 1000 {
-		cached.estimate("", nil, []agent.Message{agent.NewUserText(fmt.Sprint(i))}, 0.25)
+		cached.estimate(len(""), []agent.Message{agent.NewUserText(fmt.Sprint(i))}, 0.25)
 	}
 	if n := len(cached.sizes); n > 2*1+messageSizesSlack {
 		t.Fatalf("cache holds %d entries for a one-message transcript", n)
@@ -387,7 +389,7 @@ func TestMessageSizesStayBounded(t *testing.T) {
 func BenchmarkEstimateContext(b *testing.B) {
 	msgs := longTranscript(500)
 	var cached messageSizes
-	cached.estimate("system", nil, msgs, 0.25)
+	cached.estimate(len("system"), msgs, 0.25)
 	b.Run("uncached", func(b *testing.B) {
 		for range b.N {
 			estimatePromptTokens("system", nil, msgs, 0.25)
@@ -395,7 +397,7 @@ func BenchmarkEstimateContext(b *testing.B) {
 	})
 	b.Run("cached", func(b *testing.B) {
 		for range b.N {
-			cached.estimate("system", nil, msgs, 0.25)
+			cached.estimate(len("system"), msgs, 0.25)
 		}
 	})
 }
@@ -408,6 +410,7 @@ func reasoningTurn(id, output string, usage agent.Usage) []agent.Message {
 	reply.StopReason = agent.StopToolUse
 	reply.Content = []agent.Content{
 		&agent.ThinkingContent{ThinkingSignature: strings.Repeat("s", 8_000)},
+		&agent.TextContent{Text: "reading", TextSignature: strings.Repeat("g", 8_000)},
 		&agent.ToolCall{ID: id, Name: "read", Arguments: map[string]any{"path": "a.go"}, ThoughtSignature: strings.Repeat("t", 8_000)},
 	}
 	return []agent.Message{reply, &agent.ToolResultMessage{ToolCallID: id, ToolName: "read",
@@ -436,7 +439,8 @@ func TestEstimateStartsFromTheLastMeasurement(t *testing.T) {
 	s.refreshEstimate()
 	guess := s.ContextStats().EstimatedPrompt
 
-	s.ctxSampler.observe(turn[0].(*agent.AssistantMessage), 0, 0)
+	fixed := fixedBytes(s.system, s.currentTools())
+	s.ctxSampler.observe(turn[0].(*agent.AssistantMessage), 0, 0, fixed)
 	s.refreshEstimate()
 	// 20,000 measured, 300 replied, and 35,000 bytes at 3.5 a token.
 	if got := s.ContextStats().EstimatedPrompt; got < 30_300 || got > 30_400 {
@@ -452,12 +456,73 @@ func TestEstimateStartsFromTheLastMeasurement(t *testing.T) {
 		t.Errorf("after a compaction the estimate is %d, want the guess %d", got, guess)
 	}
 
-	// A measurement of a reply that is not in the transcript says nothing.
+	// A measurement of a reply that is not in the transcript says nothing,
+	// even one with the same count.
 	other := agent.NewAssistantMessage("m")
-	other.Usage.Input = 7
-	s.ctxSampler.observe(other, 0, 0)
+	other.Usage.Input = 20_000
+	s.ctxSampler.observe(other, 0, 0, fixed)
 	s.refreshEstimate()
 	if got := s.ContextStats().EstimatedPrompt; got != guess {
 		t.Errorf("estimate = %d from another reply's measurement, want %d", got, guess)
+	}
+}
+
+// What the system prompt and tools gain or lose after a measurement counts,
+// and another model's measurement and ratio do not.
+func TestEstimateFollowsThePromptAndTheModel(t *testing.T) {
+	s := newTestSession(t, 1_000_000, fake.New(func(_ context.Context, _ agent.Request, b *ai.Builder) {
+		b.Message().Usage = agent.Usage{Input: 20_000}
+		b.Text("done")
+		b.Done(agent.StopStop)
+	}))
+	if err := s.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	estimate := func() int64 { return s.ContextStats().EstimatedPrompt }
+	s.refreshEstimate()
+	if got := estimate(); got != 20_000 {
+		t.Fatalf("estimate = %d, want the 20,000 measured", got)
+	}
+	s.mu.Lock()
+	system := s.system
+	s.system += strings.Repeat("x", 35_000)
+	s.mu.Unlock()
+	s.estimateContext()
+	if got := estimate(); got != 30_000 {
+		t.Errorf("estimate = %d after the prompt grew by 35,000 bytes, want 30,000", got)
+	}
+	s.mu.Lock()
+	s.system = system
+	s.mu.Unlock()
+
+	// Losing more than was counted is the ratio being wrong: estimate it all.
+	last, was := s.ctxSampler.measured()
+	s.ctxSampler.mu.Lock()
+	s.ctxSampler.lastFixed = was + 1_000_000
+	s.ctxSampler.mu.Unlock()
+	s.refreshEstimate()
+	whole, _ := estimatePromptTokens(system, s.currentTools(), s.Harness.Messages(), 0)
+	if got := estimate(); last == nil || got != whole {
+		t.Errorf("estimate = %d after the prompt shrank, want all of it estimated, %d", got, whole)
+	}
+	s.ctxSampler.mu.Lock()
+	s.ctxSampler.lastFixed = was
+	s.ctxSampler.mu.Unlock()
+
+	s.ctxSampler.mu.Lock()
+	s.ctxSampler.stats.Ratio = 5
+	s.ctxSampler.mu.Unlock()
+	if err := s.SetModel("test/m"); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.ContextStats(); st.Stale || st.Ratio != 5 {
+		t.Errorf("setting the same model dropped the measurement: %+v", st)
+	}
+	if err := s.SetModel("test/other"); err != nil {
+		t.Fatal(err)
+	}
+	guess, _ := estimatePromptTokens(system, s.currentTools(), s.Harness.Messages(), 0)
+	if st := s.ContextStats(); !st.PromptEstimated() || st.Ratio != 0 || st.EffectivePrompt() != guess {
+		t.Errorf("after switching models: %+v, want the guess %d", st, guess)
 	}
 }

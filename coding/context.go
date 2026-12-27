@@ -104,6 +104,9 @@ type codingContextPreparer struct {
 	prefix    []agent.Message
 	results   []toolResultSize
 	totalSize int
+	// fixed is the size of the system prompt and tool definitions of the
+	// request last prepared.
+	fixed int
 	// trimmed records which result indexes have been replaced with a marker.
 	// It is sticky: once trimmed, a result stays trimmed in every later
 	// request, so the request prefix only changes when more is trimmed.
@@ -136,6 +139,7 @@ func (c *codingContextPreparer) prepare(req agent.Request) agent.Request {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.fixed = fixedBytes(req.System, req.Tools)
 	c.update(req.Messages)
 	budget, low := c.budgetLocked()
 	trimmed, results, fresh, before, after := trimToolResultsWithSizes(req.Messages, c.results, c.trimmed, c.totalSize, budget, low)
@@ -161,6 +165,14 @@ func (c *codingContextPreparer) toolBytes() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.totalSize
+}
+
+// fixedBytes is the size of what the request as last prepared carried besides
+// messages; see toolBytes.
+func (c *codingContextPreparer) fixedBytes() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fixed
 }
 
 // forceBudget asks for the next request to compact tool output harder than

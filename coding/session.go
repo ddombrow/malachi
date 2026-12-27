@@ -1103,7 +1103,7 @@ func (s *Session) observeContext(e agent.Event) {
 		return
 	}
 	seq := s.trims.get().Seq
-	s.ctxSampler.observe(m, s.preparer.toolBytes(), seq)
+	s.ctxSampler.observe(m, s.preparer.toolBytes(), seq, s.preparer.fixedBytes())
 	stats := s.ctxSampler.get()
 	s.diag.LogContextSample(m.Model, stats)
 	// The ceiling follows the measurement: what the provider actually charged
@@ -1123,11 +1123,12 @@ func (s *Session) refreshEstimate() (prompt, toolBytes int64) {
 	s.mu.Lock()
 	system := s.system
 	s.mu.Unlock()
-	messages, stats := s.Harness.Messages(), s.ctxSampler.get()
-	prompt, toolBytes = s.sizes.estimate(system, s.currentTools(), messages, stats.Ratio)
-	if stats.Samples > 0 && !stats.Stale {
+	messages, ratio := s.Harness.Messages(), s.ctxSampler.get().Ratio
+	fixed := fixedBytes(system, s.currentTools())
+	prompt, toolBytes = s.sizes.estimate(fixed, messages, ratio)
+	if last, was := s.ctxSampler.measured(); last != nil {
 		// What the provider counted beats any estimate of the same messages.
-		if since, ok := s.sizes.since(stats.PromptTokens, messages, stats.Ratio); ok {
+		if since, ok := s.sizes.since(last, fixed-was, messages, ratio); ok {
 			prompt = since
 		}
 	}
@@ -1187,11 +1188,16 @@ func (s *Session) SetModel(ref string) error {
 	})
 	s.mu.Lock()
 	changedLevel := level != s.thinking
+	changedModel := pc.Name != s.provider.Name || model != s.model
 	s.provider, s.model, s.thinking = pc, model, level
 	// Summarisation talks to the provider directly; it must follow the switch
 	// or it would send the new model's name to the old endpoint.
 	s.runtime = provider
 	s.mu.Unlock()
+	if changedModel {
+		s.ctxSampler.modelChanged()
+		s.estimateContext()
+	}
 	// Later log records describe the model the failure happened with.
 	s.diag.Bind(s.Path(), pc.Name, model)
 	s.recordSetting(session.NewModelChange(pc.Name, model))

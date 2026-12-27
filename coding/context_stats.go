@@ -117,6 +117,10 @@ type ctxSampler struct {
 	ring    []ctxSample
 	stats   ContextStats
 	lastSeq uint64 // trim Seq already accounted for
+	// last is the reply the last measurement came with, and lastFixed the
+	// size of the system prompt and tool definitions its request carried.
+	last      *agent.AssistantMessage
+	lastFixed int
 }
 
 func newCtxSampler() *ctxSampler { return &ctxSampler{ring: make([]ctxSample, 0, ctxSampleRing)} }
@@ -125,7 +129,7 @@ func newCtxSampler() *ctxSampler { return &ctxSampler{ring: make([]ctxSample, 0,
 // synchronously from the harness dispatch, before the next request is
 // prepared, so the preparer's tool bytes belong to the request the usage
 // describes.
-func (sm *ctxSampler) observe(m *agent.AssistantMessage, toolBytes int, trimSeq uint64) {
+func (sm *ctxSampler) observe(m *agent.AssistantMessage, toolBytes int, trimSeq uint64, fixed int) {
 	if m.Usage.PromptTokens() <= 0 {
 		return // providers that report no usage give us nothing to measure
 	}
@@ -141,6 +145,7 @@ func (sm *ctxSampler) observe(m *agent.AssistantMessage, toolBytes int, trimSeq 
 		sm.ring = sm.ring[len(sm.ring)-ctxSampleRing:]
 	}
 
+	sm.last, sm.lastFixed = m, fixed
 	sm.stats.Samples++
 	sm.stats.Stale = false
 	sm.stats.PromptTokens = prompt
@@ -185,6 +190,29 @@ func (sm *ctxSampler) compacted() {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	sm.stats.Stale = sm.stats.Samples > 0
+}
+
+// modelChanged marks the last measurement as another model's: it counts
+// tokens its own way, and may be sent images and reasoning the last was not.
+// The ratio goes too, being the last model's.
+func (sm *ctxSampler) modelChanged() {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	sm.stats.Stale = sm.stats.Samples > 0
+	sm.stats.Ratio, sm.stats.Ratios = 0, 0
+	sm.ring = sm.ring[:0]
+}
+
+// measured is the last measurement's reply and the size of its request's
+// system prompt and tool definitions; nil when there is none, or it no longer
+// describes the conversation.
+func (sm *ctxSampler) measured() (last *agent.AssistantMessage, fixed int) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.stats.Stale {
+		return nil, 0
+	}
+	return sm.last, sm.lastFixed
 }
 
 func (sm *ctxSampler) get() ContextStats {
@@ -341,6 +369,11 @@ func byteCount(n int) string {
 	return fmt.Sprintf("%d B", n)
 }
 
+// fixedBytes is what every request carries besides messages.
+func fixedBytes(system string, tools []*agent.Tool) int {
+	return len(system) + toolDefinitionBytes(tools)
+}
+
 // toolDefinitionBytes is the size of the tool definitions as a request
 // carries them. agent.Tool itself cannot be marshalled (Execute is a func),
 // so this encodes the part that goes on the wire: name, description and
@@ -375,12 +408,12 @@ func toolDefinitionBytes(tools []*agent.Tool) int {
 // framing are most of what makes a large tool result large.
 func estimatePromptTokens(system string, tools []*agent.Tool, messages []agent.Message, ratio float64) (prompt int64, toolBytes int64) {
 	var sizes messageSizes
-	return sizes.estimate(system, tools, messages, ratio)
+	return sizes.estimate(fixedBytes(system, tools), messages, ratio)
 }
 
 // imageBytes is what an image counts for: it costs by its dimensions, some
 // 1,600 tokens at most, however long its encoding is.
-const imageBytes = 1600 * fallbackCharsPerToken
+const imageBytes = int(1600 * fallbackCharsPerToken)
 
 // sizeOf measures the part of m a provider charges for: its role and content
 // as JSON. The rest is malachi's own record of it (usage, timing, a result's
@@ -392,6 +425,8 @@ func sizeOf(m agent.Message) (size messageSize, ok bool) {
 		out := make([]agent.Content, 0, len(content))
 		for _, c := range content {
 			switch v := c.(type) {
+			case *agent.TextContent:
+				out = append(out, &agent.TextContent{Text: v.Text})
 			case *agent.ThinkingContent:
 				if v.Thinking != "" {
 					out = append(out, &agent.ThinkingContent{Thinking: v.Thinking})
@@ -429,36 +464,35 @@ func sizeOf(m agent.Message) (size messageSize, ok bool) {
 }
 
 // since sizes the next request from the provider's count of the last one:
-// that, the reply to it, and an estimate of what came after. ok is false when
-// the reply that count came with is not in messages.
-func (c *messageSizes) since(measured int64, messages []agent.Message, ratio float64) (prompt int64, ok bool) {
-	last := len(messages) - 1
-	for ; last >= 0; last-- {
-		if m, is := messages[last].(*agent.AssistantMessage); is && m.Usage.PromptTokens() > 0 {
-			if m.Usage.PromptTokens() != measured {
-				return 0, false
-			}
-			prompt = measured + m.Usage.Output
+// that, the reply to it, and an estimate of what came after. last is that
+// reply, and grown how many bytes the system prompt and tools have gained
+// since its request. ok is false when last is not in messages, or when more
+// is taken off for what is gone than the provider counted for all of it.
+func (c *messageSizes) since(last *agent.AssistantMessage, grown int, messages []agent.Message, ratio float64) (prompt int64, ok bool) {
+	at := len(messages) - 1
+	for ; at >= 0; at-- {
+		if m, is := messages[at].(*agent.AssistantMessage); is && m == last {
 			break
 		}
 	}
-	if last < 0 {
+	if at < 0 {
 		return 0, false
 	}
 	if ratio <= 0 {
 		ratio = 1 / fallbackCharsPerToken
 	}
-	bytes := 0
+	bytes := grown
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, m := range messages[last+1:] {
+	for _, m := range messages[at+1:] {
 		size, ok := c.sizes[m]
 		if !ok {
 			size, _ = sizeOf(m)
 		}
 		bytes += size.bytes
 	}
-	return prompt + int64(float64(bytes)*ratio), true
+	prompt = last.Usage.PromptTokens() + last.Usage.Output + int64(float64(bytes)*ratio)
+	return prompt, prompt > 0
 }
 
 // messageSizes remembers how many bytes each message takes as JSON. Messages
@@ -484,10 +518,11 @@ type messageSize struct {
 	tool  bool
 }
 
-// estimate is estimatePromptTokens with the message sizes cached.
-func (c *messageSizes) estimate(system string, tools []*agent.Tool, messages []agent.Message, ratio float64) (prompt int64, toolBytes int64) {
+// estimate is estimatePromptTokens with the message sizes cached, given
+// fixedBytes of the system prompt and tools.
+func (c *messageSizes) estimate(fixed int, messages []agent.Message, ratio float64) (prompt int64, toolBytes int64) {
 	total, tool := c.measure(messages)
-	total += len(system) + toolDefinitionBytes(tools)
+	total += fixed
 	perToken := ratio
 	if perToken <= 0 {
 		perToken = 1 / fallbackCharsPerToken
