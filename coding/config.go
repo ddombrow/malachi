@@ -107,6 +107,10 @@ type Settings struct {
 	// resolve against the working directory.
 	Skills []string `json:"skills,omitempty"`
 	Icons  string   `json:"icons,omitempty"` // TUI icon set: "emoji" (default) or "dots"
+	// Notify tells the user, through the terminal, when a run ends or the
+	// agent asks something while the terminal is not focused, and tells the
+	// terminal what the session is doing (OSC 7501); nil means on.
+	Notify *bool `json:"notify,omitempty"`
 	// BashTimeoutSeconds bounds a command the model gives no timeout for:
 	// 0 means the default (600), -1 means no limit.
 	BashTimeoutSeconds int    `json:"bashTimeoutSeconds,omitempty"`
@@ -168,6 +172,9 @@ type ACPSettings struct {
 	// with a session, under mcp.json's rules. Off, they are ignored.
 	EditorMCPServers bool `json:"editorMcpServers,omitempty"`
 }
+
+// NotifyEnabled reports whether the TUI may notify the user.
+func (s Settings) NotifyEnabled() bool { return s.Notify == nil || *s.Notify }
 
 // CodeModeSetting is the code mode settings give a new session.
 func (s Settings) CodeModeSetting() string {

@@ -404,6 +404,16 @@ func (m *model) compactionEnded(ev coding.CompactionEndEvent) tea.Cmd {
 	if !ev.Background {
 		m.clearPhase()
 	}
+	if ev.Reason == coding.CompactionManual { // else it is part of a run
+		switch {
+		case ev.Aborted:
+			m.notify.ended = statusIdle
+		case ev.Result == nil:
+			m.notify.ended = statusError
+		default:
+			m.notify.ended = statusDone
+		}
+	}
 	// The transcript the gauge measured has been replaced.
 	if st := m.s.ContextStats(); st.PromptEstimated() {
 		m.context, m.contextEstimated = st.EffectivePrompt(), true
@@ -726,6 +736,7 @@ func (m *model) reopen(resume string) tea.Cmd {
 	m.bridge.close()
 	m.s = next
 	m.mention = mention{}
+	m.notify = notify{away: m.notify.away}
 	m.bridge = newBridge(next)
 	m.usage, m.context, m.last = agent.Usage{}, 0, nil
 	if st := next.ContextStats(); st.PromptEstimated() {

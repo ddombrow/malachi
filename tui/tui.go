@@ -128,9 +128,12 @@ type model struct {
 	history *promptHistory
 	// mention is the list of files offered for an @ in the input.
 	mention mention
-	spin    spinner.Model
-	vp      scroller
-	tr      transcript
+	// notify is what decides whether to call the user back.
+	notify notify
+	status statusReport
+	spin   spinner.Model
+	vp     scroller
+	tr     transcript
 
 	width, height int
 	chrome        int // rows the block under the transcript currently uses
@@ -194,6 +197,7 @@ func Run(s *coding.Session, initialPrompt string) (err error) {
 		}
 	}()
 	m := newModel(s, initialPrompt)
+	defer m.clearStatus(os.Stdout) // after a panic too
 	p := tea.NewProgram(m)
 	_, err = p.Run()
 	m.bridge.close()
@@ -318,6 +322,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if draw := m.drawDiff(); draw != nil {
 		cmd = tea.Batch(cmd, draw)
 	}
+	if report := m.reportStatus(); report != nil {
+		cmd = tea.Batch(cmd, report)
+	}
 	return m, cmd
 }
 
@@ -421,9 +428,15 @@ func (m *model) bottomHeight(avail int) int {
 func (m *model) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.FocusMsg:
+		m.notify.away = false
+		m.notify.seen()
 		return m.input.Focus()
 
 	case tea.BlurMsg:
+		if !m.notify.away {
+			m.notify.seen() // they were here until now
+		}
+		m.notify.away = true
 		m.input.Blur()
 		return nil
 
@@ -524,6 +537,10 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return m.handleMouse(msg.(tea.MouseMsg))
 
+	case statusSentMsg:
+		m.status.sending = false
+		return nil
+
 	case mentionFilesMsg:
 		m.mentionFiles(msg)
 		return nil
@@ -559,6 +576,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 
 	case tea.KeyPressMsg:
 		m.sel = selection{} // typing dismisses a finished selection
+		m.notify.seen()
 		if p := m.picker; p != nil {
 			cmd, done := p.key(msg)
 			if done && m.picker == p { // a choice may open the next picker
@@ -596,7 +614,11 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		case "esc":
 			// The compaction end event reports the cancellation, and hands
 			// back any prompt that was waiting for it.
-			if st := m.s.State(); st.Compacting {
+			st := m.s.State()
+			if st.Running {
+				m.notify.cancelled = true // until it settles, as every run does
+			}
+			if st.Compacting {
 				m.s.Abort()
 				return nil
 			} else if st.Running {
@@ -709,6 +731,8 @@ func (m *model) submitInput(text, restore string) tea.Cmd {
 // handleEvent updates the live area and prints completed items.
 func (m *model) handleEvent(e any) tea.Cmd {
 	switch ev := e.(type) {
+	case *agent.AgentStartEvent:
+		m.notify.runStarted()
 	case coding.SandboxChangedEvent:
 		m.syncSandbox(ev.State)
 	case coding.MCPChangedEvent:
@@ -724,6 +748,9 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		return m.spin.Tick
 	case coding.GoalReviewEndEvent:
 		m.goalReviewing = false
+		if ev.Verdict == "error" {
+			m.notify.failed = true // the run ends here, after a reply that was fine
+		}
 		return m.goalReviewEnded(ev)
 	case coding.WorkspaceSyncedEvent:
 		notice := ev.Notice()
@@ -758,6 +785,7 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		})
 	case coding.QuestionEvent:
 		m.question, m.asked = newQuestionForm(ev), ev.Questions
+		return m.notifyUser("malachi has a question")
 	case coding.QuestionClosedEvent:
 		return m.questionClosed(ev)
 	case coding.StreamRetryEvent:
@@ -775,6 +803,9 @@ func (m *model) handleEvent(e any) tea.Cmd {
 		if ev.Background { // the status bar shows it; the live area is the run's
 			return m.printDim("compacting in the background — keep working")
 		}
+		if ev.Reason != coding.CompactionManual {
+			m.notify.runStarted() // a run may begin by making room
+		}
 		m.phaseReason, m.phaseStart = ev.Reason, time.Now()
 		m.phase = compactionHead(ev.Reason)
 		return tea.Batch(compactTick(), m.spin.Tick)
@@ -787,6 +818,14 @@ func (m *model) handleEvent(e any) tea.Cmd {
 	case coding.AgentSettledEvent:
 		m.partial, m.tools, m.goalReviewing = nil, nil, false
 		var cmds []tea.Cmd
+		failed := m.notify.failed
+		if m.notify.runEnded() {
+			text := "malachi finished"
+			if failed {
+				text = "malachi failed"
+			}
+			cmds = append(cmds, m.notifyUser(text))
+		}
 		if err := m.s.PersistError(); err != nil {
 			cmds = append(cmds, m.printErr(err))
 		}
@@ -811,6 +850,7 @@ func (m *model) handleEvent(e any) tea.Cmd {
 			return m.print(func(r *renderer) string { return r.userMessage(text) })
 		case *agent.AssistantMessage:
 			m.partial = nil
+			m.notify.failed = msg.StopReason == agent.StopError // unless a later one is not
 			m.replyBefore = m.lastReply
 			if strings.TrimSpace(msg.Text()) != "" {
 				m.lastReply = msg.Text()

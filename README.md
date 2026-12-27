@@ -269,6 +269,19 @@ copies it (via OSC 52 and the OS clipboard tool, so it works in terminals
 without OSC 52). Hold Shift while dragging for the terminal's own selection. Type while the agent works to steer it, press `esc`
 to cancel, and use `/help` for the full command list.
 
+While the terminal window or pane is not focused, malachi tells you when a run
+of ten seconds or more ends and when the agent asks you something: with a
+desktop notification in Rex, Ghostty, iTerm2, WezTerm and kitty, and with the
+terminal's bell elsewhere, tmux included. The notification names the project's
+directory and nothing else of the session. A terminal that does not report its
+focus gets neither; tmux reports it with `set -g focus-events on`.
+
+malachi also tells the terminal whether it is idle, working, done, failed or
+waiting for an answer, with the
+[Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status)
+(OSC 7501). Rex marks the tab with it; terminals that do not know it ignore
+it. `"notify": false` in settings turns all of this off.
+
 Type `@` to name a file: a list of the project's files opens above the input
 and narrows as you type. `↑`/`↓` move, `tab` or `enter` puts the path in the
 prompt, a directory goes on to what is in it, and `esc` closes the list. Only
@@ -653,6 +666,7 @@ Gemini 4 family). A model picked as `opencode/<model>` spends that balance.
   "thinkingLevel": "medium",
   "commandEnvAllowlist": ["GOCACHE", "GOMODCACHE"],
   "icons": "emoji",
+  "notify": true,
   "projectTrust": "ask",
   "providers": {
     "local": { "baseUrl": "http://localhost:8080/v1", "defaultModel": "qwen", "thinkingLevels": ["off"], "contextWindow": 128000 },
