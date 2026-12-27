@@ -1123,7 +1123,14 @@ func (s *Session) refreshEstimate() (prompt, toolBytes int64) {
 	s.mu.Lock()
 	system := s.system
 	s.mu.Unlock()
-	prompt, toolBytes = s.sizes.estimate(system, s.currentTools(), s.Harness.Messages(), s.ctxSampler.get().Ratio)
+	messages, stats := s.Harness.Messages(), s.ctxSampler.get()
+	prompt, toolBytes = s.sizes.estimate(system, s.currentTools(), messages, stats.Ratio)
+	if stats.Samples > 0 && !stats.Stale {
+		// What the provider counted beats any estimate of the same messages.
+		if since, ok := s.sizes.since(stats.PromptTokens, messages, stats.Ratio); ok {
+			prompt = since
+		}
+	}
 	s.ctxSampler.estimate(prompt, toolBytes)
 	return prompt, toolBytes
 }

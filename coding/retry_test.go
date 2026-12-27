@@ -380,7 +380,7 @@ func TestRetriedSummaryStartsOverAndCountsEveryAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Summary != goodSummary {
+	if res.Summary != goodSummary+newerMessagesNote {
 		t.Errorf("summary = %q", res.Summary)
 	}
 	if want := (agent.Usage{Input: 60, TotalTokens: 60}); res.Usage != want {

@@ -412,7 +412,8 @@ func TestCompactAnswersWithTheResultAndReportsEvents(t *testing.T) {
 			t.Errorf("compact response missing %q: %v", k, data)
 		}
 	}
-	if data["summary"] != summary {
+	// What the session adds follows what the model wrote.
+	if got, _ := data["summary"].(string); !strings.HasPrefix(got, summary+"\n\n## ") {
 		t.Fatalf("summary = %v", data["summary"])
 	}
 	c.close()

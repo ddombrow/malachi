@@ -282,7 +282,7 @@ func TestSummaryListsRunningJobs(t *testing.T) {
 		t.Error("a record with nothing running")
 	}
 	for _, files := range []string{"", renderFileRecord(filesReadHeading, []string{"a.go"})} {
-		head, changed, read := splitFileRecords("handover" + files + record)
+		head, changed, read := splitFileRecords("handover" + files + record + newerMessagesNote)
 		if head != "handover" || len(changed) != 0 || (files == "") != (len(read) == 0) || len(read) > 1 {
 			t.Errorf("split: %q %q %q", head, changed, read)
 		}

@@ -88,7 +88,7 @@ func TestSummarizeReplacesPrefixKeepsTail(t *testing.T) {
 	if !ok {
 		t.Fatalf("first message should be the summary, got %T", after[0])
 	}
-	if summary.Summary != goodSummary {
+	if summary.Summary != goodSummary+newerMessagesNote {
 		t.Errorf("summary not carried verbatim:\n%s", summary.Summary)
 	}
 	// The tail must be the messages the boundary chose, unmodified.
@@ -555,7 +555,7 @@ func TestSummaryRecordsFilesChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := goodSummary + filesChangedHeading + "\n- b.go\n- a.go"; res.Summary != want {
+	if want := goodSummary + filesChangedHeading + "\n- b.go\n- a.go" + newerMessagesNote; res.Summary != want {
 		t.Fatalf("summary = %q, want %q", res.Summary, want)
 	}
 
@@ -564,7 +564,7 @@ func TestSummaryRecordsFilesChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(res.Summary, filesChangedHeading+"\n- a.go\n- c.go\n- b.go") {
+	if !strings.HasSuffix(res.Summary, filesChangedHeading+"\n- a.go\n- c.go\n- b.go"+newerMessagesNote) {
 		t.Fatalf("second summary should merge the record: %q", res.Summary)
 	}
 	if body := agent.MessageText(seen[1].Messages[0]); strings.Contains(body, "Files changed") {
@@ -599,7 +599,7 @@ func TestSummaryRecordsFilesRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := goodSummary + filesChangedHeading + "\n- a.go" + filesReadHeading + "\n- b.go"; res.Summary != want {
+	if want := goodSummary + filesChangedHeading + "\n- a.go" + filesReadHeading + "\n- b.go" + newerMessagesNote; res.Summary != want {
 		t.Fatalf("summary = %q, want %q", res.Summary, want)
 	}
 
@@ -608,7 +608,7 @@ func TestSummaryRecordsFilesRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(res.Summary, filesReadHeading+"\n- b.go\n- c.go") {
+	if !strings.HasSuffix(res.Summary, filesReadHeading+"\n- b.go\n- c.go"+newerMessagesNote) {
 		t.Fatalf("second summary should carry the read list forward: %q", res.Summary)
 	}
 	if body := agent.MessageText(seen[1].Messages[0]); strings.Contains(body, "Files read") {
@@ -871,7 +871,7 @@ func TestSummarizeRetriesCutOffSummaryWithMoreRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Summary != goodSummary {
+	if res.Summary != goodSummary+newerMessagesNote {
 		t.Fatalf("summary = %q", res.Summary)
 	}
 	if len(seen) != 2 || seen[0].MaxTokens != summaryOutputLimits[0] || seen[1].MaxTokens != summaryOutputLimits[1] {

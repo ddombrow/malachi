@@ -368,13 +368,97 @@ func toolDefinitionBytes(tools []*agent.Tool) int {
 // and converted with the measured tokens-per-byte once one exists, falling back
 // to a documented guess before that.
 //
-// It is deliberately the same accounting the provider uses on the measured side:
-// the request as JSON, not the visible text. Guessing from rendered characters
+// It is close to the accounting the provider uses on the measured side: the
+// request as JSON, not the visible text, less what is not charged for (see
+// sizeOf). Guessing from rendered characters
 // would systematically undercount, because escaped quotes and tool-result
 // framing are most of what makes a large tool result large.
 func estimatePromptTokens(system string, tools []*agent.Tool, messages []agent.Message, ratio float64) (prompt int64, toolBytes int64) {
 	var sizes messageSizes
 	return sizes.estimate(system, tools, messages, ratio)
+}
+
+// imageBytes is what an image counts for: it costs by its dimensions, some
+// 1,600 tokens at most, however long its encoding is.
+const imageBytes = 1600 * fallbackCharsPerToken
+
+// sizeOf measures the part of m a provider charges for: its role and content
+// as JSON. The rest is malachi's own record of it (usage, timing, a result's
+// details), and a signature is opaque data that stands for reasoning of which
+// little or nothing is charged again, though it runs to kilobytes.
+func sizeOf(m agent.Message) (size messageSize, ok bool) {
+	extra := 0
+	slim := func(content []agent.Content) []agent.Content {
+		out := make([]agent.Content, 0, len(content))
+		for _, c := range content {
+			switch v := c.(type) {
+			case *agent.ThinkingContent:
+				if v.Thinking != "" {
+					out = append(out, &agent.ThinkingContent{Thinking: v.Thinking})
+				}
+			case *agent.ToolCall:
+				call := *v
+				call.ThoughtSignature = ""
+				out = append(out, &call)
+			case *agent.ImageContent:
+				extra += imageBytes
+			default:
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	var charged any = m
+	switch v := m.(type) {
+	case *agent.AssistantMessage:
+		charged = map[string]any{"role": "assistant", "content": slim(v.Content)}
+	case *agent.ToolResultMessage:
+		charged = map[string]any{"role": "tool", "id": v.ToolCallID, "content": slim(v.Content)}
+		size.tool = true
+	case *agent.UserMessage:
+		if v.Content.Blocks != nil {
+			charged = map[string]any{"role": "user", "content": slim(v.Content.Blocks)}
+		}
+	}
+	raw, err := json.Marshal(charged)
+	if err != nil {
+		return size, false
+	}
+	size.bytes = len(raw) + extra
+	return size, true
+}
+
+// since sizes the next request from the provider's count of the last one:
+// that, the reply to it, and an estimate of what came after. ok is false when
+// the reply that count came with is not in messages.
+func (c *messageSizes) since(measured int64, messages []agent.Message, ratio float64) (prompt int64, ok bool) {
+	last := len(messages) - 1
+	for ; last >= 0; last-- {
+		if m, is := messages[last].(*agent.AssistantMessage); is && m.Usage.PromptTokens() > 0 {
+			if m.Usage.PromptTokens() != measured {
+				return 0, false
+			}
+			prompt = measured + m.Usage.Output
+			break
+		}
+	}
+	if last < 0 {
+		return 0, false
+	}
+	if ratio <= 0 {
+		ratio = 1 / fallbackCharsPerToken
+	}
+	bytes := 0
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, m := range messages[last+1:] {
+		size, ok := c.sizes[m]
+		if !ok {
+			size, _ = sizeOf(m)
+		}
+		bytes += size.bytes
+	}
+	return prompt + int64(float64(bytes)*ratio), true
 }
 
 // messageSizes remembers how many bytes each message takes as JSON. Messages
@@ -438,12 +522,10 @@ func (c *messageSizes) measure(messages []agent.Message) (total, tool int) {
 				for _, m := range messages[len(c.lastPrefix):] {
 					sz, ok := c.sizes[m]
 					if !ok {
-						raw, err := json.Marshal(m)
-						if err != nil {
+						sz, ok = sizeOf(m)
+						if !ok {
 							continue
 						}
-						_, isTool := m.(*agent.ToolResultMessage)
-						sz = messageSize{bytes: len(raw), tool: isTool}
 						c.sizes[m] = sz
 					}
 					total += sz.bytes
@@ -460,12 +542,10 @@ func (c *messageSizes) measure(messages []agent.Message) (total, tool int) {
 	for _, m := range messages {
 		sz, ok := c.sizes[m]
 		if !ok {
-			raw, err := json.Marshal(m)
-			if err != nil {
+			sz, ok = sizeOf(m)
+			if !ok {
 				continue
 			}
-			_, isTool := m.(*agent.ToolResultMessage)
-			sz = messageSize{bytes: len(raw), tool: isTool}
 			c.sizes[m] = sz
 		}
 		total += sz.bytes

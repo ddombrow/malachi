@@ -109,7 +109,11 @@ func (r SummarizeResult) MarshalJSON() ([]byte, error) {
 const summarizationSystem = `You are compacting a coding session's history so that work can continue after it is replaced.
 
 Do not continue the conversation, do not answer any request in it, and do not
-add commentary. Output only the handover document, using these headings:
+add commentary. The history may stop in the middle of the work: later messages
+follow your document, but are not shown to you. Describe the state where the
+history stops, and call a step it leaves half done just that.
+
+Output only the handover document, using these headings:
 
 ## Goal
 What the user is ultimately trying to achieve.
@@ -317,7 +321,7 @@ var errTranscriptChanged = errors.New("compact: the conversation it summarizes h
 // different transcripts.
 func (s *Session) applySummary(plan compactionPlan, w *writtenSummary) (*SummarizeResult, error) {
 	// The jobs are those running now, not when the summary was started.
-	messages, summary := s.Harness.Messages(), w.text+renderJobRecord(s.Jobs())
+	messages, summary := s.Harness.Messages(), w.text+renderJobRecord(s.Jobs())+newerMessagesNote
 	// The first kept message is compared too: the tail begins with it.
 	if n := plan.keepFrom + 1; len(messages) < n || !slices.EqualFunc(messages[:n], plan.messages[:n], sameMessage) {
 		return nil, errTranscriptChanged
@@ -642,7 +646,11 @@ const (
 	filesReadHeading    = "\n\n## Files read\n\nRecorded from tool calls, not written by the summariser.\n"
 )
 
-// jobsHeading opens the record of background jobs, the last one. It is not
+// newerMessagesNote ends a summary. A summary is written while the work goes
+// on, so the messages kept after it may have done what it calls undone.
+const newerMessagesNote = "\n\n## Messages after this handover\n\nThis handover stops partway through the session. The messages that follow it happened later: where they disagree with it, for example on what is still to be done, they are right."
+
+// jobsHeading opens the record of background jobs. It is not
 // carried forward: each compaction writes its own.
 const jobsHeading = "\n\n## Background jobs\n\nRunning when this conversation was compacted; recorded, not written by the summariser. The jobs tool says what they are doing now.\n"
 
@@ -755,10 +763,11 @@ func renderFileRecord(heading string, files []string) string {
 }
 
 // splitFileRecords separates a summary written by Summarize into the model's
-// handover and the two file records appended to it, dropping that of jobs.
+// handover and the two file records appended to it, dropping the
+// parts each compaction writes anew.
 func splitFileRecords(summary string) (head string, changed, read []string) {
 	cut := len(summary)
-	for _, h := range []string{filesChangedHeading, filesReadHeading, jobsHeading} {
+	for _, h := range []string{filesChangedHeading, filesReadHeading, jobsHeading, newerMessagesNote} {
 		if i := strings.Index(summary, h); i >= 0 && i < cut {
 			cut = i
 		}
@@ -771,7 +780,7 @@ func splitFileRecords(summary string) (head string, changed, read []string) {
 			into = &changed
 		case "## Files read":
 			into = &read
-		case "## Background jobs":
+		case "## Background jobs", "## Messages after this handover":
 			into = nil
 		default:
 			if f, ok := strings.CutPrefix(line, "- "); ok && f != "" && into != nil {

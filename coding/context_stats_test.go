@@ -399,3 +399,65 @@ func BenchmarkEstimateContext(b *testing.B) {
 		}
 	})
 }
+
+// reasoningTurn is a reply as a reasoning model gives it: a long signature,
+// which costs next to nothing to send back, and a tool call with its result.
+func reasoningTurn(id, output string, usage agent.Usage) []agent.Message {
+	reply := agent.NewAssistantMessage("m")
+	reply.Usage = usage
+	reply.StopReason = agent.StopToolUse
+	reply.Content = []agent.Content{
+		&agent.ThinkingContent{ThinkingSignature: strings.Repeat("s", 8_000)},
+		&agent.ToolCall{ID: id, Name: "read", Arguments: map[string]any{"path": "a.go"}, ThoughtSignature: strings.Repeat("t", 8_000)},
+	}
+	return []agent.Message{reply, &agent.ToolResultMessage{ToolCallID: id, ToolName: "read",
+		Content: []agent.Content{&agent.TextContent{Text: output}}, Details: map[string]any{"diff": strings.Repeat("d", 8_000)}}}
+}
+
+func TestEstimateCountsOnlyWhatIsCharged(t *testing.T) {
+	msgs := reasoningTurn("c1", strings.Repeat("x", 1_000), agent.Usage{})
+	if prompt, _ := estimatePromptTokens("", nil, msgs, 1); prompt < 1_000 || prompt > 1_500 {
+		t.Errorf("signatures or details were counted: %d bytes", prompt)
+	}
+	image := []agent.Message{&agent.ToolResultMessage{ToolCallID: "c", ToolName: "read",
+		Content: []agent.Content{&agent.ImageContent{Data: strings.Repeat("A", 2_000_000), MimeType: "image/png"}}}}
+	if prompt, _ := estimatePromptTokens("", nil, image, 0); prompt < 1_600 || prompt > 2_000 {
+		t.Errorf("an image counts for %d tokens", prompt)
+	}
+}
+
+// Once the provider has counted a request, only what came after it is
+// estimated, until a compaction replaces what it counted.
+func TestEstimateStartsFromTheLastMeasurement(t *testing.T) {
+	s := newTestSession(t, 1_000_000, &overflowProvider{})
+	history := longTranscript(100)
+	turn := reasoningTurn("c1", strings.Repeat("x", 35_000), agent.Usage{Input: 5_000, CacheRead: 15_000, Output: 300})
+	s.Harness.ReplaceMessages(append(history, turn...))
+	s.refreshEstimate()
+	guess := s.ContextStats().EstimatedPrompt
+
+	s.ctxSampler.observe(turn[0].(*agent.AssistantMessage), 0, 0)
+	s.refreshEstimate()
+	// 20,000 measured, 300 replied, and 35,000 bytes at 3.5 a token.
+	if got := s.ContextStats().EstimatedPrompt; got < 30_300 || got > 30_400 {
+		t.Errorf("estimate = %d, want about 30,300 (the guess was %d)", got, guess)
+	}
+	if estimated, _, _ := s.NeedsCompaction(); estimated > 30_400 {
+		t.Errorf("compaction goes by %d", estimated)
+	}
+
+	s.ctxSampler.compacted()
+	s.refreshEstimate()
+	if got := s.ContextStats().EstimatedPrompt; got != guess {
+		t.Errorf("after a compaction the estimate is %d, want the guess %d", got, guess)
+	}
+
+	// A measurement of a reply that is not in the transcript says nothing.
+	other := agent.NewAssistantMessage("m")
+	other.Usage.Input = 7
+	s.ctxSampler.observe(other, 0, 0)
+	s.refreshEstimate()
+	if got := s.ContextStats().EstimatedPrompt; got != guess {
+		t.Errorf("estimate = %d from another reply's measurement, want %d", got, guess)
+	}
+}

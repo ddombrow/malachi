@@ -319,7 +319,8 @@ burst of large tool results does not leave you waiting; nothing is shown or
 replaced until the point is reached, and a session that never gets there has
 paid for a summary it did not use. If the conversation is too long even for
 the summary's own request, its older messages are shortened or left out, and
-the result says so. A summary ends with the background jobs still running.
+the result says so. A summary ends with the background jobs still
+running, and a note that the messages after it are newer.
 Trimming happens only when you ask: done on its own, it took output the
 model was still working from, and it went back for it. Set
 `"trimToolOutput": true` to trim old output whenever it passes 64 kB (less
