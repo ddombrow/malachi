@@ -269,6 +269,13 @@ copies it (via OSC 52 and the OS clipboard tool, so it works in terminals
 without OSC 52). Hold Shift while dragging for the terminal's own selection. Type while the agent works to steer it, press `esc`
 to cancel, and use `/help` for the full command list.
 
+`↑` and `↓` go through the prompts you sent before, in this session and in
+earlier ones in the same directory; in a prompt of several lines they move
+the cursor first, and go on from its first or last line. What you were typing
+is kept at the end of the list. The last 500 are offered, and are saved in
+`~/.malachi/prompt-history.jsonl`, which commands in the sandbox cannot read;
+a session with `-no-session` saves none. Delete the file to clear them.
+
 | Command | Effect |
 | --- | --- |
 | `/model` | Switch model; bare `/model` opens a picker of what the current provider serves. `/model <id>` without a provider stays on the current provider when it lists the model (`/model openrouter/<id>` names another) |

@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -120,9 +121,11 @@ type model struct {
 	bridge *bridge
 	r      *renderer
 	input  textarea.Model
-	spin   spinner.Model
-	vp     scroller
-	tr     transcript
+	// history is what up and down in the input go through.
+	history *promptHistory
+	spin    spinner.Model
+	vp      scroller
+	tr      transcript
 
 	width, height int
 	chrome        int // rows the block under the transcript currently uses
@@ -223,6 +226,11 @@ func newModel(s *coding.Session, initialPrompt string) *model {
 		toolArgs: map[string]map[string]any{},
 		initial:  initialPrompt,
 	}
+	historyPath := ""
+	if s.Path() != "" { // a session kept off the disk keeps its prompts off it too
+		historyPath = filepath.Join(s.Home(), historyFile)
+	}
+	m.history = loadHistory(historyPath, s.Cwd())
 	// A resumed session knows its own size before anything has been sent, so
 	// the gauge starts filled rather than blank.
 	if st := m.s.ContextStats(); st.PromptEstimated() {
@@ -279,6 +287,7 @@ func (m *model) Init() tea.Cmd {
 	if m.initial != "" {
 		text := m.initial
 		m.initial = ""
+		m.history.add(text, nil)
 		cmds = append(cmds, func() tea.Msg { return submitMsg{text} })
 	}
 	return tea.Sequence(cmds...)
@@ -627,8 +636,17 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			if visible == "" {
 				return nil
 			}
+			m.history.add(visible, m.pastes)
 			m.input.Reset()
 			return m.submitInput(m.expandPastes(visible), visible)
+		case "up":
+			if m.recall(-1) {
+				return nil
+			}
+		case "down":
+			if m.recall(1) {
+				return nil
+			}
 		}
 	}
 

@@ -54,7 +54,7 @@ const helpText = `Commands:
   /quit               exit
 
 Click a reply's icon to copy the whole reply, or a code block's copy label to copy the block.
-Keys: enter send · alt+enter newline · esc cancel run · ctrl+c clear/quit
+Keys: enter send · alt+enter newline · ↑/↓ earlier prompts · esc cancel run · ctrl+c clear/quit
 ctrl+x cycle code mode: off → on → explore (read, grep and glob only in scripts)
 shift+tab toggle plan mode (not while a picker is open; /plan works too)
 Scroll: mouse wheel · pgup/pgdown · shift+↑/↓ · ctrl+home/ctrl+end (the diff pane's, while it is open)

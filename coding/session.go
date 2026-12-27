@@ -1282,6 +1282,9 @@ func (s *Session) Settings() *Settings { return s.settings }
 // Cwd, ProviderName, Model, ThinkingLevel report the current selection.
 func (s *Session) Cwd() string { return s.cwd }
 
+// Home is malachi's state directory, which commands cannot see.
+func (s *Session) Home() string { return s.home }
+
 func (s *Session) Provider() ProviderConfig {
 	s.mu.Lock()
 	defer s.mu.Unlock()
