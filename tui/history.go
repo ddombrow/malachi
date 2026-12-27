@@ -241,6 +241,7 @@ func (m *model) setPrompt(p prompt) {
 		m.input.SetValue(marker)
 	}
 	m.input.MoveToEnd()
+	m.mention.close() // until it is edited, so the arrows go on through history
 }
 
 func (m *model) inputAtTop() bool {

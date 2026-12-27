@@ -53,23 +53,7 @@ func (s *Session) WorkingTreeDiff(ctx context.Context) (WorkingTreeDiff, error) 
 	if _, err := exec.LookPath("git"); err != nil {
 		return WorkingTreeDiff{NoRepo: true}, nil
 	}
-	opts := s.toolOpts
-	if pol := s.sandboxPolicy(); pol.VM {
-		// In VM mode git reads the project on the host, as without VM
-		// mode, with nothing to write and no network, and booting no VM:
-		// working on a clone, the project is the user's, which the VM
-		// never writes, and its changes reach it as the session goes; in
-		// place, the VM's image need not have git.
-		toReal := func(p string) string { return p }
-		if s.work != nil {
-			toReal = s.work.toReal
-		}
-		host := hostReadPolicy(pol, toReal)
-		opts.Sandbox = func() sandbox.Policy { return host }
-		opts.jobs = nil
-	}
-	g := &gitTool{cwd: sandbox.Canonical(s.cwd), opts: opts}
-	return g.workingTreeDiff(ctx, repo.Top)
+	return s.hostGit().workingTreeDiff(ctx, repo.Top)
 }
 
 // hostReadPolicy is pol, a VM-mode session's, for a command on the host

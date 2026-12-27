@@ -272,6 +272,9 @@ func guidelines(tools []*agent.Tool, unattended bool) []string {
 		}
 	}
 	for _, t := range tools {
+		if t.Name == "read" {
+			add("In the user's messages, @path or @\"path with spaces\" points at a file or directory, relative to the working directory. Its contents are not included: read it if they matter.")
+		}
 		if t.Name == "bash" {
 			// Not for finding things. grep and glob exist for that, and telling
 			// the model to use ls and rg while three lines later it is told not

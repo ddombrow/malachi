@@ -126,6 +126,8 @@ type model struct {
 	input  textarea.Model
 	// history is what up and down in the input go through.
 	history *promptHistory
+	// mention is the list of files offered for an @ in the input.
+	mention mention
 	spin    spinner.Model
 	vp      scroller
 	tr      transcript
@@ -413,7 +415,7 @@ func (m *model) bottomHeight(avail int) int {
 	if m.question != nil {
 		return m.question.height(max(1, m.width-1), max(1, avail))
 	}
-	return m.input.Height()
+	return m.input.Height() + m.mentionRows(avail)
 }
 
 func (m *model) update(msg tea.Msg) tea.Cmd {
@@ -522,6 +524,10 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 	case tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return m.handleMouse(msg.(tea.MouseMsg))
 
+	case mentionFilesMsg:
+		m.mentionFiles(msg)
+		return nil
+
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		m.spin, cmd = m.spin.Update(msg)
@@ -545,11 +551,12 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		}
 		if lines := pastedLineCount(msg.Content); lines > 1 {
 			m.addPaste(fmt.Sprintf("Pasted %d Lines", lines), msg.Content, "")
+			m.mention.close()
 			return nil
 		}
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
-		return cmd
+		return tea.Batch(cmd, m.syncMention())
 
 	case tea.KeyPressMsg:
 		m.sel = selection{} // typing dismisses a finished selection
@@ -563,12 +570,16 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		if m.question != nil && !questionPassKeys[msg.String()] {
 			return m.questionKey(msg)
 		}
+		if m.question == nil && m.mentionKey(msg) {
+			return nil
+		}
 		switch msg.String() {
 		case "ctrl+c":
 			if m.input.Value() != "" {
 				m.input.Reset()
 				m.pastes = nil
 				m.history.clear()
+				m.mention.close()
 				return nil
 			}
 			if m.busy() {
@@ -637,6 +648,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 				return nil
 			}
 			m.input.Reset()
+			m.mention.close()
 			return m.submitInput(m.expandPastes(visible), visible)
 		case "up":
 			if m.recall(-1) {
@@ -651,6 +663,9 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	if _, key := msg.(tea.KeyPressMsg); key {
+		return tea.Batch(cmd, m.syncMention())
+	}
 	return cmd
 }
 
@@ -907,6 +922,9 @@ func (m *model) View() tea.View {
 	}
 	top, lower := m.r.topRule, m.r.lowRule
 	input := m.input.View()
+	if rows := m.mentionRows(m.height - m.chrome - 1); rows > 0 {
+		input = m.mention.view(m.r.st, max(1, m.width-1), rows) + "\n" + input
+	}
 	if m.picker != nil {
 		input = m.picker.view(m.r.st, m.spin.View(), max(1, m.width-1), m.bottomHeight(m.height-m.chrome-1))
 	} else if m.question != nil {

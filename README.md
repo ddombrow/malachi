@@ -269,6 +269,12 @@ copies it (via OSC 52 and the OS clipboard tool, so it works in terminals
 without OSC 52). Hold Shift while dragging for the terminal's own selection. Type while the agent works to steer it, press `esc`
 to cancel, and use `/help` for the full command list.
 
+Type `@` to name a file: a list of the project's files opens above the input
+and narrows as you type. `↑`/`↓` move, `tab` or `enter` puts the path in the
+prompt, a directory goes on to what is in it, and `esc` closes the list. Only
+the path is sent; the model opens the file with its own tools if it needs to.
+Files git ignores or the sandbox hides are not offered.
+
 `↑` and `↓` go through the prompts you sent before, in this session and in
 earlier ones in the same directory; in a prompt of several lines they move
 the cursor first, and go on from its first or last line. What you were typing
