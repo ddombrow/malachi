@@ -167,27 +167,35 @@ func (h *promptHistory) add(p prompt) {
 	_ = f.Close()
 }
 
+// clear is the user emptying the input: what is typed next is a draft, and a
+// change to the entry shown, or the draft if that is shown, is forgotten.
+func (h *promptHistory) clear() {
+	delete(h.edits, h.at)
+	h.at = len(h.entries)
+}
+
 // move goes one entry back (-1) or forward (1) from the one shown, given what
 // the input holds now, which is kept if it is the draft or was changed.
 func (h *promptHistory) move(by int, now prompt) (p prompt, ok bool) {
 	draft := len(h.entries)
-	from, cleared := h.at, h.at != draft && now.text == ""
-	if cleared {
-		// Cleared: start again from the draft, and forget the change.
-		delete(h.edits, from)
-		if from = draft; by > 0 {
-			from-- // which is where down goes
+	if h.at != draft && now.text == "" {
+		h.clear()
+	}
+	if kept := h.edits[draft]; h.at == draft && now.text == "" && kept.text != "" {
+		// Nothing typed since an earlier prompt was cleared: the draft from
+		// before is still there to go forward to.
+		if by > 0 {
+			return kept, true
 		}
-	}
-	to := from + by
-	if to < 0 || to > draft {
-		return prompt{}, false
-	}
-	if !cleared && (from == draft || !samePrompt(now, h.shown)) {
+	} else if h.at == draft || !samePrompt(now, h.shown) {
 		if h.edits == nil {
 			h.edits = map[int]prompt{}
 		}
-		h.edits[from] = tidy(now)
+		h.edits[h.at] = tidy(now)
+	}
+	to := h.at + by
+	if to < 0 || to > draft {
+		return prompt{}, false
 	}
 	h.at = to
 	if p, changed := h.edits[to]; changed {

@@ -69,6 +69,50 @@ func TestClearingAnEarlierPromptStartsAgainFromTheDraft(t *testing.T) {
 	wantInput(t, m, "/ctx")
 }
 
+func TestTypingAfterClearingAnEarlierPromptIsTheDraft(t *testing.T) {
+	for back := 1; back <= 2; back++ {
+		m := newTestModel(t)
+		press(m, "/session", "enter", "/ctx", "enter")
+		for range back {
+			press(m, "up")
+		}
+		m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		press(m, "new", "up")
+		wantInput(t, m, "/ctx")
+		press(m, "down")
+		wantInput(t, m, "new")
+		m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		press(m, "up", "down")
+		wantInput(t, m, "") // a cleared draft does not come back
+	}
+}
+
+func TestErasingAnEarlierPromptIsLikeClearingIt(t *testing.T) {
+	m := newTestModel(t)
+	press(m, "/session", "enter", "/ctx", "enter", "draft", "up")
+	for range len("/ctx") {
+		press(m, "backspace")
+	}
+	wantInput(t, m, "")
+	press(m, "up")
+	wantInput(t, m, "/ctx")
+	press(m, "down")
+	wantInput(t, m, "draft")
+}
+
+func TestPasteBesideAFoldedPromptKeepsItsOwnMarker(t *testing.T) {
+	m := newTestModel(t)
+	m.setPrompt(prompt{strings.Repeat("line\n", 30) + "[Pasted 2 Lines]", []pastedText{{marker: "[Pasted 2 Lines]", content: "old\nold"}}})
+	m.input.MoveToBegin()
+	m.Update(tea.PasteMsg{Content: "new\nnew"})
+	want := m.expandPastes(m.input.Value())
+	p := tidy(prompt{m.input.Value(), m.pastes})
+	m.pastes = p.pastes
+	if got := m.expandPastes(p.text); got != want || !strings.HasPrefix(got, "new\nnew") {
+		t.Fatalf("kept as %q, sent as %q", got, want)
+	}
+}
+
 func TestCommandsToQuitAreNotKept(t *testing.T) {
 	m := newTestModel(t)
 	for _, quit := range []string{"/quit", "/exit now", "/q"} {

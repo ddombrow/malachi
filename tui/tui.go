@@ -568,6 +568,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			if m.input.Value() != "" {
 				m.input.Reset()
 				m.pastes = nil
+				m.history.clear()
 				return nil
 			}
 			if m.busy() {

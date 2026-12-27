@@ -39,8 +39,14 @@ func (m *model) addPaste(label, content, after string) {
 	m.input.DeleteSelection()
 	text := m.input.Value()
 	m.pastes = slices.DeleteFunc(m.pastes, func(p pastedText) bool { return !strings.Contains(text, p.marker) })
+	taken := text
+	for _, p := range m.pastes {
+		if p.whole != nil { // its markers come back when it is unfolded
+			taken += p.whole.text
+		}
+	}
 	marker := "[" + label + "]"
-	for n := 2; strings.Contains(text, marker); n++ {
+	for n := 2; strings.Contains(taken, marker); n++ {
 		marker = fmt.Sprintf("[%s #%d]", label, n)
 	}
 	m.input.InsertString(marker + after)
