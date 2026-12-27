@@ -272,7 +272,8 @@ to cancel, and use `/help` for the full command list.
 `↑` and `↓` go through the prompts you sent before, in this session and in
 earlier ones in the same directory; in a prompt of several lines they move
 the cursor first, and go on from its first or last line. What you were typing
-is kept at the end of the list. The last 500 are offered, and are saved in
+is kept at the end of the list, and changes to earlier prompts are kept until
+you send something. The last 500 are offered, and are saved in
 `~/.malachi/prompt-history.jsonl`, which commands in the sandbox cannot read;
 a session with `-no-session` saves none. Delete the file to clear them.
 

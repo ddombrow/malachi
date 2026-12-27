@@ -1,6 +1,10 @@
 package tui
 
-import "strings"
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
 
 // pastedLineCount counts non-terminal lines in pasted text. A final newline
 // ends the last line; it does not create another pasted line.
@@ -25,4 +29,20 @@ func (m *model) expandPastes(text string) string {
 		text = strings.Replace(text, paste.marker, paste.content, 1)
 	}
 	return text
+}
+
+// addPaste puts a marker in the input at the cursor, standing for content;
+// label is what it says, without brackets. Pastes whose marker was deleted
+// are forgotten: content the user took out must not be sent, or saved, in the
+// place of another that reads the same.
+func (m *model) addPaste(label, content, after string) {
+	m.input.DeleteSelection()
+	text := m.input.Value()
+	m.pastes = slices.DeleteFunc(m.pastes, func(p pastedText) bool { return !strings.Contains(text, p.marker) })
+	marker := "[" + label + "]"
+	for n := 2; strings.Contains(text, marker); n++ {
+		marker = fmt.Sprintf("[%s #%d]", label, n)
+	}
+	m.input.InsertString(marker + after)
+	m.pastes = append(m.pastes, pastedText{marker: marker, content: content})
 }

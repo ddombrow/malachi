@@ -39,12 +39,15 @@ type promptHistory struct {
 	path    string // "" keeps it in memory only
 	cwd     string
 	entries []prompt
-	// at is the entry shown; len(entries) is the draft, what was typed
+	// at is the entry shown; len(entries) is the draft, what was being typed
 	// before going back.
-	at    int
-	draft prompt
-	// shown is what the input was given for the entry shown.
-	shown string
+	at int
+	// edits holds the draft, and the entries changed since, by where they
+	// are, until a prompt is sent.
+	edits map[int]prompt
+	// shown is what the input was given for the entry shown, to tell whether
+	// it was changed.
+	shown prompt
 }
 
 type historyLine struct {
@@ -71,7 +74,11 @@ func loadHistory(path, cwd string) *promptHistory {
 	}
 	if len(data) > maxHistoryFile {
 		data = data[len(data)-maxHistoryFile/2:]
-		data = data[bytes.IndexByte(data, '\n')+1:]
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			data = data[i+1:]
+		} else {
+			data = nil // damaged: none of it is a whole line
+		}
 		replaceFile(path, data)
 	}
 	lines := bufio.NewScanner(bytes.NewReader(data))
@@ -111,7 +118,7 @@ func (h *promptHistory) push(p prompt) (added bool) {
 		}
 		added = true
 	}
-	h.at, h.draft = len(h.entries), prompt{}
+	h.at, h.edits, h.shown = len(h.entries), nil, prompt{}
 	return added
 }
 
@@ -119,19 +126,32 @@ func samePrompt(a, b prompt) bool {
 	return a.text == b.text && slices.Equal(a.pastes, b.pastes)
 }
 
-// add records a prompt that was sent. pastes may hold ones deleted from the
-// text since.
-func (h *promptHistory) add(text string, pastes []pastedText) {
-	p := prompt{text: text}
-	line := historyLine{Cwd: h.cwd, Text: text}
-	for _, paste := range pastes {
-		if strings.Contains(text, paste.marker) {
-			p.pastes = append(p.pastes, paste)
-			line.Pastes = append(line.Pastes, historyPaste{Marker: paste.marker, Content: paste.content})
+// tidy drops the pastes no longer in p's text, and puts a prompt that a
+// marker stands for back in its place.
+func tidy(p prompt) prompt {
+	out := prompt{text: p.text}
+	for _, paste := range p.pastes {
+		switch {
+		case !strings.Contains(p.text, paste.marker):
+		case paste.whole != nil:
+			out.text = strings.Replace(out.text, paste.marker, paste.whole.text, 1)
+			out.pastes = append(out.pastes, paste.whole.pastes...)
+		default:
+			out.pastes = append(out.pastes, paste)
 		}
 	}
+	return out
+}
+
+// add records a prompt that was sent.
+func (h *promptHistory) add(p prompt) {
+	p = tidy(p)
 	if !h.push(p) || h.path == "" {
 		return
+	}
+	line := historyLine{Cwd: h.cwd, Text: p.text}
+	for _, paste := range p.pastes {
+		line.Pastes = append(line.Pastes, historyPaste{Marker: paste.marker, Content: paste.content})
 	}
 	data, err := json.Marshal(line)
 	if err != nil || len(data) > maxHistoryEntry {
@@ -147,20 +167,34 @@ func (h *promptHistory) add(text string, pastes []pastedText) {
 	_ = f.Close()
 }
 
-// move goes by entries back (-1) or forward (1) from the one shown, given
-// what the input holds now. An entry that was edited becomes the draft, so
-// that going past it does not lose the edit.
+// move goes one entry back (-1) or forward (1) from the one shown, given what
+// the input holds now, which is kept if it is the draft or was changed.
 func (h *promptHistory) move(by int, now prompt) (p prompt, ok bool) {
-	to := h.at + by
-	if to < 0 || to > len(h.entries) {
+	draft := len(h.entries)
+	from, cleared := h.at, h.at != draft && now.text == ""
+	if cleared {
+		// Cleared: start again from the draft, and forget the change.
+		delete(h.edits, from)
+		if from = draft; by > 0 {
+			from-- // which is where down goes
+		}
+	}
+	to := from + by
+	if to < 0 || to > draft {
 		return prompt{}, false
 	}
-	if h.at == len(h.entries) || now.text != h.shown {
-		h.draft = now
+	if !cleared && (from == draft || !samePrompt(now, h.shown)) {
+		if h.edits == nil {
+			h.edits = map[int]prompt{}
+		}
+		h.edits[from] = tidy(now)
 	}
 	h.at = to
-	if to == len(h.entries) {
-		return h.draft, true
+	if p, changed := h.edits[to]; changed {
+		return p, true
+	}
+	if to == draft {
+		return prompt{}, true
 	}
 	return h.entries[to], true
 }
@@ -175,22 +209,30 @@ func (m *model) recall(by int) bool {
 	if !ok {
 		return false
 	}
-	m.pastes = slices.Clone(p.pastes)
-	m.input.SetValue(p.text)
-	if m.input.Value() != p.text {
-		// It no longer fits the input box, which would cut it: show it as a
-		// paste.
-		marker := fmt.Sprintf("[Earlier prompt, %d Lines]", pastedLineCount(p.text))
-		m.pastes = []pastedText{{marker: marker, content: m.expandPastes(p.text)}}
-		m.input.SetValue(marker)
-	}
-	m.history.shown = m.input.Value()
+	m.setPrompt(p)
+	m.history.shown = prompt{m.input.Value(), slices.Clone(m.pastes)}
 	// Where the same key goes on to the next one.
-	m.input.MoveToEnd()
 	if by < 0 && !m.inputAtTop() {
 		m.input.MoveToBegin()
 	}
 	return true
+}
+
+// setPrompt puts p in the input, the cursor at its end. One that is too tall
+// for the input box, which would cut it, is shown as a marker.
+func (m *model) setPrompt(p prompt) {
+	m.pastes = slices.Clone(p.pastes)
+	m.input.SetValue(p.text)
+	// Tabs and line endings may be changed, but nothing left out.
+	if got := m.input.Value(); got != p.text && !slices.Equal(strings.Fields(got), strings.Fields(p.text)) {
+		marker := "[Earlier prompt]"
+		if n := pastedLineCount(p.text); n > 1 {
+			marker = fmt.Sprintf("[Earlier prompt, %d Lines]", n)
+		}
+		m.pastes = []pastedText{{marker: marker, content: m.expandPastes(p.text), whole: &p}}
+		m.input.SetValue(marker)
+	}
+	m.input.MoveToEnd()
 }
 
 func (m *model) inputAtTop() bool {

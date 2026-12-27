@@ -74,6 +74,12 @@ func (m *model) printErr(err error) tea.Cmd {
 	})
 }
 
+// quits reports whether line is the command to exit.
+func quits(line string) bool {
+	name, _, _ := strings.Cut(strings.TrimPrefix(line, "/"), " ")
+	return name == "quit" || name == "exit" || name == "q"
+}
+
 func (m *model) command(line string) tea.Cmd {
 	name, arg, _ := strings.Cut(strings.TrimPrefix(line, "/"), " ")
 	arg = strings.TrimSpace(arg)
@@ -409,7 +415,8 @@ func (m *model) compactionEnded(ev coding.CompactionEndEvent) tea.Cmd {
 	switch {
 	case ev.Aborted:
 		if ev.HeldPrompt != "" && strings.TrimSpace(m.input.Value()) == "" {
-			m.input.SetValue(ev.HeldPrompt)
+			m.history.at = len(m.history.entries) // it is the draft now
+			m.setPrompt(prompt{text: ev.HeldPrompt})
 			cmds = append(cmds, m.printDim("compaction cancelled — your prompt is back in the input"))
 		} else {
 			cmds = append(cmds, m.printDim(cancelled))

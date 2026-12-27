@@ -440,10 +440,8 @@ func (m *model) askDiff(i int) tea.Cmd {
 	if len(raw) > maxAskBytes {
 		raw = raw[:strings.LastIndexByte(raw[:maxAskBytes], '\n')+1] + "… (diff cut short)\n"
 	}
-	marker := "[diff " + f.path + "]"
 	content := fmt.Sprintf("the uncommitted changes to %s:\n\n```diff\n%s```\n", f.path, raw)
-	m.input.InsertString(marker + " ")
-	m.pastes = append(m.pastes, pastedText{marker: marker, content: content})
+	m.addPaste("diff "+f.path, content, " ")
 	return m.input.Focus()
 }
 

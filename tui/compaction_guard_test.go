@@ -149,6 +149,9 @@ func TestSecondPromptDuringCompactionIsRefusedNotLost(t *testing.T) {
 	if m.s.State().HeldPrompt != "first" || m.input.Value() != "second" {
 		t.Fatalf("held=%q input=%q", m.s.State().HeldPrompt, m.input.Value())
 	}
+	if h := m.history.entries; len(h) != 1 || h[0].text != "first" {
+		t.Fatalf("history = %+v, want only the prompt that was taken", h)
+	}
 	if !strings.Contains(out, "waiting") {
 		t.Fatalf("refusal not explained: %q", out)
 	}

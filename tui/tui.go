@@ -114,6 +114,9 @@ type lastTool struct {
 type pastedText struct {
 	marker  string
 	content string
+	// whole is the prompt the marker stands for, when it is one that was
+	// recalled and does not fit the input.
+	whole *prompt
 }
 
 type model struct {
@@ -287,7 +290,6 @@ func (m *model) Init() tea.Cmd {
 	if m.initial != "" {
 		text := m.initial
 		m.initial = ""
-		m.history.add(text, nil)
 		cmds = append(cmds, func() tea.Msg { return submitMsg{text} })
 	}
 	return tea.Sequence(cmds...)
@@ -542,10 +544,7 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		if lines := pastedLineCount(msg.Content); lines > 1 {
-			marker := fmt.Sprintf("[Pasted %d Lines]", lines)
-			m.input.DeleteSelection()
-			m.input.InsertString(marker)
-			m.pastes = append(m.pastes, pastedText{marker: marker, content: msg.Content})
+			m.addPaste(fmt.Sprintf("Pasted %d Lines", lines), msg.Content, "")
 			return nil
 		}
 		var cmd tea.Cmd
@@ -636,7 +635,6 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 			if visible == "" {
 				return nil
 			}
-			m.history.add(visible, m.pastes)
 			m.input.Reset()
 			return m.submitInput(m.expandPastes(visible), visible)
 		case "up":
@@ -667,6 +665,9 @@ func (m *model) submit(text string) tea.Cmd {
 func (m *model) submitInput(text, restore string) tea.Cmd {
 	// /skill:<name> is a prompt, which the session expands into the skill.
 	if strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "/skill:") {
+		if !quits(text) { // it would be the first thing offered next time
+			m.history.add(prompt{restore, m.pastes})
+		}
 		m.pastes = nil
 		return m.command(text)
 	}
@@ -679,6 +680,7 @@ func (m *model) submitInput(text, restore string) tea.Cmd {
 		m.input.SetValue(restore) // refused: keep what was typed
 		return m.printErr(err)
 	}
+	m.history.add(prompt{restore, m.pastes})
 	m.pastes = nil
 	switch {
 	case st.Running:
